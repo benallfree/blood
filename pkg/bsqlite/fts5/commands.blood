@@ -1,0 +1,270 @@
+/// The commands of FTS5 tables, such as `INSERT INTO t(t) VALUES('optimize')`, and its settings.
+namespace bsqlite
+
+/// Runs the command in the hidden column named after the table. Its value is in the `rank` column.
+priv fn fts_run_command(
+    mut p: Pager, cat: Catalog, ft: FtsTable, sh: FtsShadows, cfg: FtsConfig, row: WriteRow, automatic: bool, mut tmp: TreeWork,
+) needs { std.sys.Fs } fails { Error } {
+    let ncols = ft.cols.len()
+    let raw = fts_val_text_bytes(row.vals[ncols])
+    let cmd = std.text.from_utf8_slice(raw.view_of()) ?? ""
+    let value = if ncols + 1 < row.vals.len() { row.vals[ncols + 1].clone() } else { OwnedVal.Null }
+    let number = fts_as_number(value)
+    if name_eq(cmd, "delete") && !(ft.content is .Normal) {
+        if ft.content is .ContentlessDelete { fail fts_refuse(mut p, "'delete' may not be used with a contentless_delete=1 table") }
+        if automatic { return }
+        let avg = fts_read_avg(mut p, sh, ncols, mut tmp.decode)?
+        let gone = fts_new_terms(p, true)
+        let lens: Vec<u64> = []
+        let _ = fts_build_doc_terms(ft, row.id, row.vals.view_of()[0..ncols], mut gone, mut lens)?
+        fts_drop_from_avg(mut p, mut avg, lens.view_of())?
+        if sh.docsize is .Some(ds) { fts_del_rowid(mut p, ds, row.id, mut tmp)? }
+        return fts_finish_row(mut p, sh, cfg, avg, gone, fts_new_terms(p, false), mut tmp)?
+    }
+    if name_eq(cmd, "delete-all") {
+        if ft.content is .Normal {
+            fail fts_refuse(mut p, "'delete-all' may only be used with a contentless or external content fts5 table")
+        }
+        return fts_delete_all(mut p, ft, sh, mut tmp)?
+    }
+    if name_eq(cmd, "rebuild") {
+        if ft.content is .Contentless | .ContentlessDelete {
+            fail fts_refuse(mut p, "'rebuild' may not be used with a contentless fts5 table")
+        }
+        return fts_rebuild(mut p, cat, ft, sh, cfg, mut tmp)?
+    }
+    if name_eq(cmd, "optimize") { return fts_merge_all(mut p, sh, cfg, mut tmp)? }
+    if name_eq(cmd, "merge") {
+        let n = if number is .Int(v) { v } else { 0i64 }
+        if n < 0 { return fts_merge_all(mut p, sh, cfg, mut tmp)? }
+        return fts_merge_level(mut p, sh, cfg, mut tmp)?
+    }
+    if name_eq(cmd, "integrity-check") {
+        return fts_check_index(mut p, cat, ft, sh, number is .Int(v) && v != 0, mut tmp)?
+    }
+    if name_eq(cmd, "flush") { return }
+    fts_change_setting(mut p, sh, cmd, value, number, mut tmp)?
+}
+
+/// The value as a number when it is one or reads as one.
+priv fn fts_as_number(v: OwnedVal) -> OwnedVal {
+    let .Text(b) = v else { return v.clone() }
+    match parse_numeric(b.view_of(), true) {
+        .Some(.Int(n)) => .Int(n),
+        .Some(.Real(f)) => .Real(f),
+        _ => v.clone(),
+    }
+}
+
+priv fn fts_change_setting(mut p: Pager, sh: FtsShadows, name: str, value: OwnedVal, number: OwnedVal, mut tmp: TreeWork) needs { std.sys.Fs } fails { Error } {
+    let n: Option<i64> = if number is .Int(v) { .Some(v) } else { .None }
+    let known = if name_eq(name, "rank") {
+        let raw = fts_val_text_bytes(value)
+        fts_parse_rank(std.text.from_utf8_slice(raw.view_of()) ?? "") is .Some
+    } else if name_eq(name, "pgsz") { n is .Some(v) && v >= FTS_MIN_PGSZ.to_i64() && v <= 65_536 }
+    else if name_eq(name, "hashsize") { n is .Some(v) && v > 0 }
+    else if name_eq(name, "automerge") { n is .Some(v) && v >= 0 && v <= 64 }
+    else if name_eq(name, "usermerge") { n is .Some(v) && v >= 2 && v <= 16 }
+    else if name_eq(name, "crisismerge") || name_eq(name, "secure-delete") { n is .Some(v) && v >= 0 }
+    else if name_eq(name, "deletemerge") || name_eq(name, "insttoken") { n is .Some }
+    else { false }
+    if !known { fail Error.Sql { at: 0 } }
+    fts_write_config(mut p, sh, name, if n is .Some(v) { .Int(v) } else { value }, mut tmp)?
+    let st = fts_read_struct(mut p, sh, mut tmp.decode)?
+    st.cookie = st.cookie.wrapping_add(1u32)
+    fts_write_struct(mut p, sh, st, mut tmp)?
+}
+
+/// Empties the index. What the table's content is stays.
+priv fn fts_delete_all(mut p: Pager, ft: FtsTable, sh: FtsShadows, mut tmp: TreeWork) needs { std.sys.Fs } fails { Error } {
+    fts_del_data_range(mut p, sh.data, std.i64.MIN, std.i64.MAX, mut tmp)?
+    loop {
+        let c = open_cursor(p, sh.idx, .Current, .Asc)
+        let .Some(pos) = first(mut p, sh.idx, mut c)? else { break }
+        let data = payload_at(mut p, sh.idx, c, pos)?
+        load_payload(mut p, .Current, data, mut tmp.decode.bytes)?
+        let raw = own_bytes(tmp.decode.bytes.view_of())
+        change_cell(mut p, sh.idx, .Remove(.Record(raw.view_of(), 2u32)), mut tmp)?
+    }
+    if sh.docsize is .Some(ds) { fts_del_data_range(mut p, ds, std.i64.MIN, std.i64.MAX, mut tmp)?; fts_del_rowid(mut p, ds, std.i64.MAX, mut tmp)? }
+    fts_init_index(mut p, sh, ft.content is .ContentlessDelete, mut tmp)?
+    fts_write_config(mut p, sh, "version", .Int(FTS_VERSION), mut tmp)?
+}
+
+/// The rowids of all rows of the table's content, in order.
+priv fn fts_content_ids(mut p: Pager, cat: Catalog, ft: FtsTable, sh: FtsShadows, mut d: Decode) -> Vec<i64> needs { std.sys.Fs } fails { Error } {
+    let ids: Vec<i64> = []
+    if ft.content is .External {
+        let rel = fts_describe_rel(ft)
+        fts_scan_external(mut p, cat.schema, ft, false, 0, mut rel)?
+        for r in rel.rows { if r.vals[0] is .Int(id) { ids.push(id) } }
+        return ids
+    }
+    let .Some(spec) = fts_row_tree(sh) else { return ids }
+    let retained: u64 = 0
+    let c = open_cursor(p, spec, .Current, .Asc)
+    let at = first(mut p, spec, mut c)?
+    while at is .Some(pos) {
+        charge(mut retained, 8)?
+        ids.push(place_rowid(mut p, spec, c, pos)?)
+        at = advance(mut p, spec, mut c, mut d)?
+    }
+    ids
+}
+
+/// How many rows to read at once: all when finding a row by its id means reading the whole table.
+priv fn fts_read_step(cat: Catalog, ft: FtsTable, total: u64) -> u64 {
+    if ft.content is .External(name) {
+        let .Some(ti) = cat.schema.table_index(name) else { return total }
+        if !fts_content_is_rowid(cat.schema.tables[ti], ft.content_rowid) { return std.num.max(total, 1) }
+    }
+    256
+}
+
+priv fn fts_rebuild(mut p: Pager, cat: Catalog, ft: FtsTable, sh: FtsShadows, cfg: FtsConfig, mut tmp: TreeWork) needs { std.sys.Fs } fails { Error } {
+    let ids = fts_content_ids(mut p, cat, ft, sh, mut tmp.decode)?
+    fts_delete_all(mut p, ft, sh, mut tmp)?
+    let avg = FtsAvg { n_row: 0, sums: Vec.filled(ft.cols.len(), 0u64) }
+    let terms = fts_new_terms(p, false)
+    let bytes: u64 = 0
+    let step = fts_read_step(cat, ft, ids.len())
+    let at: u64 = 0
+    while at < ids.len() {
+        let end = std.num.min(at + step, ids.len())
+        let rel = fts_rows_by_id(mut p, cat.schema, ft, ids.view_of()[at..end])?
+        for r in move rel.rows {
+            let .Int(id) = r.vals[0] else { fail Error.Corrupt }
+            let (_, n) = fts_index_row(mut p, ft, sh, id, r.vals.view_of()[1..(ft.cols.len() + 1)], mut avg, mut terms, mut tmp)?
+            bytes += n
+            if bytes >= FTS_BATCH_BYTES {
+                fts_append_terms(mut p, sh, cfg, terms, mut tmp)?
+                terms = fts_new_terms(p, false)
+                bytes = 0
+            }
+        }
+        at = end
+    }
+    fts_append_terms(mut p, sh, cfg, terms, mut tmp)?
+    fts_write_avg(mut p, sh, avg, mut tmp)?
+}
+
+/// Merges the segments `from` a level into one and answers it. The caller puts it in its place.
+priv fn fts_merge_segments(mut p: Pager, sh: FtsShadows, cfg: FtsConfig, st: FtsStruct, segs: [FtsSeg], last: bool, mut tmp: TreeWork) -> FtsSeg needs { std.sys.Fs } fails { Error } {
+    let id = fts_next_segid(st)?
+    let no_sum: Option<u64> = .None
+    let pages = fts_stream_merge(mut p, sh, id, cfg.pgsz, segs, last, mut no_sum, mut tmp)?
+    let out = FtsSeg { segid: id, pgno_first: 1, pgno_last: pages, origin1: segs[0].origin1, origin2: segs[0].origin2 }
+    for seg in segs {
+        out.origin1 = std.num.min(out.origin1, seg.origin1)
+        out.origin2 = std.num.max(out.origin2, seg.origin2)
+        if seg.n_entry > seg.n_entry_tombstone { out.n_entry += seg.n_entry - seg.n_entry_tombstone }
+        fts_del_seg_data(mut p, sh, seg, mut tmp)?
+    }
+    out
+}
+
+/// Merges the whole index into one segment, which has nothing of the deleted rows.
+priv fn fts_merge_all(mut p: Pager, sh: FtsShadows, cfg: FtsConfig, mut tmp: TreeWork) needs { std.sys.Fs } fails { Error } {
+    let st = fts_read_struct(mut p, sh, mut tmp.decode)?
+    let segs: Vec<FtsSeg> = []
+    let li = st.levels.len()
+    while li > 0 {
+        li -= 1
+        for seg in st.levels[li].segs { segs.push(seg) }
+    }
+    if segs.len() == 0 || (segs.len() == 1 && segs[0].n_pg_tombstone == 0) { return }
+    let merged = fts_merge_segments(mut p, sh, cfg, st, segs.view_of(), true, mut tmp)?
+    let depth = std.num.max(st.levels.len(), 2)
+    st.levels = []
+    if merged.pgno_last > 0 {
+        for _ in 1..depth { st.levels.push(FtsLevel { n_merge: 0, segs: [] }) }
+        st.levels.push(FtsLevel { n_merge: 0, segs: [merged] })
+    }
+    st.cookie = st.cookie.wrapping_add(1u32)
+    st.n_write = st.n_write.wrapping_add(merged.pgno_last)
+    fts_write_struct(mut p, sh, st, mut tmp)?
+}
+
+/// Merges the first level that has as many segments as the `usermerge` setting asks for.
+priv fn fts_merge_level(mut p: Pager, sh: FtsShadows, cfg: FtsConfig, mut tmp: TreeWork) needs { std.sys.Fs } fails { Error } {
+    let st = fts_read_struct(mut p, sh, mut tmp.decode)?
+    // SQLite can leave a merge half done. Merging everything finishes it.
+    for lvl in st.levels { if lvl.n_merge != 0 { return fts_merge_all(mut p, sh, cfg, mut tmp)? } }
+    for li in 0..st.levels.len() {
+        if st.levels[li].segs.len() < cfg.usermerge || li + 1 >= 64 { continue }
+        let last = li + 1 == st.levels.len()
+        let merged = fts_merge_segments(mut p, sh, cfg, st, st.levels[li].segs.view_of(), last, mut tmp)?
+        st.levels[li].segs = []
+        if last { st.levels.push(FtsLevel { n_merge: 0, segs: [] }) }
+        if merged.pgno_last > 0 { st.levels[li + 1].segs.push(merged) }
+        while st.levels.len() > 0 && st.levels[st.levels.len() - 1].segs.len() == 0 { st.levels.truncate(st.levels.len() - 1) }
+        st.cookie = st.cookie.wrapping_add(1u32)
+        st.n_write = st.n_write.wrapping_add(merged.pgno_last)
+        return fts_write_struct(mut p, sh, st, mut tmp)?
+    }
+}
+
+priv fn fts_mix_bytes(sum: u64, bytes: [u8]) -> u64 {
+    let h = sum ^ bytes.len
+    for b in bytes { h = (h ^ b.to_u64()).wrapping_mul(0x0000_0100_0000_01b3u64) }
+    h ^ (h >> 29u64)
+}
+
+/// A number for one posting. The numbers of all postings add up to the index's checksum.
+priv fn fts_posting_sum(term: [u8], rowid: i64, places: [u8]) -> u64 {
+    let h = fts_mix_bytes(0xcbf2_9ce4_8422_2325u64, term)
+    h = (h ^ rowid.to_u64()).wrapping_mul(0x9e37_79b9_7f4a_7c15u64)
+    fts_mix_bytes(h ^ (h >> 31u64), places)
+}
+
+/// Fails when the index is damaged, or doesn't fit the table's content. An external content table
+/// is compared only when `external` is true.
+priv fn fts_check_index(mut p: Pager, cat: Catalog, ft: FtsTable, sh: FtsShadows, external: bool, mut tmp: TreeWork) needs { std.sys.Fs } fails { Error } {
+    let st = fts_read_struct(mut p, sh, mut tmp.decode)?
+    let segs: Vec<FtsSeg> = []
+    let li = st.levels.len()
+    while li > 0 {
+        li -= 1
+        for seg in st.levels[li].segs { segs.push(seg) }
+    }
+    let have: Option<u64> = .Some(0)
+    if segs.len() != 0 { let _ = fts_stream_merge(mut p, sh, 0, FTS_DEFAULT_PGSZ, segs.view_of(), true, mut have, mut tmp)? }
+    let avg = fts_read_avg(mut p, sh, ft.cols.len(), mut tmp.decode)?
+    if (ft.content is .Normal) || ((ft.content is .External) && external) {
+        let want: u64 = 0
+        let sums: Vec<u64> = Vec.filled(ft.cols.len(), 0u64)
+        let ids = fts_content_ids(mut p, cat, ft, sh, mut tmp.decode)?
+        let step = fts_read_step(cat, ft, ids.len())
+        let at: u64 = 0
+        while at < ids.len() {
+            let end = std.num.min(at + step, ids.len())
+            let rel = fts_rows_by_id(mut p, cat.schema, ft, ids.view_of()[at..end])?
+            for r in move rel.rows {
+                let .Int(id) = r.vals[0] else { fail Error.Corrupt }
+                let terms = fts_new_terms(p, false)
+                let lens: Vec<u64> = []
+                let _ = fts_build_doc_terms(ft, id, r.vals.view_of()[1..(ft.cols.len() + 1)], mut terms, mut lens)?
+                for ci in 0..lens.len() { sums[ci] = sums[ci].wrapping_add(lens[ci]) }
+                let from: u64 = 0
+                for post in terms.posts {
+                    let to = post.end.to_u64()
+                    want = want.wrapping_add(fts_posting_sum(terms.ids.keys_view()[post.term].view_of(), id, terms.positions.view_of()[from..to]))
+                    from = to
+                }
+                if sh.docsize is .Some(ds) {
+                    let .Some(raw) = fts_get_blob(mut p, ds, id, mut tmp.decode)? else { fail fts_damaged(mut p) }
+                    if fts_decode_sizes(raw.view_of(), lens.len())? != lens { fail fts_damaged(mut p) }
+                }
+            }
+            at = end
+        }
+        if have != .Some(want) || avg.n_row != ids.len() || avg.sums != sums { fail fts_damaged(mut p) }
+    }
+    if sh.docsize is .Some(ds) {
+        let n: u64 = 0
+        let c = open_cursor(p, ds, .Current, .Asc)
+        let at = first(mut p, ds, mut c)?
+        while at is .Some { n += 1; at = advance(mut p, ds, mut c, mut tmp.decode)? }
+        if n != avg.n_row { fail fts_damaged(mut p) }
+    }
+}

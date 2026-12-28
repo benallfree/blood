@@ -575,7 +575,15 @@ priv fn index_expr_fault(text: str) -> str {
 priv fn explain_create(x: Explain, mut w: Words) -> (str, i32) {
     let s = x.schema
     w.at += 1
-    let _ = w.eat("TEMP") || w.eat("TEMPORARY") || w.eat("VIRTUAL")
+    if w.eat("VIRTUAL") {
+        let _ = w.eat("TABLE")
+        if w.eat("IF") { w.at += 2 }
+        let (_, name) = w.target()
+        if s.table_index(name) is .Some || s.fts_index(name) is .Some { return ("table $name already exists", 0i32) }
+        if s.view_index(name) is .Some { return ("view $name already exists", 0i32) }
+        return (fts_explain_ddl(w.sql), 0i32)
+    }
+    let _ = w.eat("TEMP") || w.eat("TEMPORARY")
     let unique = w.eat("UNIQUE")
     if w.is("INDEX") {
         w.at += 1

@@ -1386,7 +1386,7 @@ test "fts5: porter stemmer and unicode61 remove_diacritics 0/1/2 parity" {
         ("runningaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "runningaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
         ("xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxes", "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxe"),
     ]
-    let cfg = FtsTokenizer { porter: true, remove_diacritics: 2u8 }
+    let cfg = fts_t_tokenizer("porter unicode61 remove_diacritics 2")
     for pair in vecs {
         let out: Vec<Vec<u8>> = []
         let ret: u64 = 0
@@ -1401,7 +1401,7 @@ test "fts5: porter stemmer and unicode61 remove_diacritics 0/1/2 parity" {
     }
     let out0: Vec<Vec<u8>> = []
     let ret0: u64 = 0
-    fts_tokenize_with(FtsTokenizer { porter: false, remove_diacritics: 0u8 }, "Café NAÏVE ǖ É", mut out0, mut ret0)?
+    fts_tokenize_with(fts_t_tokenizer("unicode61 remove_diacritics 0"), "Café NAÏVE ǖ É", mut out0, mut ret0)?
     assert out0.len() == 4
     assert (std.text.from_utf8_slice(out0[0].view_of()[1..out0[0].len()]) ?? "") == "café"
     assert (std.text.from_utf8_slice(out0[1].view_of()[1..out0[1].len()]) ?? "") == "naïve"
@@ -1410,7 +1410,7 @@ test "fts5: porter stemmer and unicode61 remove_diacritics 0/1/2 parity" {
 
     let out1: Vec<Vec<u8>> = []
     let ret1: u64 = 0
-    fts_tokenize_with(FtsTokenizer { porter: false, remove_diacritics: 1u8 }, "Café ǖ", mut out1, mut ret1)?
+    fts_tokenize_with(fts_t_tokenizer("unicode61 remove_diacritics 1"), "Café ǖ", mut out1, mut ret1)?
     assert out1.len() == 2
     assert (std.text.from_utf8_slice(out1[0].view_of()[1..out1[0].len()]) ?? "") == "cafe"
     assert (std.text.from_utf8_slice(out1[1].view_of()[1..out1[1].len()]) ?? "") == "ǖ"
@@ -1559,7 +1559,7 @@ test "fts5: review fixes (rd0 leading diacritics, real rowid bounds, hidden col 
         defer Database.close(move db)
 
         // B1: remove_diacritics 0 drops leading/standalone combining diacritics while preserving mid-token ones.
-        let rd0 = FtsTokenizer { porter: false, remove_diacritics: 0u8 }
+        let rd0 = fts_t_tokenizer("unicode61 remove_diacritics 0")
         let t_only: Vec<Vec<u8>> = []
         let r0: u64 = 0
         fts_tokenize_with(rd0, "\u{0300}\u{0301}", mut t_only, mut r0)?
@@ -2191,9 +2191,9 @@ test "fts5: bounded single-token and prefix MATCH preserves merge semantics acro
         let dec = decode_new()
         let tea_key: [u8; 4] = [FTS_TERM_PREFIX, 't', 'e', 'a']
         let tea_bound = TermBound.Exact(tea_key[0..4])
-        assert (try lookup_token_bounded(mut db.session.pager, sh_f, [], tea_bound, .None, [], 1, MAX_RETAINED + 1, mut dec)) is .Err(.ResourceLimit)
+        assert (try lookup_token_bounded(mut db.session.pager, sh_f, [], tea_bound, .Any, [], 1, MAX_RETAINED + 1, mut dec)) is .Err(.ResourceLimit)
         let done_seg = FtsSeg { segid: 1, pgno_first: 0, pgno_last: 0 }
-        assert lookup_token_bounded(mut db.session.pager, sh_f, [done_seg], tea_bound, .None, [], 1, MAX_RETAINED, mut dec)?.len() == 0
+        assert lookup_token_bounded(mut db.session.pager, sh_f, [done_seg], tea_bound, .Any, [], 1, MAX_RETAINED, mut dec)?.len() == 0
         let st_f = fts_read_struct(mut db.session.pager, sh_f, mut dec)?
         let live_seg: Option<(FtsSeg, u64)> = .None
         for lvl in st_f.levels {
@@ -2211,16 +2211,17 @@ test "fts5: bounded single-token and prefix MATCH preserves merge semantics acro
         let .Some(first_grow) = vec_grow_delta_bytes(0, 0, 1, std.mem.size_of<FtsSegCursor>()) else { fail Error.Corrupt }
         assert first_grow > 16
         let tight = MAX_RETAINED - seg_bytes - (first_grow - 1)
-        assert (try lookup_token_bounded(mut db.session.pager, sh_f, [seg_f], tea_bound, .None, [], 1, tight, mut dec)) is .Err(.ResourceLimit)
+        assert (try lookup_token_bounded(mut db.session.pager, sh_f, [seg_f], tea_bound, .Any, [], 1, tight, mut dec)) is .Err(.ResourceLimit)
         let fits = MAX_RETAINED - seg_bytes - first_grow - 8
-        assert lookup_token_bounded(mut db.session.pager, sh_f, [seg_f], tea_bound, .None, [], 1, fits, mut dec)?.len() == 1
-        assert (try lookup_token_bounded(mut db.session.pager, sh_f, [seg_f], tea_bound, .None, [], 1, fits + 1, mut dec)) is .Err(.ResourceLimit)
+        assert lookup_token_bounded(mut db.session.pager, sh_f, [seg_f], tea_bound, .Any, [], 1, fits, mut dec)?.len() == 1
+        assert (try lookup_token_bounded(mut db.session.pager, sh_f, [seg_f], tea_bound, .Any, [], 1, fits + 1, mut dec)) is .Err(.ResourceLimit)
 
         // fts_stream_merge charges Vec<FtsSegCursor> backing capacity before allocating.
         let over_n = MAX_RETAINED / std.mem.size_of<FtsSegCursor>() + 1
         let many_segs = Vec.filled(over_n, done_seg)
         let tw = tree_work()
-        assert (try fts_stream_merge(mut db.session.pager, sh_f, 999, 1024, many_segs.view_of(), false, mut tw)) is .Err(.ResourceLimit)
+        let no_sum: Option<u64> = .None
+        assert (try fts_stream_merge(mut db.session.pager, sh_f, 999, 1024, many_segs.view_of(), false, mut no_sum, mut tw)) is .Err(.ResourceLimit)
 
         // fts_sc_open releases any tombstone-cache charge when its initial fts_sc_next fails.
         let bad_tomb_seg = FtsSeg {
@@ -2236,7 +2237,7 @@ test "fts5: bounded single-token and prefix MATCH preserves merge semantics acro
 test "FTS5 poslist decoder rejects non-increasing column switches" {
     let ret = 0u64
     let out: Vec<u64> = []
-    assert fts_decode_poslist([2u8, 1u8, 1u8, 3u8, 1u8, 3u8, 2u8], .None, true, mut ret, mut out)?
+    assert fts_decode_poslist([2u8, 1u8, 1u8, 3u8, 1u8, 3u8, 2u8], .Full, .Any, true, mut ret, mut out)?
     assert out.len() == 3
     assert out[0] == 0u64
     assert out[1] == ((1u64 << 32u64) | 1u64)
@@ -2244,8 +2245,8 @@ test "FTS5 poslist decoder rejects non-increasing column switches" {
     for bad in [b"\x01\x00\x02"[..], b"\x01\x02\x02\x01\x02\x02"[..], b"\x01\x02\x02\x01\x01\x02"[..]] {
         let r = 0u64
         let sink: Vec<u64> = []
-        assert (try fts_decode_poslist(bad, .None, true, mut r, mut sink)) is .Err(.Corrupt)
-        assert (try fts_decode_poslist(bad, .None, false, mut r, mut sink)) is .Err(.Corrupt)
+        assert (try fts_decode_poslist(bad, .Full, .Any, true, mut r, mut sink)) is .Err(.Corrupt)
+        assert (try fts_decode_poslist(bad, .Full, .Any, false, mut r, mut sink)) is .Err(.Corrupt)
     }
 }
 
@@ -2269,4 +2270,9 @@ test "FTS5 LEFT JOIN keeps WHERE rowid predicates out of RHS scan" {
         // ON-clause rowid predicates still filter the LEFT JOIN RHS before NULL padding.
         assert b10e_read_i64(mut db, "SELECT count(*) FROM a LEFT JOIN f ON a.id = f.rowid AND f.rowid = 2 WHERE f.rowid IS NULL")? == 1
     }
+}
+
+priv fn fts_t_tokenizer(value: str) -> FtsTokenizer {
+    let msg = ""
+    fts_make_tokenizer(value, mut msg)
 }

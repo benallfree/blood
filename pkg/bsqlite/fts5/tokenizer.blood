@@ -1,0 +1,286 @@
+/// FTS5's built-in tokenizers: unicode61, ascii, trigram, and porter around any of them.
+namespace bsqlite
+
+@derive(Copy, Eq)
+priv enum FtsTokenKind { Unicode61, Ascii, Trigram }
+
+/// General categories whose characters make tokens by default: L*, N* and Co.
+priv const FTS_TOKEN_CATEGORIES: u32 = 0xc000_e3e0u32
+
+/// Two letters per category number, in the order of `fts_unicode_category`.
+priv const FTS_CATEGORY_NAMES: str = "  CcCfCnCsLlLmLoLtLuMcMeMnNdNlNoPcPdPePfPiPoPsScSkSmSoZlZpZsLCCo"
+
+priv struct FtsTokenizer {
+    porter: bool = false,
+    /// `0` = keep diacritics, `1` = remove simple (default), `2` = remove all.
+    /// For trigrams `0` is the default and anything else removes all.
+    remove_diacritics: u8 = 1u8,
+    priv kind: FtsTokenKind = .Unicode61,
+    /// Trigrams keep the case of letters.
+    priv case_sensitive: bool = false,
+    /// Set when `tokenchars`, `separators` or `categories` were given. The fields below count only then.
+    priv custom: bool = false,
+    /// Bit c is set when ASCII character c is part of a token.
+    priv ascii_lo: u64 = 0,
+    priv ascii_hi: u64 = 0,
+    priv categories: u32 = 0xc000_e3e0u32,
+    /// Characters past ASCII whose class is the opposite of their category's.
+    priv exceptions: Vec<u32> = [],
+}
+
+/// Where a token's text is in the document.
+@derive(Copy)
+priv struct FtsSpan { priv start: u64 = 0, priv end: u64 = 0 }
+
+priv fn FtsTokenizer.ascii_token(t: FtsTokenizer, c: u8) -> bool {
+    if c < 64u8 { ((t.ascii_lo >> c.to_u64()) & 1u64) != 0u64 } else { ((t.ascii_hi >> (c.to_u64() - 64)) & 1u64) != 0u64 }
+}
+
+priv fn FtsTokenizer.set_ascii(mut t: FtsTokenizer, c: u8, on: bool) {
+    let bit = 1u64 << (c.to_u64() & 63u64)
+    if c < 64u8 { t.ascii_lo = if on { t.ascii_lo | bit } else { t.ascii_lo & ~bit } }
+    else { t.ascii_hi = if on { t.ascii_hi | bit } else { t.ascii_hi & ~bit } }
+}
+
+priv fn FtsTokenizer.in_category(t: FtsTokenizer, cp: u32) -> bool {
+    ((t.categories >> fts_unicode_category(cp)) & 1u32) != 0u32
+}
+
+priv fn FtsTokenizer.wide_token(t: FtsTokenizer, cp: u32) -> bool {
+    if !t.custom { return !fts_is_sep(cp) }
+    let flip = for x in t.exceptions { if x == cp { break true } } else { false }
+    t.in_category(cp) != flip
+}
+
+/// Adds the characters of a `tokenchars` or `separators` value.
+priv fn fts_add_exceptions(mut t: FtsTokenizer, value: [u8], token: bool) {
+    let i: u64 = 0
+    while i < value.len {
+        let c = value[i]
+        if t.kind is .Ascii || c < 0x80u8 {
+            if c < 0x80u8 { t.set_ascii(c, token) }
+            i += 1
+            continue
+        }
+        let (cp, next) = fts_decode_utf8(value, i)
+        i = next
+        if t.in_category(cp) != token && !fts_is_diacritic(cp) { t.exceptions.push(cp) }
+    }
+}
+
+/// `L* N* Co`: false when a word isn't a category.
+priv fn fts_set_categories(mut t: FtsTokenizer, value: [u8]) -> bool {
+    let names: [u8] = FTS_CATEGORY_NAMES
+    let mask: u32 = 0
+    let i: u64 = 0
+    while i < value.len {
+        while i < value.len && (value[i] == ' ' || value[i] == '\t') { i += 1 }
+        if i >= value.len { break }
+        let major = value[i]
+        let minor: u8 = if i + 1 < value.len { value[i + 1] } else { 0u8 }
+        let found = false
+        let known = false
+        for k in 1..(names.len / 2) {
+            if names[2 * k] != major { continue }
+            known = true
+            if minor == '*' || names[2 * k + 1] == minor { mask = mask | (1u32 << k.to_u32()); found = true }
+        }
+        // SQLite passes over a word whose first letter isn't a class at all.
+        if known && !found { return false }
+        while i < value.len && value[i] != ' ' && value[i] != '\t' { i += 1 }
+    }
+    t.categories = mask
+    for c in 1u8..128u8 { t.set_ascii(c, t.in_category(c.to_u32())) }
+    true
+}
+
+/// The words of a `tokenize=` value, or None when it isn't a list of words and quoted texts.
+priv fn fts_tokenizer_words(value: str) -> Option<Vec<str>> {
+    let b: [u8] = value
+    let words: Vec<str> = []
+    let i: u64 = 0
+    while i < b.len {
+        i = fts_skip_blanks(b, i)
+        let word: Vec<u8> = []
+        if i >= b.len { return .None }
+        if b[i] == '\'' { i = fts_quoted_word(b, i, mut word)? }
+        else {
+            let start = i
+            while i < b.len && fts_is_bareword(b[i]) { word.push(b[i]); i += 1 }
+            if i == start { return .None }
+        }
+        words.push(fts_words_of(word))
+        i = fts_skip_blanks(b, i)
+    }
+    .Some(move words)
+}
+
+/// Whether `value` is one of the digits up to `max`.
+priv fn fts_digit_option(value: str, max: u8, mut out: u8) -> bool {
+    if value.len() != 1 { return false }
+    let c = value.byte(0)
+    if c < '0' || c > '0' + max { return false }
+    out = c - '0'
+    true
+}
+
+/// Applies `name value` pairs to the tokenizer. False when one isn't right.
+priv fn fts_tokenizer_options(mut t: FtsTokenizer, words: [str]) -> bool {
+    if words.len % 2 != 0 { return false }
+    for i in 0..(words.len / 2) {
+        if t.kind is .Unicode61 && name_eq(words[2 * i], "categories") {
+            t.custom = true
+            if !fts_set_categories(mut t, words[2 * i + 1]) { return false }
+        }
+    }
+    for i in 0..(words.len / 2) {
+        let name = words[2 * i]
+        let value = words[2 * i + 1]
+        let digit: u8 = 0
+        if t.kind is .Trigram {
+            if name_eq(name, "case_sensitive") && fts_digit_option(value, 1u8, mut digit) { t.case_sensitive = digit == 1u8 }
+            else if name_eq(name, "remove_diacritics") && fts_digit_option(value, 2u8, mut digit) {
+                t.remove_diacritics = if digit == 0u8 { 0u8 } else { 2u8 }
+            } else { return false }
+            continue
+        }
+        if name_eq(name, "tokenchars") || name_eq(name, "separators") {
+            t.custom = true
+            fts_add_exceptions(mut t, value, name_eq(name, "tokenchars"))
+        } else if t.kind is .Unicode61 && name_eq(name, "remove_diacritics") {
+            if !fts_digit_option(value, 2u8, mut digit) { return false }
+            t.remove_diacritics = digit
+        } else if !(t.kind is .Unicode61 && name_eq(name, "categories")) { return false }
+    }
+    !(t.kind is .Trigram && t.case_sensitive && t.remove_diacritics != 0u8)
+}
+
+priv fn fts_make_tokenizer(value: str, mut msg: str) -> FtsTokenizer {
+    let t = FtsTokenizer {}
+    for c in 0u8..128u8 { if std.text.is_ascii_alpha(c) || is_digit(c) { t.set_ascii(c, true) } }
+    let .Some(words) = fts_tokenizer_words(value) else { msg = "parse error in tokenize directive"; return t }
+    let at: u64 = 0
+    while at < words.len() && name_eq(words[at], "porter") { t.porter = true; at += 1 }
+    if at == words.len() { return t }
+    if name_eq(words[at], "unicode61") { t.kind = .Unicode61 }
+    else if name_eq(words[at], "ascii") { t.kind = .Ascii }
+    else if name_eq(words[at], "trigram") { t.kind = .Trigram; t.remove_diacritics = 0u8 }
+    else {
+        msg = if t.porter { "error in tokenizer constructor" } else { "no such tokenizer: ${words[at]}" }
+        return t
+    }
+    if !fts_tokenizer_options(mut t, words.view_of()[(at + 1)..words.len()]) { msg = "error in tokenizer constructor" }
+    t
+}
+
+/// Tokenizes `bytes`. Each token starts with `0x30` ('0'), the main index's prefix, and holds
+/// at most 32,768 bytes before stemming.
+priv fn fts_tokenize_with(cfg: FtsTokenizer, bytes: [u8], mut out: Vec<Vec<u8>>, mut retained: u64) fails { Error } {
+    let cur: Vec<u8> = []
+    let i: u64 = 0
+    while fts_next_token(cfg, bytes, mut i, mut cur, mut retained)? {
+        out.push(move cur)
+        cur = []
+    }
+}
+
+// The indexer reuses one buffer across tokens; query tokens keep their own.
+priv fn fts_next_token(cfg: FtsTokenizer, bytes: [u8], mut i: u64, mut cur: Vec<u8>, mut retained: u64) -> bool fails { Error } {
+    let span = FtsSpan {}
+    if !fts_token_at(cfg, bytes, mut i, mut cur, mut span) { return false }
+    charge(mut retained, 32 + cur.len())?
+    true
+}
+
+/// Reads the next token from `i` into `cur` and its place in the text into `span`.
+priv fn fts_token_at(cfg: FtsTokenizer, bytes: [u8], mut i: u64, mut cur: Vec<u8>, mut span: FtsSpan) -> bool {
+    cur.clear()
+    cur.push(FTS_TERM_PREFIX)
+    let found = match cfg.kind {
+        .Trigram => fts_trigram_at(cfg, bytes, mut i, mut cur, mut span),
+        .Ascii => fts_ascii_at(cfg, bytes, mut i, mut cur, mut span),
+        .Unicode61 => fts_unicode_at(cfg, bytes, mut i, mut cur, mut span),
+    }
+    if found && cfg.porter { fts_porter_stem(mut cur) }
+    found
+}
+
+priv fn fts_unicode_at(cfg: FtsTokenizer, bytes: [u8], mut i: u64, mut cur: Vec<u8>, mut span: FtsSpan) -> bool {
+    let strip_marks = cfg.remove_diacritics != 0u8
+    let custom = cfg.custom
+    let inside = false
+    while i < bytes.len {
+        let b0 = bytes[i]
+        if b0 < 0x80u8 {
+            let token = if custom { cfg.ascii_token(b0) }
+                else { (b0 >= 'a' && b0 <= 'z') || (b0 >= '0' && b0 <= '9') || (b0 >= 'A' && b0 <= 'Z') }
+            if token {
+                if !inside { inside = true; span.start = i }
+                if cur.len() <= FTS_MAX_TOKEN_BYTES { cur.push(if b0 >= 'A' && b0 <= 'Z' { b0 + 32u8 } else { b0 }) }
+            } else if inside {
+                i += 1
+                return true
+            }
+            i += 1
+            if inside { span.end = i }
+        } else {
+            let from = i
+            let (cp, next) = fts_decode_utf8(bytes, i)
+            i = next
+            let mark = fts_is_diacritic(cp)
+            if !(inside && mark) && !(if mark && !custom { false } else { cfg.wide_token(cp) }) {
+                if inside { return true }
+                continue
+            }
+            if !inside { inside = true; span.start = from }
+            span.end = next
+            if !(mark && strip_marks) { fts_push_utf8_trunc(mut cur, fts_fold_cp_mode(cp, cfg.remove_diacritics)) }
+        }
+    }
+    inside
+}
+
+priv fn fts_ascii_at(cfg: FtsTokenizer, bytes: [u8], mut i: u64, mut cur: Vec<u8>, mut span: FtsSpan) -> bool {
+    let inside = false
+    while i < bytes.len {
+        let c = bytes[i]
+        let token = c >= 0x80u8 || (if cfg.custom { cfg.ascii_token(c) } else { std.text.is_ascii_alpha(c) || is_digit(c) })
+        if token {
+            if !inside { inside = true; span.start = i }
+            if cur.len() <= FTS_MAX_TOKEN_BYTES { cur.push(if c >= 'A' && c <= 'Z' { c + 32u8 } else { c }) }
+        } else if inside { return true }
+        i += 1
+        if inside { span.end = i }
+    }
+    inside
+}
+
+/// The next character a trigram may hold, from `i`: its folded codepoint, where it starts and where it
+/// ends. The codepoint is 0 at the end of the text or at a NUL.
+priv fn fts_trigram_char(cfg: FtsTokenizer, bytes: [u8], i: u64) -> (u32, u64, u64) {
+    let at = i
+    while at < bytes.len {
+        let (cp, next) = fts_decode_utf8(bytes, at)
+        if cp == 0u32 { break }
+        if cfg.case_sensitive { return (cp, at, next) }
+        if cfg.remove_diacritics == 0u8 || !fts_is_diacritic(cp) { return (fts_fold_cp_mode(cp, cfg.remove_diacritics), at, next) }
+        at = next
+    }
+    (0u32, at, at)
+}
+
+priv fn fts_trigram_at(cfg: FtsTokenizer, bytes: [u8], mut i: u64, mut cur: Vec<u8>, mut span: FtsSpan) -> bool {
+    let at = i
+    let second = i
+    for k in 0..3 {
+        let (cp, start, next) = fts_trigram_char(cfg, bytes, at)
+        if cp == 0u32 { return false }
+        if k == 0 { span.start = start; second = next }
+        fts_push_utf8_trunc(mut cur, cp)
+        at = next
+    }
+    let (_, end, _) = fts_trigram_char(cfg, bytes, at)
+    span.end = end
+    i = second
+    true
+}

@@ -1,0 +1,375 @@
+/// The FTS5 query language: `a AND b`, `"one two"`, `pre*`, `^first`, `{x y}: ...`, `NEAR(a b, 5)`.
+namespace bsqlite
+
+priv const FTS_MAX_EXPR_HEIGHT: u32 = 256
+priv const FTS_MAX_EXPR_NESTING: u32 = 90
+priv const FTS_DEFAULT_NEAR: i64 = 10
+
+/// Words that must follow each other.
+priv struct FtsPhrase {
+    priv tokens: Vec<Vec<u8>> = [],
+    /// One per token: the token stands for every token that starts with it.
+    priv prefixes: Vec<bool> = [],
+    /// The phrase must be at the start of its column.
+    priv first: bool = false,
+    /// The columns it may be in, or None for all of them.
+    priv cols: Option<Vec<u32>> = .None,
+}
+
+@derive(Copy, Eq)
+priv enum FtsNodeKind {
+    /// `count` phrases from phrase `first`, within `near` tokens of each other.
+    Near,
+    And,
+    Or,
+    Not,
+    /// A phrase without a token. It matches no row.
+    Nothing,
+}
+
+priv struct FtsNode {
+    priv kind: FtsNodeKind,
+    priv children: Vec<u64> = [],
+    priv first: u64 = 0,
+    priv count: u64 = 0,
+    priv near: i64 = 10,
+    priv height: u32 = 0u32,
+}
+
+priv struct FtsExpr {
+    priv nodes: Vec<FtsNode> = [],
+    priv phrases: Vec<FtsPhrase> = [],
+    priv root: u64 = 0,
+}
+
+@derive(Copy, Eq)
+priv enum FtsWord { End, Text, And, Or, Not, Mark(u8) }
+
+/// Where the parser is: the word under it and the text after that.
+@derive(Copy)
+priv struct FtsAt {
+    priv next: u64 = 0,
+    priv word: FtsWord = .End,
+    priv start: u64 = 0,
+    priv end: u64 = 0,
+}
+
+priv struct FtsQuery {
+    priv b: [u8],
+    priv ft: FtsTable,
+    priv at: FtsAt,
+    priv expr: FtsExpr,
+    priv nesting: u32,
+    priv retained: u64,
+    /// SQLite's message for what is wrong with the query.
+    priv msg: str,
+}
+
+priv fn fts_query_fault(mut msg: str, move text: str) -> Error {
+    msg = move text
+    Error.Sql { at: 0 }
+}
+
+priv fn fts_near_fault(b: [u8], at: FtsAt, mut msg: str) -> Error {
+    let word = std.text.from_utf8_slice(b[at.start..at.end]) ?? ""
+    fts_query_fault(mut msg, "fts5: syntax error near \"$word\"")
+}
+
+/// Moves `at` to the next word.
+priv fn fts_advance_word(b: [u8], mut at: FtsAt, mut msg: str) fails { Error } {
+    let i = at.next
+    while i < b.len && (b[i] == ' ' || b[i] == '\t' || b[i] == '\n' || b[i] == '\r') { i += 1 }
+    at.start = i
+    at.end = i
+    at.next = i
+    at.word = .End
+    if i >= b.len || b[i] == 0u8 { return }
+    let c = b[i]
+    if c == '(' || c == ')' || c == '{' || c == '}' || c == ':' || c == ',' || c == '+' || c == '*' || c == '-' || c == '^' {
+        at.word = .Mark(c)
+        i += 1
+    } else if c == '"' {
+        at.word = .Text
+        i += 1
+        loop {
+            if i >= b.len || b[i] == 0u8 { fail fts_query_fault(mut msg, "unterminated string") }
+            if b[i] == '"' {
+                i += 1
+                if i >= b.len || b[i] != '"' { break }
+            }
+            i += 1
+        }
+    } else {
+        at.word = .Text
+        while i < b.len && fts_is_bareword(b[i]) { i += 1 }
+        if i == at.start {
+            at.end = i + 1
+            fail fts_near_fault(b, at, mut msg)
+        }
+        let word = b[at.start..i]
+        if std.bytes.eq(word, b"AND") { at.word = .And }
+        else if std.bytes.eq(word, b"OR") { at.word = .Or }
+        else if std.bytes.eq(word, b"NOT") { at.word = .Not }
+    }
+    at.end = i
+    at.next = i
+}
+
+priv fn FtsQuery.step(mut q: FtsQuery) fails { Error } { fts_advance_word(q.b, mut q.at, mut q.msg)? }
+
+priv fn FtsQuery.is_mark(q: FtsQuery, c: u8) -> bool { q.at.word is .Mark(m) && m == c }
+
+/// The mark after the word under the parser.
+priv fn FtsQuery.followed_by(mut q: FtsQuery, c: u8) -> bool fails { Error } {
+    let ahead = q.at
+    fts_advance_word(q.b, mut ahead, mut q.msg)?
+    ahead.word is .Mark(m) && m == c
+}
+
+priv fn FtsQuery.expect_mark(mut q: FtsQuery, c: u8) fails { Error } {
+    if !q.is_mark(c) { fail fts_near_fault(q.b, q.at, mut q.msg) }
+    q.step()?
+}
+
+/// The word under the parser without its quotes.
+priv fn FtsQuery.text(mut q: FtsQuery) -> Vec<u8> fails { Error } {
+    if !(q.at.word is .Text) { fail fts_near_fault(q.b, q.at, mut q.msg) }
+    let out: Vec<u8> = []
+    charge(mut q.retained, 32 + q.at.end - q.at.start)?
+    if q.b[q.at.start] == '"' { let _ = fts_quoted_word(q.b[0..q.at.end], q.at.start, mut out) }
+    else { for i in q.at.start..q.at.end { out.push(q.b[i]) } }
+    out
+}
+
+priv fn fts_cmp_u32(a: u32, b: u32) -> std.Ordering { a.cmp(b) }
+
+priv fn FtsQuery.column(mut q: FtsQuery, mut cols: Vec<u32>) fails { Error } {
+    let raw = q.text()?
+    let name = fts_words_of(raw)
+    for i in 0..q.ft.cols.len() {
+        if name_eq(q.ft.cols[i], name) {
+            if !cols.contains(i.to_u32()) { cols.push(i.to_u32()) }
+            return q.step()?
+        }
+    }
+    fail fts_query_fault(mut q.msg, "no such column: $name")
+}
+
+/// `x`, `- x`, `{x y}` or `- {x y}`, and the colon after it.
+priv fn FtsQuery.columns(mut q: FtsQuery) -> Vec<u32> fails { Error } {
+    let cols: Vec<u32> = []
+    let others = q.is_mark('-')
+    if others { q.step()? }
+    if q.is_mark('{') {
+        q.step()?
+        q.column(mut cols)?
+        while !q.is_mark('}') { q.column(mut cols)? }
+        q.step()?
+    } else { q.column(mut cols)? }
+    q.expect_mark(':')?
+    if others {
+        let rest: Vec<u32> = []
+        for i in 0..q.ft.cols.len() { if !cols.contains(i.to_u32()) { rest.push(i.to_u32()) } }
+        return rest
+    }
+    cols
+}
+
+/// Limits a part of the query to some columns, within the limits it already has.
+priv fn fts_limit_columns(ft: FtsTable, mut x: FtsExpr, at: u64, cols: [u32], mut msg: str) fails { Error } {
+    if ft.detail is .None { fail fts_query_fault(mut msg, "fts5: column queries are not supported (detail=none)") }
+    if x.nodes[at].kind == .Near {
+        for i in x.nodes[at].first..(x.nodes[at].first + x.nodes[at].count) {
+            let kept: Vec<u32> = []
+            for c in cols {
+                let inside = match x.phrases[i].cols { .None => true, .Some(had) => had.contains(c) }
+                if inside { kept.push(c) }
+            }
+            x.phrases[i].cols = .Some(move kept)
+        }
+        return
+    }
+    let children = x.nodes[at].children.clone()
+    for child in children { fts_limit_columns(ft, mut x, child, cols, mut msg)? }
+}
+
+/// Joins two parts. Runs of the same operator become one node, so long queries stay flat.
+priv fn fts_join(mut x: FtsExpr, kind: FtsNodeKind, left: u64, right: u64, mut msg: str) -> u64 fails { Error } {
+    let node = FtsNode { kind }
+    for side in [left, right] {
+        if kind != .Not && x.nodes[side].kind == kind {
+            for child in x.nodes[side].children { node.children.push(child) }
+            node.height = std.num.max(node.height, x.nodes[side].height)
+        } else {
+            node.children.push(side)
+            node.height = std.num.max(node.height, x.nodes[side].height + 1u32)
+        }
+    }
+    if node.height > FTS_MAX_EXPR_HEIGHT {
+        fail fts_query_fault(mut msg, "fts5 expression tree is too large (maximum depth 256)")
+    }
+    x.nodes.push(move node)
+    x.nodes.len() - 1
+}
+
+/// Reads `word`, `word*` or `word + word ...`.
+priv fn FtsQuery.phrase(mut q: FtsQuery) -> FtsPhrase fails { Error } {
+    let out = FtsPhrase {}
+    charge(mut q.retained, 64)?
+    loop {
+        let raw = q.text()?
+        q.step()?
+        let toks: Vec<Vec<u8>> = []
+        fts_tokenize_with(q.ft.tokenizer, raw.view_of(), mut toks, mut q.retained)?
+        let n = toks.len()
+        for t in move toks { out.tokens.push(move t); out.prefixes.push(false) }
+        if q.is_mark('*') {
+            if n != 0 { out.prefixes[out.prefixes.len() - 1] = true }
+            q.step()?
+        }
+        if !q.is_mark('+') { return out }
+        q.step()?
+    }
+}
+
+/// Reads one phrase, `^ phrase` or `NEAR(...)` and answers its node.
+priv fn FtsQuery.nearset(mut q: FtsQuery) -> u64 fails { Error } {
+    let set: Vec<FtsPhrase> = []
+    let near = FTS_DEFAULT_NEAR
+    if q.is_mark('^') {
+        q.step()?
+        let one = q.phrase()?
+        one.first = one.tokens.len() != 0
+        set.push(move one)
+    } else if q.at.word is .Text && q.followed_by('(')? {
+        let name = q.at
+        q.step()?
+        q.step()?
+        loop {
+            let one = q.phrase()?
+            // A phrase without tokens leaves the set unless it's the only one.
+            if set.len() != 0 && set[set.len() - 1].tokens.len() == 0 { set[set.len() - 1] = move one }
+            else if set.len() == 0 || one.tokens.len() != 0 { set.push(move one) }
+            if !(q.at.word is .Text) { break }
+        }
+        let limit: Option<FtsAt> = .None
+        if q.is_mark(',') {
+            q.step()?
+            if !(q.at.word is .Text) { fail fts_near_fault(q.b, q.at, mut q.msg) }
+            limit = .Some(q.at)
+            q.step()?
+        }
+        q.expect_mark(')')?
+        if !std.bytes.eq(q.b[name.start..name.end], b"NEAR") { fail fts_near_fault(q.b, name, mut q.msg) }
+        if limit is .Some(l) {
+            near = 0
+            for i in l.start..l.end {
+                if !is_digit(q.b[i]) {
+                    let got = std.text.from_utf8_slice(q.b[l.start..l.end]) ?? ""
+                    fail fts_query_fault(mut q.msg, "expected integer, got \"$got\"")
+                }
+                if near < 214748363 { near = near * 10 + (q.b[i] - '0').to_i64() }
+            }
+        }
+    } else { set.push(q.phrase()?) }
+    let empty = set[set.len() - 1].tokens.len() == 0
+    if !(q.ft.detail is .Full) && (set.len() != 1 || set[0].tokens.len() > 1 || set[0].first) {
+        let what = if set.len() == 1 { "phrase" } else { "NEAR" }
+        fail fts_query_fault(mut q.msg, "fts5: $what queries are not supported (detail!=full)")
+    }
+    let node = FtsNode { kind: if empty { .Nothing } else { .Near }, first: q.expr.phrases.len(), count: set.len(), near }
+    if !empty { for one in move set { q.expr.phrases.push(move one) } }
+    q.expr.nodes.push(move node)
+    q.expr.nodes.len() - 1
+}
+
+/// Reads `( ... )`, `columns : ( ... )` or a run of phrases, which all have to match.
+priv fn FtsQuery.operand(mut q: FtsQuery) -> u64 fails { Error } {
+    if q.is_mark('(') { return q.group()? }
+    let run: Option<u64> = .None
+    loop {
+        let cols: Option<Vec<u32>> = .None
+        if q.is_mark('-') || q.is_mark('{') || (q.at.word is .Text && q.followed_by(':')?) {
+            cols = .Some(q.columns()?)
+            if run is .None && q.is_mark('(') {
+                let inner = q.group()?
+                if cols is .Some(list) { fts_limit_columns(q.ft, mut q.expr, inner, list.view_of(), mut q.msg)? }
+                return inner
+            }
+        } else if !(q.at.word is .Text) && !q.is_mark('^') {
+            let .Some(done) = run else { fail fts_near_fault(q.b, q.at, mut q.msg) }
+            return done
+        }
+        let one = q.nearset()?
+        if cols is .Some(list) { fts_limit_columns(q.ft, mut q.expr, one, list.view_of(), mut q.msg)? }
+        run = match run {
+            .None => .Some(one),
+            // Phrases without a token don't count between others.
+            .Some(had) => if q.expr.nodes[one].kind == .Nothing { .Some(had) }
+                else if q.expr.nodes[had].kind == .Nothing { .Some(one) }
+                else { .Some(fts_join(mut q.expr, .And, had, one, mut q.msg)?) },
+        }
+    }
+}
+
+priv fn FtsQuery.group(mut q: FtsQuery) -> u64 fails { Error } {
+    q.nesting += 1u32
+    if q.nesting > FTS_MAX_EXPR_NESTING { fail fts_query_fault(mut q.msg, "fts5: parser stack overflow") }
+    q.step()?
+    let inner = q.either()?
+    q.expect_mark(')')?
+    q.nesting -= 1u32
+    inner
+}
+
+priv fn FtsQuery.without(mut q: FtsQuery) -> u64 fails { Error } {
+    let left = q.operand()?
+    while q.at.word is .Not {
+        q.step()?
+        let right = q.operand()?
+        left = fts_join(mut q.expr, .Not, left, right, mut q.msg)?
+    }
+    left
+}
+
+priv fn FtsQuery.both(mut q: FtsQuery) -> u64 fails { Error } {
+    let left = q.without()?
+    while q.at.word is .And {
+        q.step()?
+        let right = q.without()?
+        left = fts_join(mut q.expr, .And, left, right, mut q.msg)?
+    }
+    left
+}
+
+priv fn FtsQuery.either(mut q: FtsQuery) -> u64 fails { Error } {
+    let left = q.both()?
+    while q.at.word is .Or {
+        q.step()?
+        let right = q.both()?
+        left = fts_join(mut q.expr, .Or, left, right, mut q.msg)?
+    }
+    left
+}
+
+/// Parses the right side of `MATCH` and adds it to `into` with AND. `column` is the column on the left
+/// side, or None for the table. Leaves SQLite's message in `msg` when the query is wrong.
+priv fn fts_parse_query(ft: FtsTable, raw: [u8], column: Option<u32>, mut into: Option<FtsExpr>, mut retained: u64, mut msg: str) fails { Error } {
+    let joined = into is .Some
+    let q = FtsQuery {
+        b: raw, ft: ft.clone(), at: FtsAt {}, expr: std.mem.replace(mut into, .None) ?? FtsExpr {}, nesting: 0u32, retained, msg: "",
+    }
+    let before = q.expr.root
+    let done = try {
+        q.step()?
+        let root = q.either()?
+        if !(q.at.word is .End) { fail fts_near_fault(q.b, q.at, mut q.msg) }
+        if column is .Some(c) { fts_limit_columns(q.ft, mut q.expr, root, [c], mut q.msg)? }
+        if joined { root = fts_join(mut q.expr, .And, before, root, mut q.msg)? }
+        q.expr.root = root
+    }
+    retained = q.retained
+    msg = q.msg.clone()
+    if done is .Err(e) { fail e }
+    into = .Some(q.expr.clone())
+}

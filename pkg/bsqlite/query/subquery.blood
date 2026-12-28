@@ -1323,7 +1323,7 @@ priv fn order_term_is_const(q: Query, e: ExprId, depth: u32) -> bool {
             true
         }
         .Call(c) => {
-            if c.func is .Core(.Random | .RandomBlob | .Changes | .TotalChanges | .LastInsertRowid | .Bm25 | .FtsBm25) {
+            if c.func is .Core(.Random | .RandomBlob | .Changes | .TotalChanges | .LastInsertRowid | .Bm25 | .FtsBm25 | .Highlight | .FtsHighlight | .Snippet | .FtsSnippet) {
                 return false
             }
             if !expr_args_in_bounds(q.args.len(), c.first.to_u64(), c.count.to_u64()) { return false }
@@ -1641,7 +1641,7 @@ priv fn expr_has_nondet(q: Query, e: ExprId, depth: u32) -> bool {
             false
         }
         .Call(c) => {
-            if c.func is .Core(.Random | .RandomBlob | .Bm25) { return true }
+            if c.func is .Core(.Random | .RandomBlob | .Bm25 | .Highlight | .Snippet) { return true }
             if !expr_args_in_bounds(q.args.len(), c.first.to_u64(), c.count.to_u64()) { return true }
             for k in 0..c.count.to_u64() { if expr_has_nondet(q, q.args[c.first.to_u64() + k], depth + 1) { return true } }
             false

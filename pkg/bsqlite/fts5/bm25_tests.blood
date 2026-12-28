@@ -348,13 +348,14 @@ test "bm25 resolves aliases, joins, derived tables, external content, and invali
         let .Some(fbad_cat) = db.session.catalog else { fail Error.Corrupt }
         let .Some(fbad_fi) = fbad_cat.schema.fts_index("fbad") else { fail Error.Corrupt }
         let fbad_sh = fts_open_shadows_cat(fbad_cat, fbad_cat.schema.fts[fbad_fi])?
-        fts_put_blob(mut db.session.pager, fbad_sh.docsize, 1, b"\x01", mut db.session.tree)?
+        let .Some(fbad_sizes) = fbad_sh.docsize else { fail Error.Corrupt }
+        fts_put_blob(mut db.session.pager, fbad_sizes, 1, b"\x01", mut db.session.tree)?
         assert (try db.exec("SELECT bm25(fbad) FROM fbad WHERE fbad MATCH 'ok'")) is .Err(.Corrupt)
-        fts_put_blob(mut db.session.pager, fbad_sh.docsize, 1, b"\x01\x01\x00", mut db.session.tree)?
+        fts_put_blob(mut db.session.pager, fbad_sizes, 1, b"\x01\x01\x00", mut db.session.tree)?
         assert (try db.exec("SELECT bm25(fbad) FROM fbad WHERE fbad MATCH 'ok'")) is .Err(.Corrupt)
-        fts_del_rowid(mut db.session.pager, fbad_sh.docsize, 1, mut db.session.tree)?
+        fts_del_rowid(mut db.session.pager, fbad_sizes, 1, mut db.session.tree)?
         assert (try db.exec("SELECT bm25(fbad) FROM fbad WHERE fbad MATCH 'ok'")) is .Err(.Corrupt)
-        fts_put_blob(mut db.session.pager, fbad_sh.docsize, 1, b"\x01\x01", mut db.session.tree)?
+        fts_put_blob(mut db.session.pager, fbad_sizes, 1, b"\x01\x01", mut db.session.tree)?
         fts_put_blob(mut db.session.pager, fbad_sh.data, FTS_AVG_ROWID, b"\x02\x00\x00", mut db.session.tree)?
         assert (try db.exec("SELECT bm25(fbad) FROM fbad WHERE fbad MATCH 'ok'")) is .Err(.Corrupt)
         fts_put_blob(mut db.session.pager, fbad_sh.data, FTS_AVG_ROWID, b"\x01\x02\x02", mut db.session.tree)?
@@ -386,9 +387,6 @@ test "bm25 resolves aliases, joins, derived tables, external content, and invali
             assert (try fts_source_relation(mut db.session.pager, cat.schema, env_scan, fi_mem, 0)) is .Err(.ResourceLimit)
             assert (try fts_source_relation(mut db.session.pager, cat.schema, env_scan, fi_norm, 0)) is .Err(.ResourceLimit)
         }
-        let bad_hit: Vec<FtsTokenHit> = [FtsTokenHit { rowid: 1, positions: [2u64 << 32] }]
-        let bad_ret: u64 = 0
-        assert (try compact_phrase_hits(bad_hit.view_of(), [1i64], 2, 1, mut bad_ret)) is .Err(.Corrupt)
     }
 }
 
