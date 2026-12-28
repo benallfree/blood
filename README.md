@@ -1,3 +1,29 @@
+# Ben's fork of Blood
+
+This is a fork of [Blood](https://github.com/anomalyco/blood), maintained by [Ben Allfree](https://github.com/benallfree).
+It takes each Blood release and adds the changes listed here. Everything below the line is Blood's own README, and
+its install commands install Blood without these changes. This fork is not affiliated with or endorsed by the Blood
+project.
+
+## What it adds to Blood 0.0.25
+
+| Branch | What it changes | In `main` |
+|---|---|---|
+| [`mod/bsqlite`](https://github.com/benallfree/blood/tree/mod/bsqlite) | [`pkg/bsqlite`](pkg/bsqlite/), the SQLite engine written in Blood, runs more of SQLite's SQL: recursive `WITH`, `RIGHT`, `FULL` and `NATURAL` joins, `UPDATE FROM`, `CREATE TABLE AS`, `VACUUM INTO`, indexes on expressions, full trigger bodies, JSON aggregates and more of FTS5. | Yes |
+| [`mod/nrf52`](https://github.com/benallfree/blood/tree/mod/nrf52) | The compiler builds firmware for seven Nordic nRF52 chips. It has been tested in the QEMU emulator and has not run on a real chip. | No. It needs Blood code newer than 0.0.25 |
+
+## How it tracks Blood
+
+- `dev` is a copy of Blood's own `dev` branch. We never commit to it.
+- Each change has its own `mod/` branch, which starts from a Blood release where it can.
+- `main` is the latest Blood release we have merged, plus every mod that works on it.
+- When Blood publishes a release, we merge it into each mod and test the mod, then merge the release and the mods
+  into `main`. This text and the fork's own release setup are changed on `main` itself.
+- We don't rebase or force-push `main` or the `mod/` branches, so a commit you depend on stays there.
+- A `main` that passed its tests gets a tag such as `v0.0.25-plasma.1`: the Blood release, then our own number.
+
+---
+
 <div align="center">
 
 <img src="docs/assets/blood.svg" alt="Blood" width="320">
