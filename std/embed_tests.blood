@@ -1,0 +1,31 @@
+/// Tests for `std.embed`: decoding each coding, bad data, and lookup by path.
+namespace std;
+
+priv fn eb_file(path: str, size: u64, coding: std.embed.Coding, data: str) -> std.embed.File {
+    std.embed.File { path: path.clone(), size, coding, data: data.clone() }
+}
+
+test "std.embed.File gives back plain, Base64 and zlib bytes" {
+    let plain = eb_file("a.txt", 2, .Plain, "hi")
+    assert std.embed.File.text(plain)? == "hi"
+    assert std.embed.File.bytes(plain)? == [104u8, 105u8]
+    let binary = eb_file("b.bin", 3, .Base64, "AP8B")
+    assert std.embed.File.bytes(binary)? == [0u8, 255u8, 1u8]
+    let packed = std.compress.deflate.deflate_zlib(std.bytes.of_str("hello hello hello").view_of())
+    let zipped = eb_file("c.txt", 17, .Zlib, std.enc.base64_str(packed.view_of(), .Standard))
+    assert std.embed.File.text(zipped)? == "hello hello hello"
+}
+
+test "std.embed.File refuses data that does not decode" {
+    let bad = eb_file("a", 1, .Base64, "*")
+    assert (try std.embed.File.bytes(bad)).is_err()
+    let short = eb_file("a", 1, .Zlib, std.enc.base64_str(std.compress.deflate.deflate_zlib([1u8, 2u8, 3u8]).view_of(), .Standard))
+    assert (try std.embed.File.bytes(short)).is_err()
+}
+
+test "std.embed.find looks a file up by its path" {
+    let files: Vec<std.embed.File> = [eb_file("a", 1, .Plain, "1"), eb_file("d/b", 1, .Plain, "2")]
+    let .Some(got) = std.embed.find(files, "d/b") else { assert false; return }
+    assert got.data == "2"
+    assert std.embed.find(files, "b").is_none()
+}

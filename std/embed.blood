@@ -1,0 +1,54 @@
+/// std.embed: files that `@embed` puts in the program at compile time.
+///
+/// `@embed("logo.png") pub const LOGO: std.embed.File = std.embed.File {}` holds one file, and
+/// `@embed("web") pub const WEB: Vec<std.embed.File> = []` holds every file below a folder. The path
+/// is relative to the source file. Names that start with `.` are left out of a folder.
+/// `@embed("web", zlib: true)` compresses each file that gets at least a tenth smaller.
+/// [[std.embed.Mount]] shows the files to code that reads through `std.sys.Fs`.
+namespace std;
+
+/// How [[std.embed.File]] stores its bytes.
+@derive(std.Eq, std.Show, Copy)
+pub enum std.embed.Coding {
+    /// UTF-8 text as it is.
+    Plain,
+    /// Standard Base64 of the bytes.
+    Base64,
+    /// Standard Base64 of the bytes compressed with zlib.
+    Zlib,
+}
+
+/// One embedded file. `path` is its path below the embedded folder, with `/` between names, or the
+/// path written in `@embed` for a single file. `size` is the file's size in bytes.
+pub struct std.embed.File {
+    pub path: str = "",
+    pub size: u64 = 0,
+    pub coding: std.embed.Coding = std.embed.Coding.Plain,
+    pub data: str = "",
+}
+
+/// A copy of the file's bytes. Files that `@embed` made always decode; `Malformed` means that
+/// `coding`, `size` and `data` do not belong together.
+pub fn std.embed.File.bytes(f: std.embed.File) -> std.Vec<u8> fails { std.Malformed } {
+    let raw = std.bytes.of_str(f.data)
+    if f.coding is .Plain { return raw }
+    let kept = std.enc.base64_decode_vec(raw.view_of(), .Standard)?
+    if f.coding is .Base64 { return kept }
+    try {
+        std.compress.deflate.inflate_zlib(kept.view_of(), std.compress.deflate.Options { max_out: f.size, size_hint: f.size })?
+    } catch { _ => fail std.Malformed { at: 0 } }
+}
+
+/// The file's text, or `Malformed` when its bytes are not UTF-8.
+pub fn std.embed.File.text(f: std.embed.File) -> str fails { std.Malformed } {
+    if f.coding is .Plain { return f.data.clone() }
+    std.text.from_utf8(std.embed.File.bytes(f)?)?
+}
+
+/// The file in `files` whose `path` is `path`.
+pub fn std.embed.find(files: std.Vec<std.embed.File>, path: str) -> std.Option<view std.embed.File> from { files } {
+    for i in 0..files.len() {
+        if files[i].path == path { return files.get_view(i) }
+    }
+    .None
+}
