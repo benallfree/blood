@@ -893,6 +893,7 @@ test "fts5: drift corrupt laziness, content_rowid affinity, and rhs rowid shadow
         assert fts_t_rows_eq(fts_t_ids(mut db, m_sql, [OwnedVal.Text(move big_q)])?.view_of(), [1, 2])
         // Non-literal expressions don't collide in lit_cache (eq.lits offsets stay uncached).
         assert fts_t_rows_eq(fts_t_ids(mut db, "SELECT rowid FROM fal WHERE fal MATCH 'al' || 'pha' AND fal MATCH 'al' || 'pha' AND fal MATCH 'zz' || 'zz'", [])?.view_of(), [])
+        db.session.pager.retained_base = RETAINED_BASE
         // Computed MATCH RHS expressions bypass set_binding and hit the FTS query pool budget directly:
         // 2 distinct 50 MB queries (100 MB <= 128 MiB) succeed without double-counting in env.retained;
         // 3 distinct 50 MB queries (150 MB > 128 MiB) fail ResourceLimit.
@@ -909,6 +910,7 @@ test "fts5: drift corrupt laziness, content_rowid affinity, and rhs rowid shadow
         // so a sibling 100 MB (2 x 50 MB) FTS subquery in the same statement still fits in 128 MiB.
         let bad_lim_defer = "SELECT ((0, 1) = (1, (SELECT 1 FROM fal JOIN (SELECT 1 AS k LIMIT 1.5) WHERE fal MATCH printf('%50000000s', 'alpha')))), (SELECT count(*) FROM fal WHERE fal MATCH printf('%50000000s', 'a') AND fal MATCH printf('%50000000s', 'b'))"
         assert fts_t_str_at(mut db, bad_lim_defer, 0, 1u32)? == "0"
+        db.session.pager.retained_base = 0
         assert fts_t_str_at(mut db, "SELECT f.rowid, f.body FROM f JOIN d ON d.id = f.rowid WHERE f MATCH 'alpha'", 0, 1u32)? == "alpha"
         assert fts_t_str_at(mut db, "SELECT rowid, CASE WHEN rowid = 1 THEN body ELSE 'skip' END FROM f WHERE f MATCH 'alpha' ORDER BY rowid", 0, 1u32)? == "alpha"
         assert fts_t_str_at(mut db, "SELECT rowid, CASE WHEN rowid = 1 THEN body ELSE 'skip' END FROM f WHERE f MATCH 'alpha' ORDER BY rowid", 1, 1u32)? == "skip"

@@ -1159,6 +1159,7 @@ test "KEY_ONLY_MULTI charges key_arena backing capacity and enforces MAX_RETAINE
         // Direct 5,120-byte keys up to MAX_RETAINED stay bounded across 64 MiB and 80 MiB.
         let bm: Buckets = new_buckets()
         init_key_only(q, tt, mut bm)
+        bm.retained = RETAINED_BASE
         let z5102: Vec<u8> = Vec.filled(5102, 0u8)
         let saw_over_64m: bool = false
         let saw_over_80m: bool = false
@@ -1184,7 +1185,7 @@ test "KEY_ONLY_MULTI charges key_arena backing capacity and enforces MAX_RETAINE
                     if cap > 83_886_080 { saw_over_80m = true }
                     if i == 16384 {
                         assert cap == 105_381_664
-                        assert bm.retained == 16385 * fixed + 105_381_664
+                        assert bm.retained == RETAINED_BASE + 16385 * fixed + 105_381_664
                     }
                 }
                 .Err(.ResourceLimit) => {
@@ -1240,6 +1241,7 @@ test "KEY_ONLY_MULTI 8 KiB counterexample and add_agg near MAX_RETAINED match fa
         {
             let p: Pager = Pager.open("/r2_8k.db")?
             defer Pager.close(move p)
+            p.retained_base = RETAINED_BASE
             let s: Schema = load_schema(mut p)?
             let .Some(ti) = s.table_index("t") else { fail Error.NotFound }
             let tt: TableRef = TableRef { cols: s.tables[ti].cols.view_of(), rowid_alias: .None, root: s.tables[ti].root }
@@ -1249,11 +1251,12 @@ test "KEY_ONLY_MULTI 8 KiB counterexample and add_agg near MAX_RETAINED match fa
             assert bc.key_only == KEY_ONLY_MULTI && bc.groups.len() == 16385 && bc.sample_bytes.len() == 0
             assert bc.index.key_arena.len() == 16385 * 5120
             assert bc.index.key_arena.cap() == 105_381_664 && bc.index.key_arena.cap() <= MAX_RETAINED
-            assert bc.retained == 16385 * 448 + 105_381_664 && bc.retained <= MAX_RETAINED
+            assert bc.retained == RETAINED_BASE + 16385 * 448 + 105_381_664 && bc.retained <= MAX_RETAINED
         }
         {
             let db: Database = Database.open("/r2_8k.db")?
             defer Database.close(move db)
+            db.session.pager.retained_base = RETAINED_BASE
             let rs: RowSet = gsx_check_parity(mut db, "SELECT b, count(*) FROM t GROUP BY a, b ORDER BY b")?
             assert rs.rows.len() == 16385
             assert rs.rows[0].vals[0] is .Int(b0) && b0 == 0
@@ -1299,6 +1302,7 @@ test "KEY_ONLY_MULTI 8 KiB counterexample and add_agg near MAX_RETAINED match fa
         {
             let p: Pager = Pager.open("/r2_64k.db")?
             defer Pager.close(move p)
+            p.retained_base = RETAINED_BASE
             let s: Schema = load_schema(mut p)?
             let .Some(ti) = s.table_index("ta") else { fail Error.NotFound }
             let tt: TableRef = TableRef { cols: s.tables[ti].cols.view_of(), rowid_alias: .None, root: s.tables[ti].root }
@@ -1311,6 +1315,7 @@ test "KEY_ONLY_MULTI 8 KiB counterexample and add_agg near MAX_RETAINED match fa
         {
             let db: Database = Database.open("/r2_64k.db")?
             defer Database.close(move db)
+            db.session.pager.retained_base = RETAINED_BASE
             // Under budget (100 x 60 KB = 6.0 MB < 7.56 MB): succeeds, and abs(INT64_MIN) overflows identically.
             let _ = gsx_check_parity(mut db, "SELECT b, length(group_concat(s)) FROM ta WHERE id <= 1125 GROUP BY a, b ORDER BY b")?
             let _ = gsx_check_parity(mut db, "SELECT b, count(DISTINCT s) FROM ta WHERE id <= 1125 GROUP BY a, b ORDER BY b")?

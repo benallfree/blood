@@ -1759,7 +1759,7 @@ test "prepared secondary-index ORDER BY id: ordering, NULL, collations, LIMIT, r
 
 test "prepared secondary-index ORDER BY id: streams past MAX_RETAINED and evaluates lazily (#1282)" {
     provide { std.sys.MemFs } {
-        // 1. 36 rows * 4 MiB = 144 MiB > MAX_RETAINED (128 MiB), below INDEX_PROBE_CAP (256).
+        // 1. 36 rows * 4 MiB = 144 MiB > the 128 MiB left, below INDEX_PROBE_CAP (256).
         //    Prepared streaming reads every row one at a time via `.Rowids` while query_params hits ResourceLimit.
         {
             let w = Database.open_writer("/isp1282_stream.db", "")?
@@ -1784,6 +1784,7 @@ test "prepared secondary-index ORDER BY id: streams past MAX_RETAINED and evalua
         {
             let ro = Database.open("/isp1282_stream.db")?
             defer Database.close(move ro)
+            ro.session.pager.retained_base = RETAINED_BASE
             let big_sql = "SELECT id, zeroblob(4194304) FROM s WHERE k = ? ORDER BY id"
             assert try { let _ = ro.query_params(big_sql, [.Int(1)])?; false } catch { e => e is .ResourceLimit }
             let st = ro.prepare(big_sql)?
