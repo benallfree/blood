@@ -54,11 +54,13 @@ pub const WASM32_UNKNOWN: Target = Target { spec: compiler.TargetSpec.wasm32(.Fr
 pub const WASM32_WASI: Target = Target { spec: compiler.TargetSpec.wasm32(.WasiP1) }
 /// ARM64 Android, API 28+ (Bionic libc).
 pub const ANDROID_ARM64: Target = Target { spec: .Android }
+/// Nordic nRF52840 (Cortex-M4F, 1 MiB flash, 256 KiB RAM), with no operating system.
+pub const NRF52840: Target = Target { spec: .Nrf52(.Nrf52840) }
 
 /// Why `Target.parse` rejected its text: it names no target Blood builds for.
 @derive(std.Eq, std.Show)
 pub enum TargetInvalid {
-    /// `text` is neither one of the eighteen short names nor a triple of a supported target.
+    /// `text` is neither one of the nineteen short names nor a triple of a supported target.
     Unrecognized { text: str },
 }
 
@@ -140,6 +142,12 @@ pub fn Target.is_wasm(t: Target) -> bool {
     t.obj_format() is compiler.ObjFormat.Wasm
 }
 
+/// Whether `t` emits a bare-metal ELF image for a microcontroller.
+@budget(max_heap_allocs: 0)
+pub fn Target.is_bare_elf(t: Target) -> bool {
+    t.obj_format() is compiler.ObjFormat.BareElf
+}
+
 /// Whether `t` links against musl libc.
 @budget(max_heap_allocs: 0)
 pub fn Target.is_musl(t: Target) -> bool {
@@ -158,7 +166,7 @@ pub fn Target.is_android(t: Target) -> bool {
     t.os() is compiler.TargetOsKind.Android
 }
 
-/// The target `text` names: one of the eighteen short names (`macos-arm64`, `wasm32-wasi`,
+/// The target `text` names: one of the nineteen short names (`macos-arm64`, `wasm32-wasi`,
 /// `ios-arm64`, `ios-sim-arm64`, `maccatalyst-arm64`, `tvos-sim-arm64`, `watchos-arm64`, ...),
 /// one of the three bare WebAssembly spellings (`wasm32`, `wasi`, `wasip1`), or an LLVM triple
 /// (`aarch64-apple-darwin`, `arm64-apple-tvos17.4`, `arm64-apple-ios17.4-macabi`,

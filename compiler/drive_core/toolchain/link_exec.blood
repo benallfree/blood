@@ -381,7 +381,7 @@ fn direct_link_command(
                 Option.None => Option.None,
             }
         }
-        compiler.ObjFormat.Wasm => .None
+        compiler.ObjFormat.Wasm | .BareElf => .None
     }
 }
 
@@ -840,7 +840,8 @@ priv fn link_objects_staged(
     let wasm = fmt is compiler.ObjFormat.Wasm
     let apple = fmt is compiler.ObjFormat.MachO
     let elf = fmt is compiler.ObjFormat.Elf
-    let cc_prog = if wasm { link_wasm_ld_program() } else { link_cc_program(plan.kind, target, resolved_cc, plan.knobs.lto) }
+    let chip = target.spec.bare_metal_chip()
+    let cc_prog = if wasm { link_wasm_ld_program() } else if chip is .Some(_) { link_bare_elf_ld_program() } else { link_cc_program(plan.kind, target, resolved_cc, plan.knobs.lto) }
     let is_clang = link_cc_is_clang(cc_prog)
     if apple {
         if link_first_bad_framework_flag(inputs.ld_flags) is Option.Some(bad) {
@@ -967,6 +968,7 @@ priv fn link_objects_staged(
         if elf { write_rsp_exclusive(scratch.ver, cdylib_elf_version_script_prefixed(plan.export_symbols.clone(), plan.rt_prefix, target))? }
         else if apple && plan.export_symbols is Option.Some(exports) { write_rsp_exclusive(scratch.ver, cdylib_apple_export_list_for(exports, plan.rt_prefix))? }
     }
+    if chip is .Some(c) { write_rsp_exclusive(scratch.ver, bare_elf_linker_script(c))? }
     // Only ThinLTO keeps a backend cache; a full-LTO link names none (including wasm-ld).
     // Shared partitions are already created and verified under an exclusive flock by the caller.
     let link_out = if scratch.pe_stage is Option.Some(st) {
@@ -1029,6 +1031,7 @@ priv fn link_objects_staged(
                         android_ndk_sysroot_for(cc_prog)
                     } else { Option.None }
                     let argv = if wasm { link_wasm_argv(linked, eff_inputs, scratch.rsp, link_out) }
+                        else if chip is .Some(_) { link_bare_elf_argv(linked, eff_inputs, scratch.rsp, scratch.ver, link_out) }
                         else { link_argv_with_android_sysroot(linked, eff_inputs, scratch.rsp, link_out, lld, linked.knobs, scratch.ver, android_sysroot) }
                     if elf && is_clang && driver_triple != target.triple() {
                         link_argv_replace_target(
@@ -1087,9 +1090,18 @@ priv fn link_objects_staged(
             warnings.push(msg)
         }
     }
+    let hex_stage: Option<str> = .None
+    // Publishing renames the staged copy away, so this removes it only when a step below fails.
+    defer { if hex_stage is .Some(hex) { std.os.unlink_quiet(hex) } }
+    if chip is .Some(_) {
+        let hex = "${scratch.tmp}.hex"
+        hex_stage = .Some(hex.clone())
+        write_bare_elf_hex(link_out, hex, plan.out_path)?
+    }
     link_publish(plan, LinkScratch {
         rsp: scratch.rsp.clone(),
         tmp: link_out,
+        hex_stage: hex_stage.clone(),
         state: scratch.state.clone(),
         ver: scratch.ver.clone(),
         pe_stage: scratch.pe_stage.clone(),

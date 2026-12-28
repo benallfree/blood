@@ -1,0 +1,49 @@
+/// Intel HEX output for microcontroller flash tools.
+namespace binfmt
+
+/// Data bytes per record, the size flash tools conventionally write.
+priv const IHEX_ROW_BYTES: u64 = 16
+
+/// Intel HEX text for the flash contents of the ELF32 image `bytes`: 16-byte data records with
+/// extended linear address records wherever the upper 16 address bits change, then the
+/// end-of-file record. Answers `None` when [[elf32_loads]] does.
+pub fn ihex_of_elf32(bytes: [u8]) -> Option<str> {
+    let .Some(loads) = elf32_loads(bytes) else { return .None }
+    let out: str = ""
+    let upper: u64 = 0
+    for load in loads {
+        let done: u64 = 0
+        while done < load.len {
+            let at = load.address.to_u64() + done
+            if at >> 16 != upper {
+                upper = at >> 16
+                push_ihex_record(mut out, 0, 4, [(upper >> 8).to_u8(), (upper & 0xFF).to_u8()])
+            }
+            // A record's 16-bit address must not wrap, so a row stops at the 64 KiB boundary.
+            let room = std.num.min(IHEX_ROW_BYTES, 0x1_0000 - (at & 0xFFFF))
+            let n = std.num.min(room, load.len - done)
+            let from = load.offset + done
+            push_ihex_record(mut out, at & 0xFFFF, 0, bytes[from..from + n])
+            done += n
+        }
+    }
+    push_ihex_record(mut out, 0, 1, [])
+    .Some(out)
+}
+
+/// One record: `:`, byte count, 16-bit address, type, data, and the two's-complement checksum.
+priv fn push_ihex_record(mut out: str, address: u64, kind: u8, data: [u8]) {
+    let head: [u8; 4] = [data.len().to_u8(), (address >> 8).to_u8(), (address & 0xFF).to_u8(), kind]
+    out.push(":")
+    let sum: u64 = 0
+    for b in head {
+        out.push_hex_u64_upper(b.to_u64(), 2)
+        sum += b.to_u64()
+    }
+    for b in data {
+        out.push_hex_u64_upper(b.to_u64(), 2)
+        sum += b.to_u64()
+    }
+    out.push_hex_u64_upper((256 - (sum & 0xFF)) & 0xFF, 2)
+    out.push("\n")
+}

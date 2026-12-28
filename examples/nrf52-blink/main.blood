@@ -1,0 +1,34 @@
+/// Toggles pin P0.13 of an nRF52840 forever: LED1 on Nordic's PCA10056 development kit. The chip
+/// starts here from its reset vector, with no operating system and no heap.
+namespace blink
+
+/// GPIO port 0's register block (nRF52840 Product Specification, "GPIO").
+priv const P0: u64 = 0x5000_0000
+/// Writing a 1 bit drives that pin high; 0 bits leave their pins alone.
+priv const OUTSET: u64 = 0x508
+/// Writing a 1 bit drives that pin low.
+priv const OUTCLR: u64 = 0x50C
+/// Writing a 1 bit makes that pin an output.
+priv const DIRSET: u64 = 0x518
+
+priv const LED: u32 = 1 << 13
+
+/// Turns between toggles. The chip runs at 64 MHz, so this is a fraction of a second.
+priv const DELAY_TURNS: u32 = 4_000_000
+
+pub fn main() {
+    provide { std.Unsafe } {
+        std.ffi.mmio.write(P0 + DIRSET, LED)
+        while true {
+            std.ffi.mmio.write(P0 + OUTSET, LED)
+            wait(DELAY_TURNS)
+            std.ffi.mmio.write(P0 + OUTCLR, LED)
+            wait(DELAY_TURNS)
+        }
+    }
+}
+
+/// Burns time. `black_box` keeps the optimizer from deleting the loop.
+priv fn wait(turns: u32) {
+    for i in 0..turns { let _ = i.black_box() }
+}

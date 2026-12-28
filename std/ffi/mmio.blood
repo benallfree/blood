@@ -1,0 +1,12 @@
+/// Device registers at fixed addresses.
+///
+/// Each call is exactly one 32-bit load or store that the compiler never drops, repeats, merges
+/// or reorders against another one here. Ordinary memory accesses may still move across them.
+/// `addr` must be a 4-byte-aligned register of the running chip: nothing checks it.
+namespace std.ffi.mmio;
+
+/// The 32-bit register at `addr`.
+pub fn read(addr: u64) -> u32 needs { std.Unsafe } = @intrinsic("volatile_load_at")
+
+/// Writes `value` to the 32-bit register at `addr`.
+pub fn write(addr: u64, value: u32) needs { std.Unsafe } = @intrinsic("volatile_store_at")

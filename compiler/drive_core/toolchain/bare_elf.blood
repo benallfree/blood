@@ -1,0 +1,79 @@
+/// Linking for microcontrollers: the linker script that places an image in flash and RAM, and
+/// `ld.lld`'s arguments. `compiler/llvm/runtime/cortex_m.blood` owns the start-up code that reads
+/// the symbols defined here.
+namespace blood.drive_core;
+
+/// Stack reserved at the bottom of RAM: an eighth of it, so a 24 KiB part keeps room for data.
+priv fn bare_elf_stack_bytes(chip: compiler.BareMetalChip) -> u32 { chip.ram_bytes / 8 }
+
+/// The linker script for `chip`.
+///
+/// Flash holds the vector table, code, constants and the initial values of `.data`. RAM holds the
+/// stack, then `.data`, thread-locals, `.bss` and the heap. The stack grows down from
+/// `__blood_stack_top` toward the start of RAM, so an overflow faults on unmapped addresses instead
+/// of overwriting data.
+///
+/// The start-up code copies `.data` and `.tdata` as one block, so both are padded to 64 bytes to
+/// keep their spacing the same in flash and RAM. Thread-locals start at that boundary, and the Arm
+/// ABI puts the thread pointer one 64-byte alignment unit below them.
+pub fn bare_elf_linker_script(chip: compiler.BareMetalChip) -> str {
+    """
+    ENTRY(__blood_reset)
+    MEMORY
+    {
+      FLASH (rx) : ORIGIN = ${chip.flash_origin}, LENGTH = ${chip.flash_bytes}
+      RAM (rwx) : ORIGIN = ${chip.ram_origin}, LENGTH = ${chip.ram_bytes}
+    }
+    SECTIONS
+    {
+      .vectors : { __blood_vectors_start = .; KEEP(*(.vectors)) } > FLASH
+      .text : { *(.text .text.*) } > FLASH
+      .rodata : { *(.rodata .rodata.* .blood_loc) } > FLASH
+      .stack (NOLOAD) : { . = . + ${bare_elf_stack_bytes(chip)}; . = ALIGN(8); __blood_stack_top = .; } > RAM
+      .data : ALIGN(64) { __blood_data_start = .; *(.data .data.* .got .got.*) . = ALIGN(64); } > RAM AT > FLASH
+      __blood_tls_base = . - 64;
+      .tdata : ALIGN(64) { *(.tdata .tdata.*) } > RAM AT > FLASH
+      __blood_data_end = ALIGN(4);
+      .tbss (NOLOAD) : ALIGN(64) { *(.tbss .tbss.*) } > RAM
+      .bss (NOLOAD) : ALIGN(64) { __blood_bss_start = .; . = . + SIZEOF(.tbss); *(.bss .bss.* COMMON) . = ALIGN(8); __blood_bss_end = .; } > RAM
+      __blood_data_load = LOADADDR(.data);
+      __blood_heap_start = ALIGN(16);
+      __blood_heap_end = ORIGIN(RAM) + LENGTH(RAM);
+      /DISCARD/ : { *(.ARM.exidx .ARM.exidx.* .ARM.extab .ARM.extab.* .comment .note .note.*) }
+    }
+    """
+}
+
+/// Every argument after `ld.lld` for one bare-metal image: the linker script, the response file of
+/// objects, then the libraries and flags a package declared. `--gc-sections` drops the parts of the
+/// runtime a program does not reach, including the heap. Callers must validate `inputs` with
+/// [[link_inputs_refused]] first.
+pub fn link_bare_elf_argv(plan: LinkPlan, inputs: LinkInputs, rsp: str, script: str, tmp: str) -> Vec<str> {
+    let out: Vec<str> = [
+        "--rsp-quoting=posix", "@$rsp", "-T", safe_arg_path(script), "-o", safe_arg_path(tmp),
+        "-m", "armelf", "-static", "--gc-sections", "-z", "norelro", "-z", "max-page-size=4",
+    ]
+    if plan.purpose is .Release && !plan.keep_syms { out.push("--strip-debug") }
+    for d in inputs.lib_dirs { out.push("-L$d") }
+    for l in inputs.libs {
+        if link_optional_lib_name(l) is .None { out.push("-l$l") }
+    }
+    for x in inputs.ld_flags { out.push(x.clone()) }
+    out
+}
+
+/// Where a bare-metal link writes its Intel HEX copy: beside `out_path`, with `.elf` replaced.
+pub fn bare_elf_hex_path(out_path: str) -> str {
+    let stem = if out_path.ends_with(".elf") { out_path[0..out_path.len() - 4].clone() } else { out_path.clone() }
+    "$stem.hex"
+}
+
+/// Write the Intel HEX copy of the linked image `elf` to `hex`.
+priv fn write_bare_elf_hex(elf: str, hex: str, at: str) needs { std.os.Libc } fails { std.os.Errno, LinkFault } {
+    let bytes = std.bytes.Bytes.new()
+    std.os.read_file(elf, mut bytes)?
+    let .Some(text) = binfmt.ihex_of_elf32(bytes.view_of()) else {
+        fail LinkFault.Cc { at: "link $at", exit: 1, stderr: "ld.lld wrote an image with no readable ELF32 load segments" }
+    }
+    write_file_bytes(hex, text)?
+}

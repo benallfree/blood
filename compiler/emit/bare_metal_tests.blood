@@ -1,0 +1,126 @@
+/// Bare-metal nRF52 images end to end: the Cortex-M runtime through a real `clang`, a real `ld.lld`
+/// link with the generated script, the vector table and HEX copy it leaves, and start-up run on
+/// QEMU's Cortex-M4 when `qemu-system-arm` is installed.
+namespace blood.emit;
+
+priv const NRF52840_TRIPLE: str = "thumbv7em-nrf52840-none-eabihf"
+
+priv fn bare_metal_rt(mode: compiler.RtMode) -> str fails { compiler.BodyGap } {
+    compiler.unit_rt_ir(compiler.RtInput {
+        target: NRF52840_TRIPLE, arena_capacity_bytes: 65536, unchecked_bounds: false, apple_objc: false, mode,
+    })?
+}
+
+/// The body of the function `name` defines in `ir`.
+priv fn bare_metal_body(ir: str, name: str) -> str fails { NotFound } {
+    let at = ir.find("@$name(")?
+    let end = ir.find_from("\n}", at)?
+    ir[at..end].clone()
+}
+
+priv fn bare_metal_run(argv: Vec<str>) -> std.sys.Output needs { std.os.Libc } fails { std.sys.IoError } {
+    let cmd = std.sys.command(argv[0])
+    for a in argv[1..argv.len()] { std.sys.arg(mut cmd, a) }
+    provide { std.sys.SystemProcess } { std.sys.Process.run_status(cmd)? }
+}
+
+/// Whether `bin --version` runs here.
+priv fn bare_metal_has(bin: str) -> bool needs { std.os.Libc } {
+    try { bare_metal_run([bin.clone(), "--version"])?.status is std.sys.Exit.Code { code: 0 } } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+/// A program that checks what start-up prepared, then ends QEMU through semihosting with the
+/// number of the first failed check, or 0.
+priv const BARE_METAL_MAIN: str = r#"
+target triple = "thumbv7em-nrf52840-none-eabihf"
+@data = internal global [3 x i32] [i32 11, i32 22, i32 33], align 4
+@bss = internal global [5 x i32] zeroinitializer, align 4
+@tdata = internal thread_local(initialexec) global i32 44, align 4
+@tbss = internal thread_local(initialexec) global i64 0, align 8
+@num = internal global i64 12345678901234567, align 8
+@exit = internal global [2 x i32] [i32 131110, i32 0], align 4
+define i32 @main(i32 %argc, ptr %argv, ptr %envp) nounwind {
+  %d = load volatile i32, ptr getelementptr (i8, ptr @data, i32 8), align 4
+  %dok = icmp eq i32 %d, 33
+  %b = load volatile i32, ptr getelementptr (i8, ptr @bss, i32 16), align 4
+  %bok = icmp eq i32 %b, 0
+  %td = load volatile i32, ptr @tdata, align 4
+  %tdok = icmp eq i32 %td, 44
+  store volatile i64 -1, ptr @tbss, align 8
+  %td2 = load volatile i32, ptr @tdata, align 4
+  %tdok2 = icmp eq i32 %td2, 44
+  %b2 = load volatile i32, ptr @bss, align 4
+  %bok2 = icmp eq i32 %b2, 0
+  %n = load volatile i64, ptr @num, align 8
+  %div = load volatile i64, ptr @num, align 8
+  %dv = lshr i64 %div, 20
+  %q = udiv i64 %n, %dv
+  %qok = icmp eq i64 %q, 1048576
+  %c5 = select i1 %qok, i32 0, i32 5
+  %tb = and i1 %tdok2, %bok2
+  %c4 = select i1 %tb, i32 %c5, i32 4
+  %c3 = select i1 %tdok, i32 %c4, i32 3
+  %c2 = select i1 %bok, i32 %c3, i32 2
+  %c1 = select i1 %dok, i32 %c2, i32 1
+  store volatile i32 %c1, ptr getelementptr (i8, ptr @exit, i32 4), align 4
+  call void asm sideeffect "bkpt #0xAB", "{r0},{r1},~{memory}"(i32 32, ptr @exit)
+  ret i32 0
+}
+"#
+
+test "the Cortex-M runtime builds programs only, and its memory helpers never call themselves" {
+    let ir = bare_metal_rt(.Program)?
+    assert ir.contains("@__blood_vectors = hidden constant [64 x ptr] [ptr @__blood_stack_top, ptr @__blood_reset, ptr @__blood_halt")
+    // LLVM lowers these intrinsics to the functions being defined here.
+    for name in ["__aeabi_memcpy", "__aeabi_memmove", "__aeabi_memset"] {
+        assert !bare_metal_body(ir, name)?.contains("@llvm.mem")
+    }
+    let refused = try { let _ = bare_metal_rt(.Library)?; "" } catch { compiler.BodyGap { reason } => reason }
+    assert refused.contains("complete image")
+}
+
+test "an nRF52840 image links from the runtime with its vector table first and starts in QEMU" {
+    provide { std.os.Libc } {
+        let cc = blood.drive_core.cc_program()
+        let ld = blood.drive_core.link_bare_elf_ld_program()
+        if !blood.drive_core.link_cc_is_clang(cc) || !bare_metal_has(ld) { return }
+        let dir = blood.drive_core.scratch_work_dir("blood-bare-metal")?
+        defer { std.os.remove_all(dir) ?? () }
+        let objects: Vec<str> = []
+        for (name, ir) in [("rt", bare_metal_rt(.Program)?), ("main", BARE_METAL_MAIN.clone())] {
+            emit_write_exclusive("$dir/$name.ll", ir)?
+            let out = bare_metal_run([
+                cc.clone(), "-c", "--target=$NRF52840_TRIPLE", "-mcpu=cortex-m4", "-O3", "-Wno-override-module",
+                "-ffunction-sections", "-fdata-sections", "$dir/$name.ll", "-o", "$dir/$name.o",
+            ])?
+            assert out.stderr == ""
+            objects.push("$dir/$name.o")
+        }
+        let elf = "$dir/image.elf"
+        let _ = blood.drive_core.link_objects(blood.drive_core.LinkPlan { objects, out_path: elf.clone(), target: blood.drive_core.NRF52840 }, cc)?
+
+        let raw = std.bytes.Bytes.new()
+        std.os.read_file(elf, mut raw)?
+        let .Some(loads) = binfmt.elf32_loads(raw.view_of()) else { fail NotFound {} }
+        assert loads[0].address == 0 && loads[0].len == 256
+        let table = raw.view_of()[loads[0].offset..loads[0].offset + loads[0].len]
+        // The stack is the first eighth of RAM, and Thumb entry points have their low bit set.
+        assert std.bytes.load_u32_le(table, 0) == 0x2000_8000
+        assert std.bytes.load_u32_le(table, 4) == std.bytes.load_u32_le(raw.view_of(), 24)
+        for i in 1..64 { assert std.bytes.load_u32_le(table, i * 4) & 1 == 1 }
+        for load in loads { assert load.address.to_u64() + load.len <= 0x10_0000 }
+
+        let hex = std.bytes.Bytes.new()
+        std.os.read_file("$dir/image.hex", mut hex)?
+        assert binfmt.ihex_of_elf32(raw.view_of()) == .Some(hex.to_str()?)
+
+        if !bare_metal_has("qemu-system-arm") { return }
+        let ran = bare_metal_run([
+            "qemu-system-arm", "-M", "mps2-an386", "-display", "none", "-monitor", "none", "-serial", "none",
+            "-semihosting", "-kernel", elf,
+        ])?
+        assert ran.status == std.sys.Exit.Code { code: 0 }
+    }
+}

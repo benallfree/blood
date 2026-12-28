@@ -677,6 +677,8 @@ priv fn volatile_width_ok(arch: TargetArch, w: AtomWidth) -> bool {
         .U8 | .U16 | .U32 => true
         .U64 => match arch {
             .Aarch64 | .X86_64 | .Wasm32 => true
+            // `ldrd` on a Cortex-M may be interrupted and restarted, so it can repeat a device access.
+            .Thumbv7em => false
         }
     }
 }

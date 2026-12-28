@@ -1,0 +1,46 @@
+/// Tests for the ELF32 load-segment reader and the Intel HEX writer.
+namespace binfmt
+
+/// An ELF32 image with `loads` as `PT_LOAD` headers (`p_paddr`, file bytes), data after the table.
+priv fn elf32_fixture(loads: [(u32, Vec<u8>)]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(b"\x7fELF\x01\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00")
+    out.push_u16_le(ET_EXEC)
+    out.push_u16_le(EM_ARM)
+    for word in [1u32, 0, 52, 0, 0] { out.push_u32_le(word) }
+    for half in [52u16, 32, loads.len().to_u16(), 40, 0, 0] { out.push_u16_le(half) }
+    let at: u64 = 52 + 32 * loads.len()
+    for (address, data) in loads {
+        let n = data.len().to_u32()
+        for word in [PT_LOAD, at.to_u32(), 0x2000_0000, address, n, n + 64, 5, 4] { out.push_u32_le(word) }
+        at += data.len()
+    }
+    for (_, data) in loads { out.push_bytes(data) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+test "ihex_of_elf32 writes load addresses, checksums and the end record" {
+    let image = elf32_fixture([(0x100, [0x21, 0x46, 0x01, 0x36, 0x01, 0x21, 0x47, 0x01, 0x36, 0x00, 0x7E, 0xFE, 0x09, 0xD2, 0x19, 0x01])])
+    assert ihex_of_elf32(image) == .Some(":10010000214601360121470136007EFE09D2190140\n:00000001FF\n")
+}
+
+test "ihex_of_elf32 sorts segments and splits rows at a 64 KiB boundary" {
+    let image = elf32_fixture([(0x1_FFFE, [1, 2, 3, 4]), (0x10, [0xAA])])
+    assert ihex_of_elf32(image) == .Some(":01001000AA45\n:020000040001F9\n:02FFFE000102FE\n:020000040002F8\n:020000000304F7\n:00000001FF\n")
+}
+
+test "elf32_loads skips segments with no file bytes" {
+    let image = elf32_fixture([(0x2000_0000, []), (0, [9])])
+    assert elf32_loads(image) == .Some([Elf32Load { address: 0, offset: 116, len: 1 }])
+}
+
+test "elf32_loads refuses other formats, truncation and overlapping segments" {
+    let good = elf32_fixture([(0, [1, 2, 3, 4])])
+    assert elf32_loads(good).is_some()
+    for n in 0..good.len() { assert elf32_loads(good[0..n]).is_none() }
+    let wide = good.clone()
+    wide[4] = ELF_CLASS64
+    assert elf32_loads(wide).is_none()
+    assert elf32_loads(elf32_fixture([(0, [1, 2]), (1, [3])])).is_none()
+    assert elf32_loads(elf32_fixture([(0xFFFF_FFFF, [1, 2])])).is_none()
+}

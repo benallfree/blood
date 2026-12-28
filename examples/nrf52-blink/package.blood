@@ -1,0 +1,6 @@
+/// Blinks a GPIO pin on an nRF52840 with no operating system and no heap.
+Package {
+    name: "blink"
+    entry: "blink.main"
+    ffi: Ffi {}
+}

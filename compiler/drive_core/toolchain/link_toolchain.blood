@@ -91,20 +91,34 @@ priv fn wasm_ld_windows_for(
 /// The bare name remains the fallback so a spawn failure identifies the tool the link wanted.
 priv fn resolve_wasm_ld_for(wasm_ld_override: str, path_env: str, std_dirs: Vec<str>, keg23_dirs: Vec<str>, keg_dirs: Vec<str>, style: PathStyle) -> str needs { std.os.Libc } {
     if wasm_ld_override != "" { return wasm_ld_override.clone() }
+    resolve_lld_flavor_for("wasm-ld", path_env, std_dirs, keg23_dirs, keg_dirs, style)
+}
+
+/// The `ld.lld` that links bare-metal images, found in the same places and order as `wasm-ld`.
+/// It runs directly rather than through Clang, whose bare-metal driver adds a libc and
+/// compiler-rt that these images do not use.
+pub fn link_bare_elf_ld_program() -> str needs { std.os.Libc } {
+    let style = host_path_style()
+    let kegs = if style is .Windows { windows_llvm_dirs() } else { lld_posix_keg_dirs() }
+    resolve_lld_flavor_for("ld.lld", env_text("PATH"), ["/usr/bin", "/bin"], lld_posix_keg23_dirs(), kegs, style)
+}
+
+/// Resolve the LLD flavor `tool` (`wasm-ld` or `ld.lld`) in [[resolve_wasm_ld_for]]'s order.
+priv fn resolve_lld_flavor_for(tool: str, path_env: str, std_dirs: Vec<str>, keg23_dirs: Vec<str>, keg_dirs: Vec<str>, style: PathStyle) -> str needs { std.os.Libc } {
     let path_dirs = split_path_list(path_env, style)
-    if link_first_in_dirs_style(path_dirs, "wasm-ld-23", style) is .Some(value) { return value }
-    if link_first_in_dirs_style(std_dirs, "wasm-ld-23", style) is .Some(value) { return value }
-    if link_first_in_dirs_style(keg23_dirs, "wasm-ld-23", style) is .Some(value) { return value }
-    if link_first_in_dirs_style(keg23_dirs, "wasm-ld", style) is .Some(value) { return value }
+    if link_first_in_dirs_style(path_dirs, "$tool-23", style) is .Some(value) { return value }
+    if link_first_in_dirs_style(std_dirs, "$tool-23", style) is .Some(value) { return value }
+    if link_first_in_dirs_style(keg23_dirs, "$tool-23", style) is .Some(value) { return value }
+    if link_first_in_dirs_style(keg23_dirs, tool, style) is .Some(value) { return value }
     for ver in LLD_FALLBACK_VERSIONS {
-        let name = "wasm-ld-$ver"
+        let name = "$tool-$ver"
         if link_first_in_dirs_style(path_dirs, name, style) is .Some(value) { return value }
         if link_first_in_dirs_style(std_dirs, name, style) is .Some(value) { return value }
     }
-    if link_first_in_dirs_style(path_dirs, "wasm-ld", style) is .Some(value) { return value }
-    if link_first_in_dirs_style(std_dirs, "wasm-ld", style) is .Some(value) { return value }
-    if link_first_in_dirs_style(keg_dirs, "wasm-ld", style) is .Some(value) { return value }
-    if style is PathStyle.Windows { "wasm-ld.exe" } else { "wasm-ld" }
+    if link_first_in_dirs_style(path_dirs, tool, style) is .Some(value) { return value }
+    if link_first_in_dirs_style(std_dirs, tool, style) is .Some(value) { return value }
+    if link_first_in_dirs_style(keg_dirs, tool, style) is .Some(value) { return value }
+    if style is PathStyle.Windows { "$tool.exe" } else { tool.clone() }
 }
 
 /// Supported fallback versioned `ld.lld-<ver>` suffixes probed after LLVM 23 in descending order.
@@ -966,7 +980,7 @@ priv fn low_line_elf_output_contradicts(after: str, arch: compiler.TargetArch) -
             || after.contains("armelf")
             || after.contains("arm output")
             || (after.contains("i386") && !after.contains("x86-64"))
-        .Wasm32 => false
+        .Wasm32 | .Thumbv7em => false
     }
 }
 
