@@ -113,18 +113,20 @@ priv fn kill_matrix(ctx: EnvCtx, folder: str) needs { std.sys.Fs, std.sys.Env, s
             let matched: Vec<u64> = Vec.new()
             for pi: u64 in 0u64..plan.len() {
                 if plan[pi].syscall == evt && plan[pi].suffix == side {
-                    matched.push(plan[pi].nth)
+                    matched.push(pi)
                 }
             }
             ensure(matched.len() > 0u64, "kill_matrix no match $name $evt $side")?
             let idx_i: i64 = if pos < 0i64 { matched.len().to_i64() + pos } else { pos }
             ensure(idx_i >= 0i64 && idx_i.to_u64() < matched.len(), "kill_matrix pos out of range $name $evt $side $pos")?
-            let nth: u64 = matched[idx_i.to_u64()]
-            let actual: Vec<TraceHit> = km_trace(ctx, TraceTarget { dir: dir.clone(), stem: db_stem, db: db.clone() }, sql, .Some(evt.clone()), .Some(nth))?
+            let at: u64 = matched[idx_i.to_u64()]
+            let nth: u64 = plan[at].nth
+            let call: str = plan[at].call.clone()
+            let actual: Vec<TraceHit> = km_trace(ctx, TraceTarget { dir: dir.clone(), stem: db_stem, db: db.clone() }, sql, .Some(call.clone()), .Some(nth))?
             ensure(actual.len() > 0u64, "kill_matrix empty actual $name $j")?
             let last_i: u64 = actual.len() - 1u64
-            ensure(actual[last_i].syscall == evt && actual[last_i].nth == nth && actual[last_i].suffix == side,
-                "kill_matrix cut mismatch $name #$j: want ($evt,$nth,$side) got (${actual[last_i].syscall},${actual[last_i].nth},${actual[last_i].suffix})")?
+            ensure(actual[last_i].call == call && actual[last_i].nth == nth && actual[last_i].suffix == side,
+                "kill_matrix cut mismatch $name #$j: want ($call,$nth,$side) got (${actual[last_i].call},${actual[last_i].nth},${actual[last_i].suffix})")?
             total = total + 1u64
             let twin: str = "$dir/$name-$j-stock.db"
             copy_db(db, twin)?
@@ -180,7 +182,7 @@ priv fn kill_matrix(ctx: EnvCtx, folder: str) needs { std.sys.Fs, std.sys.Env, s
             } else {
                 "new"
             }
-            results.push("$evt#$nth$side:$st_s")
+            results.push("$call#$nth$side:$st_s")
         }
         say("SIGKILL $name: $cuts_len actual kills, ${join_str(results, ", ")}")
         ci = ci + 1u64

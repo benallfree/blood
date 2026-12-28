@@ -339,7 +339,8 @@ priv fn concurrency_and_aliases(ctx: EnvCtx, folder: str) needs { std.sys.Fs, st
         ensure(is_ok(ir.exit), "idem trace failed")?
         // The new connection builds and removes its own `-shm`; nothing else may be written.
         for hit in std.text.lines(fs_read_lossy(tr_idem)?) {
-            ensure(std.text.contains(hit, "$db_upg-shm>"), "repeated journal_mode=WAL wrote: $hit")?
+            // strace shows a write's file as `<path>` and a delete's as `"path"`.
+            ensure(std.text.contains(hit, "$db_upg-shm>") || std.text.contains(hit, "$db_upg-shm\""), "repeated journal_mode=WAL wrote: $hit")?
         }
         let s2: Vec<u8> = bytes_of("INSERT INTO t VALUES(2,'two');\nSELECT 'RDY2';\n")
         try { c_conn.child.write_all(s2.view_of())? } catch { e => fail io_fail("upg w2", e) }
@@ -911,32 +912,18 @@ priv fn km_trace(
             }
         },
     }
-    let c_pwrite: u64 = 0u64
-    let c_fsync: u64 = 0u64
-    let c_ftrunc: u64 = 0u64
-    let c_unlink: u64 = 0u64
+    let counts: Map<str, u64> = Map.new()
     let hits: Vec<TraceHit> = Vec.new()
     let tlines: Vec<str> = std.text.lines(raw)
     for li: u64 in 0u64..tlines.len() {
         let line: str = tlines[li]
         let lb: [u8] = line
         let lp: u64 = std.bytes.find_byte(lb, 0u64, lb.len, 40u8)
-        let sc: str = if lp < lb.len { line[0u64..lp].clone() } else { line.clone() }
-        let cur_n: u64 = if sc == "pwrite64" {
-            c_pwrite = c_pwrite + 1u64
-            c_pwrite
-        } else if sc == "fsync" {
-            c_fsync = c_fsync + 1u64
-            c_fsync
-        } else if sc == "ftruncate" {
-            c_ftrunc = c_ftrunc + 1u64
-            c_ftrunc
-        } else if sc == "unlink" {
-            c_unlink = c_unlink + 1u64
-            c_unlink
-        } else {
-            continue
-        }
+        let call: str = if lp < lb.len { line[0u64..lp].clone() } else { line.clone() }
+        let sc: str = if call == "unlinkat" { "unlink" } else if call == "fdatasync" { "fsync" } else { call.clone() }
+        if sc != "pwrite64" && sc != "fsync" && sc != "ftruncate" && sc != "unlink" { continue }
+        let cur_n: u64 = (counts.lookup(call) ?? 0u64) + 1u64
+        counts.insert(call.clone(), cur_n)
         let sfx: Option<str> = if std.text.contains(line, "$db-journal>") || std.text.contains(line, "$db-journal\"") {
             .Some("-journal")
         } else if std.text.contains(line, "$db-wal>") || std.text.contains(line, "$db-wal\"") {
@@ -950,7 +937,7 @@ priv fn km_trace(
         }
         let sfx2: Option<str> = if std.text.contains(line, "$dir>") { .Some("-dir") } else { sfx }
         if sfx2 is .Some(s) {
-            hits.push(TraceHit { syscall: sc, nth: cur_n, suffix: s })
+            hits.push(TraceHit { syscall: sc, call, nth: cur_n, suffix: s })
         }
     }
     hits

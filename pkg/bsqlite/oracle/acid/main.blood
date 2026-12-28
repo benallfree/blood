@@ -33,7 +33,10 @@ priv struct NamedSnap {
 }
 
 priv struct TraceHit {
+    /// What the call does: `pwrite64`, `fsync`, `ftruncate` or `unlink`.
     priv syscall: str,
+    /// The call itself, which `nth` counts: Linux also has `fdatasync` and `unlinkat`.
+    priv call: str,
     priv nth: u64,
     priv suffix: str,
 }
@@ -894,7 +897,8 @@ priv fn traced(
     event: Option<str>,
     nth: Option<u64>,
 ) -> RunOut needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Fail } {
-    let events: str = "pwrite64,fsync,ftruncate,unlink"
+    // Linux commits a WAL with `fdatasync`, and on arm64 it only has `unlinkat`.
+    let events: str = "pwrite64,fsync,fdatasync,ftruncate,unlink,unlinkat"
     fs_unlink_ok(log)
     let env: Vec<str> = env_copy()
     let argv: Vec<str> = Vec.new()
