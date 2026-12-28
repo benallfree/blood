@@ -108,7 +108,7 @@ priv fn trigger_header(sql: str, id: ObjectRef, target: ObjectRef) -> TriggerRul
         let p = Parser { b: tail, toks: trigger_tokens(tail)?, params: [], pos: 0,
             syntax: .StoredRead, slots: .Some(SlotSource { uses: [], base: .None }) }
         let q = empty_query()
-        let _ = parse_expr(mut p, mut q, 0)?
+        if (try parse_expr(mut p, mut q, 0)) is .Err(e) { fail moved_fault(e, start) }
         if q.subqueries.len() != 0 { trigger_check_subqueries(q.subqueries.view_of(), 0)? }
         d.at = start + p.peek().off
         guard = ddl_slice(sql, start, d.at)?
@@ -122,7 +122,7 @@ priv fn trigger_header(sql: str, id: ObjectRef, target: ObjectRef) -> TriggerRul
         let extent = sql_extent(sql, start)?
         if extent.end == sql.len || extent.returning is .Some { fail Error.Sql { at: extent.end } }
         let command = ddl_slice(sql, start, extent.end)?
-        check_trigger_command(command)?
+        if (try check_trigger_command(command)) is .Err(e) { fail moved_fault(e, start) }
         body.push(move command)
         d.at = extent.end + 1
         if d.accept("END") { break }
@@ -154,11 +154,14 @@ priv fn plan_trigger(cat: Catalog, rows: [SchemaLine], sql: str) -> SchemaDelta 
         if name_eq(row.kind, "trigger") && name_eq(row.name, name) { found = .Some(row.id); break }
     }
     if create {
-        let rule = parse_trigger(cat, rows, sql)?
+        // A taken name is reported before anything wrong with the target or the body.
+        let parsed = try parse_trigger(cat, rows, sql)
         if found is .Some {
-            if optional { return delta }
-            fail Error.Sql { at: token.off }
+            if parsed is .Err(e) && !(e is .Sql) { fail e }
+            if optional && !(parsed is .Err) { return delta }
+            if !optional { fail Error.Constraint }
         }
+        let rule = match move parsed { .Ok(r) => move r, .Err(e) => fail e }
         delta.edits.push(.Insert(SchemaLine {
             id: rule.line, kind: "trigger", name: move rule.name, owner: move rule.owner,
             root: 0, sql: .Some(move rule.definition),
@@ -310,8 +313,4 @@ priv fn trigger_syntax(sql: str, syntax: SyntaxUse) -> TriggerSyntax fails { Err
         trigger_check_subqueries(q.subqueries.view_of(), 0)?
     }
     TriggerSyntax { verb, table, fields, mode, arena: move q }
-}
-
-priv fn check_trigger_command(sql: str) fails { Error } {
-    let _ = trigger_syntax(sql, .StoredRead)?
 }

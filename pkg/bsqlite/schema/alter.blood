@@ -26,6 +26,8 @@ priv struct AlterRule {
     priv table: TableId, priv dependencies: bool = false, priv rejected: bool = false,
     priv label: Option<str> = .None, priv renamed: bool = false, priv reference_default: bool = false,
     priv non_constant_default: bool = false, priv stored_added: bool = false,
+    /// SQLite's words for a rejected change, when they are known.
+    priv fault: str = "",
     priv rename_from: str = "", priv rename_to: str = "", priv drop_column: bool = false,
 }
 
@@ -309,6 +311,9 @@ priv fn plan_alter(cat: Catalog, rows: [SchemaLine], sql: str) -> SchemaDelta fa
             let mapping: Vec<ColumnId> = []
             for i in 0..t.cols.len() { if i != col.raw.to_u64() { mapping.push(ColumnId { raw: i.to_u32() }) } }
             rule.dependencies = true
+            let .Some(objects) = cat.objects else { fail Error.Corrupt }
+            rule.rejected = objects.state is .InvalidView
+            rule.fault = objects.fault.clone()
             rewrite = .Rebuild(rule.table, mapping)
             drop_segment(t, sites, col)?
         }

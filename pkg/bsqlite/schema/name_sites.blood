@@ -119,7 +119,7 @@ priv fn bind_uses(mut objects: SqlObjects, ids: [ObjectRef], source: ObjectRef, 
     for item in refs {
         if item.table.raw.to_u64() >= ids.len { fail Error.Corrupt }
         let target = ids[item.table.raw]
-        if item.span.len == 0 && item.part is .Column(col) { objects.joins.push((target, col)) }
+        if item.span.len == 0 && item.part is .Column(col) { objects.joins.push((target, col, source)) }
         else { objects.names.push(NameUse { source, span: item.span, target, part: item.part }) }
     }
 }
@@ -132,22 +132,19 @@ priv fn prepare_names(mut s: Session, sql: str) needs { std.sys.Fs } fails { Err
     if !d.accept("ALTER") { return }
     d.expect("TABLE")?
     let _ = object_name(mut d)?
-    if !d.is_word("RENAME") { return }
+    if !d.is_word("RENAME") && !d.is_word("DROP") { return }
     let .Some(cat) = s.catalog else { fail Error.Corrupt }
     let .Some(old) = cat.objects else { fail Error.Corrupt }
     if !(old.state is .Deferred) { return }
     let ids = table_ids(old)?
     let resolved = SqlObjects { order: old.order.clone(), state: .Resolved, bytes: old.bytes }
-    for entry in old.order {
-        if entry.slot is .View(i) {
-            let uses = try { view_uses(mut s.pager, cat.schema, i.to_u64())? } catch {
-                e => {
-                    if !(e is .Sql || e is .Unsupported || e is .NotFound || e is .Ambiguous) { fail e }
-                    resolved.state = .InvalidView
-                    break
-                }
-            }
-            bind_uses(mut resolved, ids.view_of(), entry.id, uses.view_of())?
+    match (try stored_uses(mut s.pager, cat, "", s.hash_key)) {
+        .Ok(found) => for item in found { bind_uses(mut resolved, ids.view_of(), item.0, item.1.view_of())? },
+        .Err(e) => {
+            if !(e is .Sql | .Unsupported | .NotFound | .Ambiguous) { fail e }
+            resolved.state = .InvalidView
+            resolved.fault = move s.pager.err_text
+            s.pager.err_text = ""
         }
     }
     let held = move s.catalog

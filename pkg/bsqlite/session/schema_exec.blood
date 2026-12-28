@@ -6,15 +6,12 @@ priv fn schema_edit(cat: Catalog, layout: Epoch, sql: str, trust: SchemaTrust) -
     if p.word("ALTER") {
         let ad = Ddl { b: sql, at: 0 }
         let _ = ad.accept("ALTER")
-        let is_add_col = false
         if ad.accept("TABLE") {
             if (try object_name(mut ad)) is .Ok(tt) {
                 let tn = span_text(sql, tt)
                 if cat.schema.fts_index(tn) is .Some || fts_is_shadow(cat.schema, tn) { fail Error.Unsupported }
             }
-            if ad.accept("ADD") && !ad.is_word("CHECK") && !ad.is_word("CONSTRAINT") { is_add_col = true }
         }
-        if !is_add_col && cat.objects is .Some(o) && o.triggers.len() != 0 { fail Error.Unsupported }
         let lines = catalog_lines(cat)?
         let delta = plan_alter(cat, lines.view_of(), sql)?
         delta.stamp = layout

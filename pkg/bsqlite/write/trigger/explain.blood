@@ -1,0 +1,52 @@
+/// SQLite's words for a CREATE TRIGGER it refuses, and for writes to a view.
+namespace bsqlite
+
+/// Whether the word at hand can't be a name without quotes.
+priv fn at_reserved_word(w: Words) -> bool {
+    w.at >= w.toks.len() || ddl_word_in(w.sql, w.toks[w.at], DDL_NAME_WORDS)
+}
+
+@cold
+priv fn explain_trigger(x: Explain, mut w: Words, e: Error) -> str {
+    let s = x.schema
+    w.at += 1
+    if w.eat("IF") { w.at += 2 }
+    if at_reserved_word(w) { return near_text(w.sql, w.off()) }
+    let (_, name) = w.target()
+    let timing = if w.eat("AFTER") { "AFTER" } else if w.eat("INSTEAD") { let _ = w.eat("OF"); "INSTEAD OF" } else { let _ = w.eat("BEFORE"); "BEFORE" }
+    let begin = Words { sql: w.sql.clone(), toks: w.toks.clone(), at: w.at }
+    let _ = begin.skip_to("BEGIN")
+    // What comes before BEGIN is read before the names are looked up.
+    if e is .Sql(at) && at != 0 && at < begin.off() && at > w.off() && !std.text.starts_with(std.text.ascii_lower_str(name), "sqlite_") { return near_text(w.sql, at) }
+    if !w.skip_to("ON") { return "" }
+    w.at += 1
+    if at_reserved_word(w) { return near_text(w.sql, w.off()) }
+    let (_, table) = w.target()
+    let system = std.text.starts_with(std.text.ascii_lower_str(table), "sqlite_")
+    let view = s.view_index(table) is .Some
+    if !system && s.table_index(table) is .None && s.fts_index(table) is .None && !view { return "no such table: main.$table" }
+    if s.fts_index(table) is .Some { return "cannot create triggers on virtual tables" }
+    if std.text.starts_with(std.text.ascii_lower_str(name), "sqlite_") { return "object name reserved for internal use: $name" }
+    if e is .Constraint { return "trigger $name already exists" }
+    if system { return "cannot create trigger on system table" }
+    if view && !timing.eq("INSTEAD OF") { return "cannot create $timing trigger on view: $table" }
+    if !view && timing.eq("INSTEAD OF") { return "cannot create INSTEAD OF trigger on table: $table" }
+    let .Sql(at) = e else { return "" }
+    if at == 0 { return "" }
+    // Commands name their table without a schema.
+    let word = lex_at(w.sql, at)
+    let before = token_before(w.sql, at)
+    if tok_punct(w.sql, word, '.') && before.kind != TK_END {
+        let verb = token_before(w.sql, before.off)
+        if tok_is(w.sql, verb, "INTO") || tok_is(w.sql, verb, "FROM") || tok_is(w.sql, verb, "UPDATE") {
+            return "qualified table names are not allowed on INSERT, UPDATE, and DELETE statements within triggers"
+        }
+    }
+    near_text(w.sql, at)
+}
+
+/// The words for a write to a view that has no trigger to do it.
+priv fn fail_view_write(mut p: Pager, name: str) fails { Error } {
+    set_err_text(mut p, "cannot modify $name because it is a view")
+    fail Error.Sql { at: 0 }
+}

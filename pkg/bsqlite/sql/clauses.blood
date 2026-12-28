@@ -228,6 +228,7 @@ priv fn parse_projection(mut p: Parser, mut q: Query) fails { Error } {
             let e: ExprId = parse_expr(mut p, mut q, 0)?
             let label: str = p.fragment(t.off)
             let alias: Option<str> = parse_alias(mut p)?
+            if alias is .None { alias = row_column_label(p, t) }
             q.cols.push(ProjCol { expr: e, alias, label, is_star: false })
         }
         if !p.punct(',') { break }

@@ -1,0 +1,242 @@
+/// Compiles and runs trigger commands whose NEW.x and OLD.x are bound values.
+namespace bsqlite
+
+/// The targets of an UPDATE or DELETE that is under way, bound to one changed row.
+priv struct RunningChange { priv change: Mutation, priv cache: Vec<SubCacheEntry> = [], priv in_filter: Vec<bool> = [] }
+
+/// Binds one command. A failure has SQLite's words on the pager when they are known.
+priv fn compile_command(mut p: Pager, cat: Catalog, rule: TriggerRule, mut cache: TriggerCache, sql: str) -> TriggerStep needs { std.sys.Fs } fails { Error } {
+    let head = command_head(sql)?
+    let owner = target_meta(cat, cache.views.view_of(), event_target(cat, rule.target)?)?
+    let words = row_words(sql, owner, rule.verb)?
+    if words.missing.len() != 0 {
+        set_err_text(mut p, "no such column: ${words.missing}")
+        fail Error.NotFound
+    }
+    let bound = try bind_command(mut p, cat, cache.views.view_of(), move head, sql, words)
+    if bound is .Err(e) {
+        if p.err_text.len() == 0 { set_err_text(mut p, command_fault(cat.schema, sql, words, e)) }
+        fail e
+    }
+    let .Ok(step) = move bound else { fail Error.Corrupt }
+    step.reads = move words.reads
+    step.raises = move words.raises
+    step.sql = sql.clone()
+    step
+}
+
+priv fn bind_command(mut p: Pager, cat: Catalog, views: [ViewSource], move head: CommandHead, sql: str, words: RowWords) -> TriggerStep needs { std.sys.Fs } fails { Error } {
+    let text: [u8] = sql
+    let fragments: Vec<ReadFragment> = []
+    let slots = SlotSource { uses: words.uses.view_of(), base: .Some(0) }
+    if head.verb == .Update || head.verb == .Delete {
+        let prog = compile_change(text, cat, head.verb == .Update, .Some(slots), views)?
+        attach_deferred_flags(mut p, cat, views, mut prog)?
+        let change = match move prog.body { .Update(m) => move m, .Delete(m) => move m, _ => fail Error.Corrupt }
+        return TriggerStep { verb: head.verb, target: .Some(change.target), mode: change.policy, targets: change.targets.clone(),
+            mentioned: change.mentioned.clone(), arena: empty_query(), reads: [], fragments, width: 0, action: .None, change: .Some(change) }
+    }
+    let q = read_syntax(text[head.source..head.stop], [], slot_source(.Some(slots), head.source), .Direct)?
+    let targets: Vec<Target> = []
+    let target: Option<ChangeTarget> = .None
+    let upsert: Option<UpsertPlan> = .None
+    if head.verb == .Insert {
+        let dest = resolve_target(cat, head.table)?
+        let t = target_meta(cat, views, dest)?
+        let shown = if dest is .Virtual(vid) { cat.schema.fts[fts_slot(cat, vid)?].cols.len() } else { t.cols.len() }
+        targets = trigger_fields(t, head.fields.view_of(), .Insert, shown)?
+        if head.stop < head.end {
+            let .Table(id) = dest else { fail Error.Sql { at: head.stop } }
+            if ambiguous_join(text[head.source..head.stop]) { fail Error.Sql { at: head.stop } }
+            upsert = .Some(plan_upsert(cat, id, head.table, text[head.stop..head.end], tail_slots(.Some(slots), head.stop, head.end))?)
+        }
+        target = .Some(dest)
+    }
+    let cols = describe_read(mut p, cat.schema, q, slots.uses, mut fragments)?
+    if head.verb == .Insert && cols.len() != targets.len() { fail Error.Sql { at: 0 } }
+    TriggerStep { verb: head.verb, target, mode: head.mode, targets, mentioned: move head.fields,
+        arena: q, reads: [], fragments, width: cols.len(), action: .None, upsert }
+}
+
+/// A WHEN that reads other tables, or raises, runs as a read that has a row when it is true.
+priv fn compile_when(mut p: Pager, cat: Catalog, rule: TriggerRule, mut cache: TriggerCache) -> TriggerStep needs { std.sys.Fs } fails { Error } {
+    compile_command(mut p, cat, rule, mut cache, "SELECT 1 WHERE (${rule.guard}\n)")?
+}
+
+/// An UPDATE or DELETE with this execution's values in place of its parameters.
+priv fn bound_change(m: Mutation, t: Table, values: [OwnedVal]) -> Mutation fails { Error } {
+    let q = m.query.clone()
+    if m.deferred {
+        resolve_operands(mut q, values)?
+        for subquery in mut q.subqueries {
+            let vals: Vec<OwnedVal> = []
+            for v in values { vals.push(v.clone()) }
+            subquery.values = move vals
+        }
+    } else { specialize_write(mut q, t, values)? }
+    Mutation {
+        target: m.target, policy: m.policy, alias: m.alias.clone(), targets: m.targets.clone(), indexes: m.indexes.clone(),
+        mentioned: m.mentioned.clone(), query: q, returning: bound_returning(m.returning, t, values)?,
+        deferred: m.deferred, validated: m.validated, correlated: m.correlated.clone(),
+    }
+}
+
+/// Finds the rows an UPDATE or DELETE will change, before it changes any.
+priv fn open_change(mut p: Pager, cat: Catalog, cache: TriggerCache, m: Mutation, values: [OwnedVal], mut facts: Evidence,
+                    mut tmp: TreeWork, mut e: ExecScratch, mut rows: Spool) -> RunningChange needs { std.sys.Fs } fails { Error } {
+    let t = target_meta(cat, cache.views.view_of(), m.target)?
+    let run = RunningChange { change: bound_change(m, t, values)? }
+    if m.deferred {
+        run.cache = init_sub_cache(m.correlated.view_of())
+        run.in_filter = filter_mask(run.change.query)
+    }
+    match m.target {
+        .View(id) => {
+            let query = run.change.query.clone()
+            let held: Option<RunningChange> = .Some(move run)
+            view_targets(mut p, cat, view_source(cache.views.view_of(), id)?, query, mut held, mut rows, cache.hash_key)?
+            let .Some(back) = move held else { fail Error.Corrupt }
+            run = move back
+        }
+        .Virtual(id) => {
+            let filter = if m.deferred {
+                for flag in m.correlated { if flag { fail Error.Unsupported } }
+                let none = WriteRow { id: 0, vals: Vec.filled(t.cols.len(), OwnedVal.Null) }
+                resolve_dml_subset_with_key(mut p, cat, t, m.alias, run.change.query, none, mut run.cache, true, run.in_filter.view_of(), cache.hash_key)?
+            } else { run.change.query.clone() }
+            virtual_targets(mut p, cat, id, filter, mut rows)?
+        }
+        .Table(ti) => {
+            let w = statement_work()
+            if m.deferred {
+                collect_deferred_targets(mut p, cat, ti, m.alias, run.change.query, mut facts, mut tmp, mut run.cache, run.in_filter.view_of(), mut e, mut w)?
+            } else {
+                let _ = mu_select(mut p, cat, ti, run.change.query, facts, mut e, mut w)?
+            }
+            rows = move w.targets
+        }
+    }
+    run
+}
+
+/// The SET expressions for one row, with their subqueries answered.
+priv fn change_terms(mut p: Pager, cat: Catalog, t: Table, mut run: RunningChange, old: WriteRow, hash_key: std.crypto.SipKey) -> Query needs { std.sys.Fs } fails { Error } {
+    if !run.change.deferred { return run.change.query.clone() }
+    resolve_dml_subset_with_key(mut p, cat, t, run.change.alias, run.change.query, old, mut run.cache, false, run.in_filter.view_of(), hash_key)?
+}
+
+/// The number of the RAISE that stopped a command, when `e` came from one.
+priv fn raised(e: Error) -> Option<u64> {
+    if e is .Sql(at) && at >= RAISE_BASE { return .Some(at - RAISE_BASE) }
+    .None
+}
+
+/// What a reached RAISE does, with its message evaluated for this row.
+priv fn raise_effect(mut p: Pager, cat: Catalog, owner: Table, event: EventFrame, step: TriggerStep, number: u64, hash_key: std.crypto.SipKey) -> RaiseAction needs { std.sys.Fs } fails { Error } {
+    if number >= step.raises.len() { fail Error.Corrupt }
+    let site = step.raises[number]
+    if site.kind is .Ignore { return .Ignore }
+    let message = step.sql[site.message..site.message_end].clone()
+    let first = lex_at(message, 0)
+    let said: OwnedVal = if first.kind == TK_STR && lex_at(message, tok_after(first)).kind == TK_END {
+        let text = span_text(message, first)
+        .Text(own_bytes(text))
+    } else {
+        match (try raise_rows(mut p, cat, owner, event, "SELECT ($message)", hash_key)) {
+            .Ok(rows) => if rows.len() == 0 { .Null } else { std.mem.replace(mut rows[0][0], .Null) },
+            // The message reads the row its command stopped at. Run the command again with
+            // a marked message in place of the RAISE and take the first one it gives.
+            .Err(_) => {
+                let marked = marked_command(step.sql, site, message)
+                let rows = raise_rows(mut p, cat, owner, event, marked, hash_key)?
+                if rows.len() == 0 { .Null } else { marked_value(rows[rows.len() - 1].view_of()) ?? .Null }
+            }
+        }
+    }
+    let .Raise(action) = raise_message(site.kind, move said) else { fail Error.Corrupt }
+    action
+}
+
+/// A read that gives a RAISE's message, marked, for the row its command stopped at.
+priv fn marked_command(sql: str, site: RaiseSite, message: str) -> str {
+    let said = "(char(1) || ($message))"
+    let toks = words_of(sql)
+    if toks.len() == 0 || !(tok_is(sql, toks[0], "UPDATE") || tok_is(sql, toks[0], "DELETE")) {
+        return "${sql[0..site.at]}$said${sql[site.end..sql.len()]}"
+    }
+    let update = tok_is(sql, toks[0], "UPDATE")
+    let i = 1u64
+    if update && i < toks.len() && tok_is(sql, toks[i], "OR") { i += 2 }
+    if !update { i += 1 }
+    if i >= toks.len() { return "" }
+    let table = sql[toks[i].off..tok_after(toks[i])]
+    let filter = sql.len()
+    let depth = 0u64
+    let from = 0u64
+    let to = 0u64
+    while i < toks.len() {
+        let t = toks[i]
+        i += 1
+        if tok_punct(sql, t, '(') { depth += 1 } else if tok_punct(sql, t, ')') && depth != 0 { depth -= 1 }
+        if depth != 0 { continue }
+        // The assignment the RAISE is in.
+        if tok_punct(sql, t, '=') && t.off < site.at && from == 0 { from = tok_after(t) }
+        if tok_punct(sql, t, ',') { if t.off < site.at { from = 0 } else if to == 0 { to = t.off } }
+        if tok_is(sql, t, "WHERE") { filter = t.off; break }
+    }
+    if site.at > filter {
+        return "SELECT $said FROM $table ${sql[filter..site.at]}1${sql[site.end..sql.len()]}"
+    }
+    if to == 0 { to = filter }
+    "SELECT ${sql[from..site.at]}$said${sql[site.end..to]} FROM $table ${sql[filter..sql.len()]}"
+}
+
+/// The message in a row of a command run with a marked message.
+priv fn marked_value(row: [OwnedVal]) -> Option<OwnedVal> {
+    for v in row {
+        if v is .Text(b) && b.len() != 0 && b[0] == 1 { return .Some(.Text(own_bytes(b.view_of()[1..b.len()]))) }
+    }
+    .None
+}
+
+priv fn raise_rows(mut p: Pager, cat: Catalog, owner: Table, event: EventFrame, sql: str, hash_key: std.crypto.SipKey) -> Vec<Vec<OwnedVal>> needs { std.sys.Fs } fails { Error } {
+    let words = row_words(sql, owner, event.verb)?
+    let q = read_syntax(sql, [], .Some(SlotSource { uses: words.uses.view_of(), base: .Some(0) }), .Direct)?
+    let fragments: Vec<ReadFragment> = []
+    let _ = describe_read(mut p, cat.schema, q, words.uses.view_of(), mut fragments)?
+    let values = trigger_values(owner, event, words.reads.view_of())?
+    let bound = q.clone()
+    resolve_operands(mut bound, values.view_of())?
+    let env = Scope { tables: [], retained: 0, statements: 0, params: values.view_of(), hash_key, pass: .Execute(fragments.view_of()) }
+    let rel = relation()
+    let sink = Output.memory()
+    let _ = run_query(mut p, mut bound, cat.schema, mut env, Run { destination: .Typed, pull: true }, mut rel, mut sink)?
+    // Rows after the one that raises are not evaluated.
+    let read = read_cursor(p, cat.schema, move bound, move rel)?
+    let rows: Vec<Vec<OwnedVal>> = []
+    let vals: Vec<OwnedVal> = []
+    while resume_cursor(mut p, cat.schema, mut read, mut vals)? is .Row {
+        let stop = marked_value(vals.view_of()) is .Some
+        rows.push(move vals)
+        if stop { break }
+        vals = []
+    }
+    rows
+}
+
+priv fn step_rows(mut p: Pager, cat: Catalog, source: Query, values: [OwnedVal], fragments: [ReadFragment], hash_key: std.crypto.SipKey) -> Vec<OutRow> needs { std.sys.Fs } fails { Error } {
+    let q = source.clone()
+    resolve_operands(mut q, values)?
+    let env = Scope { tables: [], retained: 0, statements: 0, params: values, hash_key, pass: .Execute(fragments) }
+    let rel = relation()
+    let sink = Output.memory()
+    let _ = run_query(mut p, mut q, cat.schema, mut env, Run { destination: .Typed }, mut rel, mut sink)?
+    move rel.rows
+}
+
+/// Puts a RAISE's message and code on the pager, as the error the statement ends with.
+priv fn announce_raise(mut p: Pager, action: RaiseAction) {
+    if action is .Ignore { return }
+    p.err_ext = EXT_CONSTRAINT_TRIGGER
+    if action is .Abort(text) | .Fail(text) | .Rollback(text) { set_err_text(mut p, text.clone()) }
+}

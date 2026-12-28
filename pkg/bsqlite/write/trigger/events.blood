@@ -12,6 +12,8 @@ priv struct EventFrame {
     priv old: Option<WriteRow>, priv new: Option<WriteRow>, priv caller: Option<ObjectRef>,
     priv mentioned: Vec<str> = [], priv automatic: bool = false, priv silent: bool = false,
     priv internal: bool = false,
+    /// The trigger command whose ON CONFLICT clauses decide this row, and its bound values.
+    priv upsert: Option<(ObjectRef, u32)> = .None, priv bindings: Vec<OwnedVal> = [],
 }
 priv enum RaiseAction { Ignore, Fail(str), Abort(str), Rollback(str) }
 priv enum TriggerFlow { Continue, Raise(RaiseAction) }
@@ -87,6 +89,11 @@ priv fn frame_size(event: EventFrame) -> u64 {
     if event.old is .Some(a) { retained += event_bytes(a) }
     if event.new is .Some(b) { retained += event_bytes(b) }
     retained
+}
+
+priv fn fail_too_deep(mut p: Pager) fails { Error } {
+    set_err_text(mut p, "triggers nested too deep")
+    fail Error.Sql { at: 0 }
 }
 
 priv fn push_event(mut stack: TriggerStack, move event: EventFrame, mode: Option<ConflictPolicy>, floor: u64) fails { Error } {
@@ -437,7 +444,7 @@ priv fn drive_event(mut p: Pager, cat: Catalog, mut facts: Evidence, mut state: 
         }
         if frame.stage == .Before || frame.stage == .After {
             let at: FireAt = if dest is .View { .Instead } else if frame.stage == .Before { .Before } else { .After }
-            let result = run_triggers(mut p, cat, state, facts, mut frame, at, mut stack, mut work)?
+            let result = run_triggers(mut p, cat, state, mut facts, mut tmp, mut frame, at, mut stack, mut work)?
             match move result {
                 .Submit(child, policy) => {
                     stack.frames.push(move frame)
@@ -475,9 +482,13 @@ priv fn drive_event(mut p: Pager, cat: Catalog, mut facts: Evidence, mut state: 
             let prep_rev = p.mutation
             prepare_effect(mut p, cat, table, mut frame, mut tmp.decode, mut stack.budget)?
             mu_advance_seq(mut facts, cat, prep_rev, p.mutation)
-            if !nested && frame.event.verb == .Insert && upsert is .Some(plan) {
+            let plan: Option<UpsertPlan> = if !nested { upsert } else if frame.event.upsert is .Some((id, at)) {
+                trigger_unit(state.cache, id)?.steps[at].upsert
+            } else { .None }
+            if frame.event.verb == .Insert && plan is .Some(plan) {
                 let .Some(row) = frame.event.new else { fail Error.Corrupt }
-                let choice = arbitrate_upsert(mut p, cat, table, plan, row, bindings, mut facts, mut tmp)?
+                let given: [OwnedVal] = if nested { frame.event.bindings.view_of() } else { bindings }
+                let choice = arbitrate_upsert(mut p, cat, table, plan, row, given, mut facts, mut tmp)?
                 match move choice {
                     .Rejected(rej) => {
                         p.err_ext = rej
@@ -490,7 +501,7 @@ priv fn drive_event(mut p: Pager, cat: Catalog, mut facts: Evidence, mut state: 
                     .Update(old, next, i) => {
                         let arm = plan.arms[i]
                         let .Assign(fields, _, _) = arm.effect else { fail Error.Corrupt }
-                        let update = row_event(frame.event.target, .Update(move old, move next), fields.clone(), .None)
+                        let update = row_event(frame.event.target, .Update(move old, move next), fields.clone(), frame.event.caller)
                         update.mentioned = arm.mentioned.clone()
                         depart_event(mut stack, frame)
                         push_event(mut stack, move update, .Some(.Abort), p.work.spool_top)?

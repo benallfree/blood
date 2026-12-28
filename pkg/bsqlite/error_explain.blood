@@ -414,7 +414,7 @@ priv fn words_of(sql: str) -> Vec<Token> {
     }
 }
 
-priv struct Words { priv sql: str, priv toks: Vec<Token>, priv at: u64 }
+struct Words { priv sql: str, priv toks: Vec<Token>, priv at: u64 }
 
 fn Words.is(w: Words, word: str) -> bool { w.at < w.toks.len() && tok_is(w.sql, w.toks[w.at], word) }
 fn Words.punct(w: Words, c: u8) -> bool { w.at < w.toks.len() && tok_punct(w.sql, w.toks[w.at], c) }
@@ -464,6 +464,7 @@ priv fn explain_change(x: Explain, mut w: Words) -> (str, i32) {
     if name.len() == 0 { return (near_text(w.sql, w.off()), 0i32) }
     if !has_table(s, name) && s.view_index(name) is .None { return ("no such table: $place$name", 0i32) }
     let table = s.table_index(name)
+    let shown: Vec<str> = if s.view_index(name) is .Some(i) { read_names(nested_scope(x, 0, true), "SELECT * FROM \"${s.views[i].name}\"") ?? [] } else { [] }
     if w.eat("AS") { w.at += 1 }
     if insert {
         let wanted: Option<u64> = .None
@@ -477,6 +478,7 @@ priv fn explain_change(x: Explain, mut w: Words) -> (str, i32) {
                 if table is .Some(i) && s.tables[i].col_index(col) is .None && !is_rowid_name(col) {
                     return ("table $name has no column named $col", 0i32)
                 }
+                if shown.len() != 0 && !shown.any(|c| name_eq(c, col)) { return ("table $name has no column named $col", 0i32) }
             }
             w.at += 1
             wanted = .Some(n)
@@ -501,6 +503,9 @@ priv fn explain_change(x: Explain, mut w: Words) -> (str, i32) {
         if bad.len() != 0 { return (bad, code) }
         if read_names(x, body) is .Some(names) {
             if wanted is .Some(n) { if n != names.len() { return ("${names.len()} values for $n columns", 0i32) } }
+            else if shown.len() != 0 {
+                if shown.len() != names.len() { return ("table $name has ${shown.len()} columns but ${names.len()} values were supplied", 0i32) }
+            }
             else if table is .Some(i) {
                 let n = 0u64
                 for c in s.tables[i].cols { if !c.generated { n += 1 } }
@@ -536,6 +541,7 @@ priv fn explain_change(x: Explain, mut w: Words) -> (str, i32) {
         }
         let col = w.name()
         if table is .Some(i) && s.tables[i].col_index(col) is .None && !is_rowid_name(col) { return ("no such column: $col", 0i32) }
+        if shown.len() != 0 && !shown.any(|c| name_eq(c, col)) { return ("no such column: $col", 0i32) }
         if !w.punct('=') { return (near_text(w.sql, w.off()), 0i32) }
         w.at += 1
         let from = w.off()
@@ -589,7 +595,7 @@ priv fn index_expr_fault(text: str) -> str {
     ""
 }
 
-priv fn explain_create(x: Explain, mut w: Words) -> (str, i32) {
+priv fn explain_create(x: Explain, mut w: Words, e: Error) -> (str, i32) {
     let s = x.schema
     w.at += 1
     let _ = w.eat("TEMP") || w.eat("TEMPORARY") || w.eat("VIRTUAL")
@@ -651,16 +657,7 @@ priv fn explain_create(x: Explain, mut w: Words) -> (str, i32) {
         if w.eat("AS") { return explain_read(x, w.sql[w.off()..w.sql.len()].clone()) }
         return ("", 0i32)
     }
-    if w.is("TRIGGER") {
-        w.at += 1
-        if w.eat("IF") { w.at += 2 }
-        let (_, name) = w.target()
-        if !w.skip_to("ON") { return ("", 0i32) }
-        w.at += 1
-        let (_, table) = w.target()
-        if s.table_index(table) is .None && s.view_index(table) is .None { return ("no such table: main.$table", 0i32) }
-        let _ = name
-    }
+    if w.is("TRIGGER") { return (explain_trigger(x, mut w, e), 0i32) }
     ("", 0i32)
 }
 
@@ -669,6 +666,7 @@ priv fn explain_drop(x: Explain, mut w: Words) -> str {
     w.at += 1
     let kind = w.name()
     if w.eat("IF") { w.at += 1 }
+    if at_reserved_word(w) { return near_text(w.sql, w.off()) }
     let (place, name) = w.target()
     if name.len() == 0 { return "incomplete input" }
     if name_eq(kind, "TABLE") {
@@ -694,7 +692,10 @@ priv fn explain_alter(x: Explain, mut w: Words, e: Error) -> str {
     w.at = 2
     let (place, name) = w.target()
     let .Some(ti) = s.table_index(name) else {
-        return if s.view_index(name) is .Some { "Cannot add a column to a view" } else { "no such table: $place$name" }
+        if s.view_index(name) is .None { return "no such table: $place$name" }
+        if w.eat("DROP") { return "cannot drop column from view \"$name\"" }
+        if w.eat("RENAME") { return if w.is("TO") { "view $name may not be altered" } else { "cannot rename columns of view \"$name\"" } }
+        return "Cannot add a column to a view"
     }
     let t = s.tables[ti]
     if w.eat("DROP") {
@@ -702,6 +703,7 @@ priv fn explain_alter(x: Explain, mut w: Words, e: Error) -> str {
         let col = w.name()
         let .Some(ci) = t.col_index(col) else { return "no such column: \"$col\"" }
         if t.cols[ci].pk { return "cannot drop PRIMARY KEY column: \"$col\"" }
+        if t.cols.len() == 1 { return "cannot drop column \"$col\": no other columns exist" }
         if e is .Sql && count_name(t.sql, col) > 1 { return "error in table $name after drop column: no such column: $col" }
         for ix in s.indexes {
             if !name_eq(ix.table, name) { continue }
@@ -725,6 +727,7 @@ priv fn explain_alter(x: Explain, mut w: Words, e: Error) -> str {
     if w.eat("RENAME") {
         if w.eat("TO") {
             let to = w.name()
+            if admit_prefix(to, "sqlite_") { return "object name reserved for internal use: $to" }
             if has_table(s, to) || has_index(s, to) || s.view_index(to) is .Some { return "there is already another table or index with this name: $to" }
             return ""
         }
@@ -857,7 +860,7 @@ priv fn explain_failure(schema: Schema, sql: str, e: Error) -> (str, i32) {
     let read = w.is("SELECT") || w.is("WITH") || w.is("VALUES")
     let (said, code) = if read { explain_read(x, text) }
         else if w.is("INSERT") || w.is("REPLACE") || w.is("UPDATE") || w.is("DELETE") { explain_change(x, mut w) }
-        else if w.is("CREATE") { explain_create(x, mut w) }
+        else if w.is("CREATE") { explain_create(x, mut w, e) }
         else if w.is("DROP") { (explain_drop(x, mut w), 0i32) }
         else if w.is("ALTER") { (explain_alter(x, mut w, e), 0i32) }
         else { ("", 0i32) }
