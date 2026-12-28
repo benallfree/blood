@@ -798,8 +798,8 @@ priv fn prepare_nested_mode(mut p: Pager, mut q: Query, s: Schema, mut env: Scop
         }
         let can_defer_err: bool = lifted is .None && !outer && !in_empty_in && !unresolved_outer &&
             !(env.pass is .Describe) && (
-                (is_plain_sub && (sub_in_row_test(q, target) || sub_in_tvf_arg(q, target) || q.defer_key_err)) ||
-                (!is_plain_sub && sub_in_tvf_arg(q, target))
+                // The expression may never reach the subquery, as in an untaken CASE branch.
+                is_plain_sub || sub_in_tvf_arg(q, target)
             )
         let after_with: bool = q.subqueries[i].after_with
         let had_ctes: bool = child.ctes.len() > 0
