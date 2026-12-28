@@ -89,3 +89,13 @@ test "prepared renames rebind on a new dependency and restore old query bindings
         if run is .Err(e) { fail e }
     }
 }
+
+test "charge_str_heap counts whole string blocks" {
+    // Short uppercase "T" (32 B slab) and 4097 B (8192 + 8 B).
+    let short_str = MAX_RETAINED - 31
+    assert (try charge_str_heap(mut short_str, "T")) is .Err(.ResourceLimit)
+    let big = std.text.with_capacity(4097)
+    for _ in 0..4097 { big.push("A") }
+    let big_str = MAX_RETAINED - 8199
+    assert (try charge_str_heap(mut big_str, big)) is .Err(.ResourceLimit)
+}
