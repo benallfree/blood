@@ -10,6 +10,7 @@ project.
 | Branch | What it changes | In `main` |
 |---|---|---|
 | [`mod/bsqlite`](https://github.com/benallfree/blood/tree/mod/bsqlite) | [`pkg/bsqlite`](pkg/bsqlite/), the SQLite engine written in Blood, runs more of SQLite's SQL: recursive `WITH`, `RIGHT`, `FULL` and `NATURAL` joins, `UPDATE FROM`, `CREATE TABLE AS`, `VACUUM INTO`, indexes on expressions, full trigger bodies, JSON aggregates and more of FTS5. | Yes |
+| [`mod/embed`](https://github.com/benallfree/blood/tree/mod/embed) | `@embed` puts a file or a folder in the program at compile time, optionally compressed. [`std.embed.Mount`](std/embed_fs.blood) shows those files to code that reads through `std.sys.Fs`. | Yes |
 | [`mod/nrf52`](https://github.com/benallfree/blood/tree/mod/nrf52) | The compiler builds firmware for seven Nordic nRF52 chips. It has been tested in the QEMU emulator and has not run on a real chip. | No. It needs Blood code newer than 0.0.25 |
 
 ## Install
