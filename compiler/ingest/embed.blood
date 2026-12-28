@@ -3,9 +3,12 @@
 /// initializer to an ordinary string or byte-list literal before resolution.
 namespace blood.ingest
 
-/// Hard ceiling for one embedded asset read at the driver boundary. A larger file is refused
-/// before allocation; the lowered literal stays within the compiler's wire and parse budgets.
-pub const MAX_EMBED_BYTES: u64 = 65536u64
+/// Most bytes one `@embed` may read at the driver boundary: one file, or a folder's files in all.
+pub const MAX_EMBED_BYTES: u64 = 64u64 * 1024u64 * 1024u64
+
+/// Most bytes one constant may hold after coding. A declaration's stored form must stay below
+/// `bind.MAX_PACK_BYTES` (16 MiB), and this leaves room for the names around the data.
+pub const MAX_EMBED_CONST_BYTES: u64 = 15u64 * 1024u64 * 1024u64
 
 /// One `@embed("path")` occurrence found in a parsed source file.
 pub struct EmbedRef { pub raw: str, pub span: blood.TextSpan }
@@ -67,6 +70,27 @@ pub fn resolve_embed_path(source_path: str, pkg_root: str, raw: str) -> Result<s
     .Ok(move full)
 }
 
+priv struct EmbedArgs { priv raw: str, priv zlib: bool }
+
+/// The path and options of one `@embed("path")` or `@embed("path", zlib: true)`, or `None` when it
+/// is written another way.
+priv fn embed_args(tree: blood.Surface, a: blood.SurfaceAttr) -> Option<EmbedArgs> {
+    if a.args.len() == 0 || a.args.len() > 2 || a.args[0].key != "" { return .None }
+    let vi = a.args[0].value.index()
+    if vi >= tree.exprs.len() { return .None }
+    let blood.SurfaceExprKind.Lit { spelling } = tree.exprs[vi].kind else { return .None }
+    let raw = try { blood.resolve.attr_text(spelling, tree.exprs[vi].span)? } catch {
+        blood.Rejected { .. } | blood.Unsupported { .. } => return .None
+    }
+    if a.args.len() == 1 { return .Some(EmbedArgs { raw, zlib: false }) }
+    if a.args[1].key != "zlib" { return .None }
+    let oi = a.args[1].value.index()
+    if oi >= tree.exprs.len() { return .None }
+    let blood.SurfaceExprKind.Lit { spelling: flag } = tree.exprs[oi].kind else { return .None }
+    if flag != "true" && flag != "false" { return .None }
+    .Some(EmbedArgs { raw, zlib: flag == "true" })
+}
+
 /// Scan a source file for `@embed` paths. Fast-paths files with no `@embed` byte sequence;
 /// syntax errors leave discovery to the ingest parser.
 pub fn scan_unit_embeds(path: str, batch: str, text: str) -> EmbedScan {
@@ -82,15 +106,8 @@ pub fn scan_unit_embeds(path: str, batch: str, text: str) -> EmbedScan {
             let a = parsed.items[i].attrs[j].clone()
             if a.path != "embed" { continue }
             had = true
-            if a.args.len() != 1 || a.args[0].key != "" { continue }
-            let vi = a.args[0].value.index()
-            if vi >= parsed.exprs.len() { continue }
-            let expr = parsed.exprs[vi].clone()
-            let blood.SurfaceExprKind.Lit { spelling } = expr.kind else { continue }
-            let decoded = try { blood.resolve.attr_text(spelling, expr.span)? } catch {
-                blood.Rejected { .. } | blood.Unsupported { .. } => continue
-            }
-            refs.push(EmbedRef { raw: decoded, span: a.span })
+            let .Some(args) = embed_args(parsed, a) else { continue }
+            refs.push(EmbedRef { raw: args.raw, span: a.span })
         }
     }
     EmbedScan { had_attr: had, refs }
@@ -102,13 +119,17 @@ pub fn source_digest_with_assets(text: str, assets: Vec<SourceAsset>) -> blood.H
     if assets.len() == 0u64 { return source_digest(text) }
     let order: Vec<u64> = Vec.with_capacity<u64>(assets.len())
     for i in 0..assets.len() { order.push(i) }
-    // cache-key: order-independent: sorted by the asset's raw path before framing.
-    order.sort_unstable_by(|a: u64, b: u64| -> Ordering { std.Ord.cmp(assets[a].path, assets[b].path) })
+    // cache-key: order-independent: sorted by the asset's raw path and its path below a folder before framing.
+    order.sort_unstable_by(|a: u64, b: u64| -> Ordering {
+        let by_path = std.Ord.cmp(assets[a].path, assets[b].path)
+        if by_path is .Equal { std.Ord.cmp(assets[a].entry ?? "", assets[b].entry ?? "") } else { by_path }
+    })
     let bytes: Vec<u8> = []
     bind.Pack.pack(text, mut bytes.items)
     bind.Pack.pack(assets.len(), mut bytes.items)
     for idx in order {
         bind.Pack.pack(assets[idx].path, mut bytes.items)
+        bind.Pack.pack(assets[idx].entry, mut bytes.items)
         bind.Pack.pack(assets[idx].bytes, mut bytes.items)
     }
     blood.source_assets_digest(bytes.view_of())
@@ -120,9 +141,9 @@ pub fn source_unit_digest(unit: SourceUnit) -> blood.Hash {
 }
 
 @derive(Copy, Eq)
-priv enum EmbedMode { Text, BytesSlice, BytesArray { len: u32 } }
+priv enum EmbedMode { Text, BytesSlice, BytesArray { len: u32 }, File, Folder }
 
-priv struct EmbedPlan { priv ty: blood.SurfaceTyId, priv value: blood.SurfaceExprId, priv span: blood.TextSpan, priv raw: str }
+priv struct EmbedPlan { priv ty: blood.SurfaceTyId, priv value: blood.SurfaceExprId, priv span: blood.TextSpan, priv raw: str, priv zlib: bool }
 
 priv fn embed_reject(at: blood.TextSpan, msg: str) -> blood.Rejected {
     blood.Rejected {
@@ -139,11 +160,26 @@ priv fn surface_u8_ty(tree: blood.Surface, elem: blood.SurfaceTyId) -> bool {
     }
 }
 
+/// The record that holds one embedded file (`std/embed.blood`).
+priv const EMBED_FILE_TYPE: str = "std.embed.File"
+
+priv fn surface_embed_file_ty(tree: blood.Surface, elem: blood.SurfaceTyId) -> bool {
+    let at = elem.index()
+    if at >= tree.types.len() { return false }
+    match tree.types[at].kind {
+        blood.SurfaceTypeKind.Path { name, args } => name == EMBED_FILE_TYPE && args.len() == 0u64
+        _ => false
+    }
+}
+
 priv fn embed_mode(tree: blood.Surface, ty: blood.SurfaceTyId) -> Option<EmbedMode> {
     let at = ty.index()
     if at >= tree.types.len() { return .None }
     match tree.types[at].kind {
         blood.SurfaceTypeKind.Path { name, args } if name == "str" && args.len() == 0u64 => .Some(EmbedMode.Text)
+        blood.SurfaceTypeKind.Path { name, args } if name == EMBED_FILE_TYPE && args.len() == 0u64 => .Some(EmbedMode.File)
+        blood.SurfaceTypeKind.Path { name, args } if (name == "Vec" || name == "std.Vec") && args.len() == 1u64 =>
+            if surface_embed_file_ty(tree, args[0]) { .Some(EmbedMode.Folder) } else { .None }
         blood.SurfaceTypeKind.Slice { elem } => if surface_u8_ty(tree, elem) { .Some(EmbedMode.BytesSlice) } else { .None }
         blood.SurfaceTypeKind.Array { elem, len } => if surface_u8_ty(tree, elem) { .Some(EmbedMode.BytesArray { len }) } else { .None }
         _ => .None
@@ -152,7 +188,7 @@ priv fn embed_mode(tree: blood.Surface, ty: blood.SurfaceTyId) -> Option<EmbedMo
 
 priv fn asset_index(assets: Vec<SourceAsset>, raw: str) -> Option<u64> {
     for i in 0..assets.len() {
-        if assets[i].path == raw { return .Some(i) }
+        if assets[i].path == raw && assets[i].entry is .None { return .Some(i) }
     }
     .None
 }
@@ -189,8 +225,68 @@ priv fn escape_string_literal(text: str) -> str {
     out
 }
 
+/// How `bytes` are stored: text stays as it is unless `zlib` was asked for and saves a tenth or
+/// more. Other bytes are Base64, over zlib when that saves a tenth or more.
+priv fn embed_coded(bytes: Vec<u8>, zlib: bool) -> (str, str) {
+    let text: Option<str> = try { .Some(std.bytes.to_str(bytes.view_of())?) } catch { std.Malformed { .. } => .None }
+    if text is .Some(plain) && !zlib { return ("Plain", plain.clone()) }
+    let packed = std.compress.deflate.deflate_zlib(bytes.view_of())
+    let packed_len = (packed.len() + 2) / 3 * 4
+    let kept_len = if text is .Some { bytes.len() } else { (bytes.len() + 2) / 3 * 4 }
+    if packed_len <= kept_len - kept_len / 10 { return ("Zlib", std.enc.base64_str(packed.view_of(), .Standard)) }
+    if text is .Some(plain) { return ("Plain", plain.clone()) }
+    ("Base64", std.enc.base64_str(bytes.view_of(), .Standard))
+}
+
+/// A `std.embed.File` literal for one captured file, adding its stored size to `held`.
+priv fn embed_file_expr(mut tree: blood.Surface, span: blood.TextSpan, path: str, bytes: Vec<u8>, zlib: bool, mut held: u64) -> blood.SurfaceExprId {
+    let (coding, data) = embed_coded(bytes, zlib)
+    held += data.len() + path.len()
+    let head = blood.emit_expr(mut tree, span, blood.SurfaceExprKind.Path { name: EMBED_FILE_TYPE })
+    let path_id = blood.emit_expr(mut tree, span, blood.SurfaceExprKind.Lit { spelling: escape_string_literal(path) })
+    let size_id = blood.emit_expr(mut tree, span, blood.SurfaceExprKind.Lit { spelling: "${bytes.len()}" })
+    let coding_id = blood.emit_expr(mut tree, span, blood.SurfaceExprKind.ImplicitVariant { name: coding })
+    let data_id = blood.emit_expr(mut tree, span, blood.SurfaceExprKind.Lit { spelling: escape_string_literal(data) })
+    blood.emit_expr(mut tree, span, blood.SurfaceExprKind.Construct {
+        head,
+        fields: [
+            blood.SurfaceExprField { name: "path", value: path_id }
+            blood.SurfaceExprField { name: "size", value: size_id }
+            blood.SurfaceExprField { name: "coding", value: coding_id }
+            blood.SurfaceExprField { name: "data", value: data_id }
+        ]
+        update: .None
+    })
+}
+
+/// Lower a `std.embed.File` or `Vec<std.embed.File>` constant.
+priv fn lower_embed_files(mut tree: blood.Surface, unit: SourceUnit, plan: EmbedPlan, folder: bool) fails { blood.Rejected } {
+    let vi = plan.value.index()
+    if vi >= tree.exprs.len() { fail embed_reject(plan.span, "invalid const initializer") }
+    let span = tree.exprs[vi].span
+    let held: u64 = 0
+    let items: Vec<blood.SurfaceExprId> = []
+    for asset in unit.assets {
+        if asset.path != plan.raw { continue }
+        if !folder && asset.entry is .Some {
+            fail embed_reject(plan.span, "`${plan.raw}` is a folder; declare the const as `Vec<std.embed.File>`")
+        }
+        if folder && asset.entry is .None {
+            fail embed_reject(plan.span, "`${plan.raw}` is a file; declare the const as `std.embed.File`")
+        }
+        items.push(embed_file_expr(mut tree, span, asset.entry ?? plan.raw, asset.bytes, plan.zlib, mut held))
+        if held > MAX_EMBED_CONST_BYTES {
+            let hint: str = if plan.zlib { "" } else { ", or add `zlib: true`" }
+            fail embed_reject(plan.span, "`${plan.raw}` takes more than ${MAX_EMBED_CONST_BYTES / 1048576} MiB in one constant; embed parts of it in separate constants$hint")
+        }
+    }
+    if items.len() == 0 { fail embed_reject(plan.span, "embedded asset `${plan.raw}` was not captured for this source file") }
+    tree.exprs[vi].kind = if folder { blood.SurfaceExprKind.List { items } } else { tree.exprs[items[0].index()].kind.clone() }
+}
+
 /// Resolve every `@embed("path")` attribute on a top-level `const` in `tree` against
 /// `unit.assets`, replacing the declaration's initializer with the matching ordinary literal
+/// (`std.embed.File` for one file of any kind, `Vec<std.embed.File>` for a folder)
 /// and removing the attribute before resolve sees it. Refuses malformed attributes, unsupported
 /// const types, invalid UTF-8 for `str`, fixed-array length mismatches, and uncaptured assets.
 pub fn apply_source_embeds(mut tree: blood.Surface, unit: SourceUnit) -> () fails { blood.Rejected } {
@@ -207,35 +303,43 @@ pub fn apply_source_embeds(mut tree: blood.Surface, unit: SourceUnit) -> () fail
         let seen = 0u64
         let span_at = blood.TextSpan { lo: 0u32, hi: 0u32 }
         let raw = ""
+        let zlib = false
         for j in 0..n_attrs {
             let a = tree.items[i].attrs[j].clone()
             if a.path != "embed" { kept.push(a); continue }
             seen += 1u64
-            if seen > 1u64 { fail embed_reject(a.span, "duplicate `@embed` attribute; a const embeds one file") }
+            if seen > 1u64 { fail embed_reject(a.span, "duplicate `@embed` attribute; a const embeds one file or folder") }
             span_at = a.span
-            if a.args.len() != 1 || a.args[0].key != "" { fail embed_reject(a.span, "`@embed` expects one string literal path") }
-            let vi = a.args[0].value.index()
-            if vi >= tree.exprs.len() { fail embed_reject(a.span, "`@embed` expects one string literal path") }
-            let expr = tree.exprs[vi].clone()
-            let blood.SurfaceExprKind.Lit { spelling } = expr.kind else { fail embed_reject(a.span, "`@embed` expects one string literal path") }
-            let decoded = try { blood.resolve.attr_text(spelling, expr.span)? } catch {
-                blood.Rejected { .. } | blood.Unsupported { .. } => fail embed_reject(a.span, "`@embed` expects one string literal path")
+            let .Some(args) = embed_args(tree, a) else {
+                fail embed_reject(a.span, "write `@embed(\"path\")`, or `@embed(\"path\", zlib: true)`, with the path as a string literal")
             }
-            raw = decoded
+            raw = args.raw
+            zlib = args.zlib
         }
         tree.items[i].attrs = kept
-        plans.push(EmbedPlan { ty, value, span: span_at, raw })
+        plans.push(EmbedPlan { ty, value, span: span_at, raw, zlib })
     }
     for plan in plans {
+        let mode = embed_mode(tree, plan.ty) ?? fail embed_reject(plan.span, "`@embed` requires a const type of `str`, `[u8]`, `[u8; N]`, `std.embed.File` or `Vec<std.embed.File>`")
+        if mode is .File || mode is .Folder {
+            lower_embed_files(mut tree, unit, plan, mode is .Folder)?
+            continue
+        }
+        if plan.zlib { fail embed_reject(plan.span, "`zlib: true` needs a const of type `std.embed.File` or `Vec<std.embed.File>`") }
+        let is_folder = for asset in unit.assets { if asset.path == plan.raw && asset.entry is .Some { break true } } else { false }
+        if is_folder { fail embed_reject(plan.span, "`${plan.raw}` is a folder; declare the const as `Vec<std.embed.File>`") }
         let ai = asset_index(unit.assets, plan.raw) ?? fail embed_reject(plan.span, "embedded asset `${plan.raw}` was not captured for this source file")
-        let mode = embed_mode(tree, plan.ty) ?? fail embed_reject(plan.span, "`@embed` requires a const type of `str`, `[u8]`, or `[u8; N]`")
         let bytes = unit.assets[ai].bytes
+        if bytes.len() > MAX_EMBED_CONST_BYTES { fail embed_reject(plan.span, "embedded asset `${plan.raw}` is larger than ${MAX_EMBED_CONST_BYTES / 1048576} MiB") }
+        if mode is .BytesArray && bytes.len() > compiler.MAX_SEQUENCE_ITEMS {
+            fail embed_reject(plan.span, "a `[u8; N]` constant holds at most ${compiler.MAX_SEQUENCE_ITEMS} bytes; declare the const as `std.embed.File`")
+        }
         if mode is .BytesArray { len } && bytes.len() != len.to_u64() {
             fail embed_reject(plan.span, "embedded asset `${plan.raw}` is ${bytes.len()} bytes, but the const is `[u8; $len]`")
         }
         if mode is .BytesSlice {
             try { std.bytes.validate_utf8(bytes.view_of())? } catch {
-                std.Malformed { .. } => fail embed_reject(plan.span, "embedded bytes `${plan.raw}` are not valid UTF-8; declare the const as `[u8; ${bytes.len()}]` to embed arbitrary binary bytes")
+                std.Malformed { .. } => fail embed_reject(plan.span, "embedded bytes `${plan.raw}` are not valid UTF-8; declare the const as `[u8; ${bytes.len()}]` or `std.embed.File` to embed arbitrary binary bytes")
             }
         }
         match mode {
@@ -262,6 +366,7 @@ pub fn apply_source_embeds(mut tree: blood.Surface, unit: SourceUnit) -> () fail
                 }
                 tree.exprs[vi].kind = blood.SurfaceExprKind.List { items }
             }
+            .File | .Folder => {}
         }
     }
 }

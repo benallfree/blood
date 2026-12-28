@@ -211,9 +211,10 @@ pub enum ProbeHit {
 
 /// One embedded asset captured for a source unit at the driver boundary. `path` is the
 /// path string exactly as the `@embed` attribute wrote it; `bytes` are the validated,
-/// bounded file bytes read under the owning package root.
+/// bounded file bytes read under the owning package root. For a folder, there is one row per
+/// file and `entry` is the file's path below that folder.
 @derive(bind.Pack)
-pub struct SourceAsset { pub path: str, pub bytes: Vec<u8> }
+pub struct SourceAsset { pub path: str, pub bytes: Vec<u8>, pub entry: Option<str> = .None }
 
 /// One raw source unit handed to M1 or `IngestDelta`. `default_ns` is an ingest-only fallback
 /// namespace for standalone `blood run FILE.blood` scripts (used when a file has no leading

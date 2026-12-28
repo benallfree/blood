@@ -68,19 +68,16 @@ test "embed capture refuses missing assets, directory assets, and escapes" {
         defer { std.os.remove_all(dir) ?? () }
         ec_write(dir, "src/data.bin", [1u8])?
         ec_write(dir, "outside.bin", [2u8])?
-        ec_write(dir, "src/big.bin", Vec.filled(65537, 0u8))?
         std.sys.Fs.make_dir_all("$dir/src/folder.bin")?
         let disk = blood.drive_core.system_disk()
         let missing = capture_embed_assets(mut disk, dir, ec_source("namespace app\n@embed(\"nope.bin\") pub const X: [u8] = []\n"), "src", .None)
         assert ec_fault_word(missing).contains("file not found")
         let dir_asset = capture_embed_assets(mut disk, dir, ec_source("namespace app\n@embed(\"folder.bin\") pub const X: [u8] = []\n"), "src", .None)
-        assert ec_fault_word(dir_asset).contains("not a regular file")
+        assert ec_fault_word(dir_asset).contains("the folder has no files")
         let escaped = capture_embed_assets(mut disk, dir, ec_source("namespace app\n@embed(\"../outside.bin\") pub const X: [u8] = []\n"), "src", .None)
         assert ec_fault_word(escaped).contains("escapes the owning package root")
         let absolute = capture_embed_assets(mut disk, dir, ec_source("namespace app\n@embed(\"/etc/hosts\") pub const X: [u8] = []\n"), "src", .None)
         assert ec_fault_word(absolute).contains("absolute paths")
-        let too_big = capture_embed_assets(mut disk, dir, ec_source("namespace app\n@embed(\"big.bin\") pub const X: [u8; 1] = []\n"), "src", .None)
-        assert ec_fault_word(too_big).contains("larger than 65536 bytes")
     }
 }
 
@@ -94,5 +91,52 @@ test "embed capture refuses a symlink pointing at an asset" {
         let disk = blood.drive_core.system_disk()
         let linked = capture_embed_assets(mut disk, dir, ec_source("namespace app\n@embed(\"link.bin\") pub const X: [u8] = []\n"), "src", .None)
         assert ec_fault_word(linked).contains("symbolic link")
+    }
+}
+
+priv fn ec_find(assets: Vec<blood.ingest.SourceAsset>, entry: str) -> bool {
+    for a in assets { if a.entry is .Some(e) && e == entry { return true } }
+    false
+}
+
+test "embed capture reads a folder, leaves out dot names, and sees added and removed files" {
+    provide { std.os.Libc, std.sys.SystemFs } {
+        let dir = ec_scratch()?
+        defer { std.os.remove_all(dir) ?? () }
+        ec_write(dir, "src/web/index.html", std.bytes.of_str("hi"))?
+        ec_write(dir, "src/web/js/deep/a.js", std.bytes.of_str("a"))?
+        ec_write(dir, "src/web/.DS_Store", [0u8])?
+        ec_write(dir, "src/web/.git/config", [0u8])?
+        let src = "namespace app\n@embed(\"web\") pub const WEB: Vec<std.embed.File> = []\n"
+        let disk = blood.drive_core.system_disk()
+        let .Ok(one) = capture_embed_assets(mut disk, dir, ec_source(src), "src", .None) else { assert false; return }
+        assert one.assets.len() == 2u64
+        assert ec_find(one.assets, "index.html") && ec_find(one.assets, "js/deep/a.js")
+        let before = blood.ingest.source_digest_with_assets(src, one.assets)
+        ec_write(dir, "src/web/new.txt", [])?
+        let .Ok(two) = capture_embed_assets(mut disk, dir, ec_source(src), "src", .None) else { assert false; return }
+        assert two.assets.len() == 3u64 && ec_find(two.assets, "new.txt")
+        assert !before.eq(blood.ingest.source_digest_with_assets(src, two.assets))
+        std.sys.Fs.remove("$dir/src/web/new.txt")?
+        let .Ok(three) = capture_embed_assets(mut disk, dir, ec_source(src), "src", .None) else { assert false; return }
+        assert before.eq(blood.ingest.source_digest_with_assets(src, three.assets))
+    }
+}
+
+test "embed capture refuses links in a folder and a folder that is a link" {
+    provide { std.os.Libc, std.sys.SystemFs } {
+        if std.os.target() is .Windows | .Wasm { return }
+        let dir = ec_scratch()?
+        defer { std.os.remove_all(dir) ?? () }
+        ec_write(dir, "secret/key.txt", [7u8])?
+        ec_write(dir, "src/web/ok.txt", [7u8])?
+        try { std.os.symlink("$dir/secret", "$dir/src/linked")?; std.os.symlink("$dir/secret", "$dir/src/web/inner")? } catch {
+            std.os.Errno { .. } => { assert false; return }
+        }
+        let disk = blood.drive_core.system_disk()
+        let whole = capture_embed_assets(mut disk, dir, ec_source("namespace app\n@embed(\"linked\") pub const X: Vec<std.embed.File> = []\n"), "src", .None)
+        assert ec_fault_word(whole).contains("symbolic link")
+        let inner = capture_embed_assets(mut disk, dir, ec_source("namespace app\n@embed(\"web\") pub const X: Vec<std.embed.File> = []\n"), "src", .None)
+        assert ec_fault_word(inner).contains("symbolic link")
     }
 }

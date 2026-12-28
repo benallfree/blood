@@ -140,3 +140,48 @@ test "embed refuses invalid UTF-8, fixed-length mismatches, and missing assets" 
     let d7 = et_diag_word(bad_src, [et_asset("data.bin", [1u8])])
     assert match d7.args[0] { blood.DiagArg.Word { text } => text.contains("string literal"), _ => false }
 }
+
+priv fn et_entry(path: str, entry: str, bytes: Vec<u8>) -> SourceAsset {
+    SourceAsset { path: path.clone(), bytes: bytes.clone(), entry: .Some(entry.clone()) }
+}
+
+test "embed asset digests tell a folder's files apart by path and content" {
+    let a = et_entry("web", "a", [1u8])
+    let b = et_entry("web", "b", [2u8])
+    let d = source_digest_with_assets("x", [a.clone(), b.clone()])
+    assert d.eq(source_digest_with_assets("x", [b.clone(), a.clone()]))
+    assert !d.eq(source_digest_with_assets("x", [et_entry("web", "a", [2u8]), et_entry("web", "b", [1u8])]))
+    assert !d.eq(source_digest_with_assets("x", [et_entry("web", "c", [1u8]), b.clone()]))
+    assert !d.eq(source_digest_with_assets("x", [a.clone()]))
+}
+
+test "embed stores text, binary and compressed files so they decode to the same bytes" {
+    let long: Vec<u8> = Vec.filled(4000, 'a')
+    let binary: Vec<u8> = [0u8, 255u8, 36u8, 34u8, 92u8]
+    let zeros: Vec<u8> = Vec.filled(4000, 255u8)
+    for (bytes, zlib, want) in [
+        (long.clone(), false, "Plain"), (long.clone(), true, "Zlib"), (binary.clone(), false, "Base64"),
+        (binary.clone(), true, "Base64"), (zeros.clone(), false, "Zlib"), (std.bytes.of_str("hi"), true, "Plain")
+    ] {
+        let (coding, data) = embed_coded(bytes, zlib)
+        assert coding == want
+        let kind: std.embed.Coding = if coding == "Plain" { .Plain } else if coding == "Zlib" { .Zlib } else { .Base64 }
+        let back = std.embed.File.bytes(std.embed.File { path: "f", size: bytes.len(), coding: kind, data })?
+        assert back == bytes
+    }
+}
+
+test "embed refuses a folder and a file under the wrong const type" {
+    let file = et_asset("web", [1u8])
+    let row = et_entry("web", "a", [1u8])
+    let as_file = et_diag_word("@embed(\"web\") pub const X: std.embed.File = std.embed.File {}\n", [row.clone()])
+    assert as_file.args[0] is .Word { text } && text.contains("is a folder")
+    let as_folder = et_diag_word("@embed(\"web\") pub const X: Vec<std.embed.File> = []\n", [file.clone()])
+    assert as_folder.args[0] is .Word { text } && text.contains("is a file")
+    let as_text = et_diag_word("@embed(\"web\") pub const X: str = \"\"\n", [row.clone()])
+    assert as_text.args[0] is .Word { text } && text.contains("is a folder")
+    let zlib_text = et_diag_word("@embed(\"web\", zlib: true) pub const X: str = \"\"\n", [file.clone()])
+    assert zlib_text.args[0] is .Word { text } && text.contains("zlib: true")
+    let bad_option = et_diag_word("@embed(\"web\", gzip: true) pub const X: str = \"\"\n", [file.clone()])
+    assert bad_option.args[0] is .Word { text } && text.contains("write `@embed")
+}
