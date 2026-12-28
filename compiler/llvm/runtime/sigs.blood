@@ -426,7 +426,7 @@ pub fn target_setjmp_abi(t: LlvmTarget) -> TargetSetjmpAbi {
         | LlvmTarget.Aarch64WatchosSimulator
         | LlvmTarget.Wasm32Unknown
         | LlvmTarget.Wasm32Wasi
-        | .Nrf52840 => {
+        | .Nrf52805 | .Nrf52810 | .Nrf52811 | .Nrf52820 | .Nrf52832 | .Nrf52833 | .Nrf52840 => {
             let nonlazy = target_uses_nonlazybind(t)
             let jmp_buf_bytes: u64 = if t is LlvmTarget.Aarch64Linux { 320 } else { 256 }
             TargetSetjmpAbi {

@@ -1,5 +1,5 @@
 /// Tests for `target.blood`: projection parity with `compiler/codegen/target_profile.blood` across
-/// all nineteen `TARGET_PROFILES` rows and both Linux musl environments, short-name/triple/Pack
+/// all twenty-five `TARGET_PROFILES` rows and both Linux musl environments, short-name/triple/Pack
 /// round-trips, negative parsing refusals, and platform-specific manifest native inputs.
 namespace blood.drive_core;
 
@@ -74,6 +74,12 @@ priv fn target_test_cases() -> Vec<TargetSpecCase> {
             triple: "arm64-apple-watchos10.4-simulator",
         },
         TargetSpecCase { target: ANDROID_ARM64, llvm_target: compiler.LlvmTarget.Aarch64Android, arch: compiler.TargetArch.Aarch64, os: compiler.TargetOsKind.Android, obj_format: compiler.ObjFormat.Elf, env: compiler.ParsedEnv.Android, short: "android-arm64", triple: "aarch64-unknown-linux-android28" },
+        TargetSpecCase { target: Target { spec: .Nrf52(.Nrf52805) }, llvm_target: .Nrf52805, arch: .Thumbv7em, os: .BareMetal, obj_format: .BareElf, env: .Eabi, short: "nrf52805", triple: "thumbv7em-nrf52805-none-eabi" },
+        TargetSpecCase { target: Target { spec: .Nrf52(.Nrf52810) }, llvm_target: .Nrf52810, arch: .Thumbv7em, os: .BareMetal, obj_format: .BareElf, env: .Eabi, short: "nrf52810", triple: "thumbv7em-nrf52810-none-eabi" },
+        TargetSpecCase { target: Target { spec: .Nrf52(.Nrf52811) }, llvm_target: .Nrf52811, arch: .Thumbv7em, os: .BareMetal, obj_format: .BareElf, env: .Eabi, short: "nrf52811", triple: "thumbv7em-nrf52811-none-eabi" },
+        TargetSpecCase { target: Target { spec: .Nrf52(.Nrf52820) }, llvm_target: .Nrf52820, arch: .Thumbv7em, os: .BareMetal, obj_format: .BareElf, env: .Eabi, short: "nrf52820", triple: "thumbv7em-nrf52820-none-eabi" },
+        TargetSpecCase { target: Target { spec: .Nrf52(.Nrf52832) }, llvm_target: .Nrf52832, arch: .Thumbv7em, os: .BareMetal, obj_format: .BareElf, env: .Eabihf, short: "nrf52832", triple: "thumbv7em-nrf52832-none-eabihf" },
+        TargetSpecCase { target: Target { spec: .Nrf52(.Nrf52833) }, llvm_target: .Nrf52833, arch: .Thumbv7em, os: .BareMetal, obj_format: .BareElf, env: .Eabihf, short: "nrf52833", triple: "thumbv7em-nrf52833-none-eabihf" },
         TargetSpecCase { target: NRF52840, llvm_target: .Nrf52840, arch: .Thumbv7em, os: .BareMetal, obj_format: .BareElf, env: .Eabihf, short: "nrf52840", triple: "thumbv7em-nrf52840-none-eabihf" },
     ]
 }
@@ -482,7 +488,7 @@ test "all twenty-one canonical targets differ in equality, ordering, hash, Show,
     assert !(MACOS_ARM64 == MACOS_X64)
 
     let all = target_test_all_canonical()
-    assert all.len() == 21
+    assert all.len() == 27
     for i in 0..all.len() {
         let ti = all[i]
         assert Target.parse(ti.triple())? == ti

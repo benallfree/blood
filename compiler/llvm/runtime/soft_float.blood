@@ -1,0 +1,766 @@
+/// Software floating point for 32-bit Arm: the `__aeabi_*` functions LLVM calls where the chip has
+/// no instruction, and the `sqrt`, `floor`, `ceil` and `trunc` functions it calls by C name.
+///
+/// Everything here works on the bits in integer registers, which is also how the Arm EABI passes
+/// `__aeabi_*` floats on every chip. Results round to nearest even and match IEEE 754 hardware
+/// bit for bit, including subnormals. Arithmetic returns the default quiet NaN for every NaN.
+namespace compiler;
+
+/// The constants of one binary format. A template writes `@T.` for the integer type that holds the
+/// format, `@N.` for its width in bits, and the other names listed here.
+priv struct SoftFloatFormat { names: [(str, str); 18] }
+
+priv fn soft_float_f32() -> SoftFloatFormat {
+    SoftFloatFormat { names: [
+        ("@T.", "i32"), ("@N.", "32"), ("@FRAC.", "23"), ("@BIAS.", "127"), ("@EMAX.", "255"),
+        ("@SIGN.", "-2147483648"), ("@ABS.", "2147483647"), ("@INF.", "2139095040"), ("@NAN.", "2143289344"),
+        ("@ONE.", "1065353216"), ("@IMPL.", "8388608"), ("@MASK.", "8388607"),
+        // Bits left below the result when a significand's leading bit is at the top of the word.
+        ("@LOW.", "8"), ("@LMASK.", "255"), ("@HALF.", "128"),
+        // `BIAS + N - 1`, `BIAS + FRAC` and `FRAC + 3`.
+        ("@TOPBIAS.", "158"), ("@EBIAS.", "150"), ("@STEPS.", "26"),
+    ] }
+}
+
+priv fn soft_float_f64() -> SoftFloatFormat {
+    SoftFloatFormat { names: [
+        ("@T.", "i64"), ("@N.", "64"), ("@FRAC.", "52"), ("@BIAS.", "1023"), ("@EMAX.", "2047"),
+        ("@SIGN.", "-9223372036854775808"), ("@ABS.", "9223372036854775807"), ("@INF.", "9218868437227405312"),
+        ("@NAN.", "9221120237041090560"), ("@ONE.", "4607182418800017408"), ("@IMPL.", "4503599627370496"),
+        ("@MASK.", "4503599627370495"), ("@LOW.", "11"), ("@LMASK.", "2047"), ("@HALF.", "1024"),
+        ("@TOPBIAS.", "1086"), ("@EBIAS.", "1075"), ("@STEPS.", "55"),
+    ] }
+}
+
+priv fn push_soft_float_text(mut out: str, format: SoftFloatFormat, template: str) {
+    let text = template.clone()
+    for (name, value) in format.names { text = text.replace(name, value) }
+    out.push(text)
+}
+
+/// Whether the chip computes `f32` itself.
+@derive(Copy)
+priv enum SoftFloatF32 { Hardware, Software }
+
+/// Emit the `f64` functions, and the `f32` ones too for [[SoftFloatF32.Software]]. Expects `out`
+/// to define the binary16 conversions of `push_f16_libcalls_for`. The link drops unused functions.
+priv fn push_soft_float(mut out: str, f32_ops: SoftFloatF32) {
+    ensure_rt_decl(mut out, "@llvm.ctlz.i32", "declare i32 @llvm.ctlz.i32(i32, i1 immarg) nounwind readnone")
+    ensure_rt_decl(mut out, "@llvm.ctlz.i64", DECL_CTLZ_I64)
+    out.push(SOFT_FLOAT_WIDTHS)
+    // Converting `f64` to `f32` packs an `f32`, so both formats always need these.
+    for format in [soft_float_f32(), soft_float_f64()] {
+        push_soft_float_text(mut out, format, SOFT_FLOAT_PACK)
+        push_soft_float_text(mut out, format, SOFT_FLOAT_ROUND)
+    }
+    push_soft_float_arithmetic(mut out, soft_float_f64(), "d")
+    out.push(SOFT_FLOAT_CONVERT)
+    for op in ["floor", "ceil", "trunc"] {
+        push_soft_float_c_fn(mut out, op, "double", "i64", "64")
+        push_soft_float_c_fn(mut out, "${op}f", "float", "i32", "32")
+    }
+    push_soft_float_c_fn(mut out, "sqrt", "double", "i64", "64")
+    if f32_ops is .Hardware { return }
+    push_soft_float_arithmetic(mut out, soft_float_f32(), "f")
+    out.push(SOFT_FLOAT_CONVERT_F32)
+    push_soft_float_c_fn(mut out, "sqrtf", "float", "i32", "32")
+}
+
+/// The arithmetic and comparisons of one format under their EABI names, `letter` being `d` or `f`.
+priv fn push_soft_float_arithmetic(mut out: str, format: SoftFloatFormat, letter: str) {
+    for template in [SOFT_FLOAT_ADD, SOFT_FLOAT_MUL, SOFT_FLOAT_DIV, SOFT_FLOAT_SQRT, SOFT_FLOAT_ORDER] {
+        push_soft_float_text(mut out, format, template.replace("@L.", letter))
+    }
+    for (name, order) in [("eq", "eq"), ("lt", "slt"), ("le", "sle"), ("gt", "sgt"), ("ge", "sge")] {
+        push_soft_float_text(mut out, format, SOFT_FLOAT_COMPARE.replace("@L.", letter).replace("@CMP.", name).replace("@TEST.", order))
+    }
+}
+
+/// The C function `name`, which takes its float where C does: in an FPU register on a chip with one.
+priv fn push_soft_float_c_fn(mut out: str, name: str, ty: str, ity: str, bits: str) {
+    let op = if bits == "32" { name[0..name.len() - 1].clone() } else { name.clone() }
+    push_ir_fn(mut out, "define hidden $ty @$name($ty %x) #0", [
+        ("entry", ["%b = bitcast $ty %x to $ity", "%r = call $ity @__blood_sf${bits}_$op($ity %b)", "%f = bitcast $ity %r to $ty", "ret $ty %f"]),
+    ])
+}
+
+/// Conversions between `i32` and each format's integer, so one template serves both, and the full
+/// product of two significands as its high half and the low half collapsed into one sticky bit.
+priv const SOFT_FLOAT_WIDTHS: str = r#"
+define private i32 @__blood_sf32_of_i32(i32 %x) alwaysinline #0 {
+  ret i32 %x
+}
+define private i32 @__blood_sf32_to_i32(i32 %x) alwaysinline #0 {
+  ret i32 %x
+}
+define private i64 @__blood_sf64_of_i32(i32 %x) alwaysinline #0 {
+  %r = zext i32 %x to i64
+  ret i64 %r
+}
+define private i32 @__blood_sf64_to_i32(i64 %x) alwaysinline #0 {
+  %r = trunc i64 %x to i32
+  ret i32 %r
+}
+define private i32 @__blood_sf32_mul_high(i32 %a, i32 %b) #0 {
+  %aw = zext i32 %a to i64
+  %bw = zext i32 %b to i64
+  %p = mul i64 %aw, %bw
+  %hw = lshr i64 %p, 32
+  %h = trunc i64 %hw to i32
+  %l = trunc i64 %p to i32
+  %nz = icmp ne i32 %l, 0
+  %s = zext i1 %nz to i32
+  %r = or i32 %h, %s
+  ret i32 %r
+}
+define private i64 @__blood_sf64_mul_high(i64 %a, i64 %b) #0 {
+  %a0 = and i64 %a, 4294967295
+  %a1 = lshr i64 %a, 32
+  %b0 = and i64 %b, 4294967295
+  %b1 = lshr i64 %b, 32
+  %p00 = mul i64 %a0, %b0
+  %p01 = mul i64 %a0, %b1
+  %p10 = mul i64 %a1, %b0
+  %p11 = mul i64 %a1, %b1
+  %c0 = lshr i64 %p00, 32
+  %m0 = add i64 %p10, %c0
+  %m0l = and i64 %m0, 4294967295
+  %m0h = lshr i64 %m0, 32
+  %m1 = add i64 %p01, %m0l
+  %m1h = lshr i64 %m1, 32
+  %h0 = add i64 %p11, %m0h
+  %h = add i64 %h0, %m1h
+  %l0 = and i64 %p00, 4294967295
+  %l1 = and i64 %m1, 4294967295
+  %l = or i64 %l0, %l1
+  %nz = icmp ne i64 %l, 0
+  %s = zext i1 %nz to i64
+  %r = or i64 %h, %s
+  ret i64 %r
+}
+"#
+
+/// - `sticky_shr(x, n)`: `x >> n` with every bit shifted out folded into the lowest bit.
+/// - `pack(s, e, m)`: `m * 2^e` with sign bit `s`, rounded once. `m` is not zero, and its lowest
+///   bit may stand for a remainder below it.
+/// - `unpack(a)`: `{m, e}` for the nonzero finite magnitude `a`, with `m`'s leading bit at the top.
+priv const SOFT_FLOAT_PACK: str = r#"
+define private @T. @__blood_sf@N._sticky_shr(@T. %x, i32 %n) #0 {
+entry:
+  %all = icmp uge i32 %n, @N.
+  br i1 %all, label %gone, label %some
+gone:
+  %nz = icmp ne @T. %x, 0
+  %r0 = zext i1 %nz to @T.
+  ret @T. %r0
+some:
+  %nt = call @T. @__blood_sf@N._of_i32(i32 %n)
+  %q = lshr @T. %x, %nt
+  %back = shl @T. %q, %nt
+  %lost = icmp ne @T. %back, %x
+  %bit = zext i1 %lost to @T.
+  %r1 = or @T. %q, %bit
+  ret @T. %r1
+}
+define private @T. @__blood_sf@N._pack(@T. %s, i32 %e, @T. %m) #0 {
+entry:
+  %lzt = call @T. @llvm.ctlz.@T.(@T. %m, i1 true)
+  %n = shl @T. %m, %lzt
+  %lz = call i32 @__blood_sf@N._to_i32(@T. %lzt)
+  %e0 = sub i32 %e, %lz
+  %be = add i32 %e0, @TOPBIAS.
+  %over = icmp sge i32 %be, @EMAX.
+  br i1 %over, label %inf, label %fits
+inf:
+  %ri = or @T. %s, @INF.
+  ret @T. %ri
+fits:
+  %normal = icmp sgt i32 %be, 0
+  br i1 %normal, label %round, label %small
+small:
+  %down = sub i32 1, %be
+  %sm = call @T. @__blood_sf@N._sticky_shr(@T. %n, i32 %down)
+  br label %round
+round:
+  ; Adding the significand raises the exponent field by its leading bit, so the field starts one
+  ; low. A subnormal has no leading bit and ends with field 0. Rounding up carries the same way.
+  %f = phi i32 [ %be, %fits ], [ 1, %small ]
+  %w = phi @T. [ %n, %fits ], [ %sm, %small ]
+  %f1 = sub i32 %f, 1
+  %ft = call @T. @__blood_sf@N._of_i32(i32 %f1)
+  %fs = shl @T. %ft, @FRAC.
+  %q = lshr @T. %w, @LOW.
+  %low = and @T. %w, @LMASK.
+  %gt = icmp ugt @T. %low, @HALF.
+  %tie = icmp eq @T. %low, @HALF.
+  %q1 = and @T. %q, 1
+  %odd = icmp ne @T. %q1, 0
+  %tieup = and i1 %tie, %odd
+  %up = or i1 %gt, %tieup
+  %inc = zext i1 %up to @T.
+  %a = add @T. %fs, %q
+  %b = add @T. %a, %inc
+  %r = or @T. %s, %b
+  ret @T. %r
+}
+define private { @T., i32 } @__blood_sf@N._unpack(@T. %a) #0 {
+entry:
+  %ft = lshr @T. %a, @FRAC.
+  %f = call i32 @__blood_sf@N._to_i32(@T. %ft)
+  %frac = and @T. %a, @MASK.
+  %sub = icmp eq i32 %f, 0
+  %full = or @T. %frac, @IMPL.
+  %m0 = select i1 %sub, @T. %frac, @T. %full
+  %f1 = select i1 %sub, i32 1, i32 %f
+  %lzt = call @T. @llvm.ctlz.@T.(@T. %m0, i1 true)
+  %m = shl @T. %m0, %lzt
+  %lz = call i32 @__blood_sf@N._to_i32(@T. %lzt)
+  %e0 = sub i32 %f1, @EBIAS.
+  %e = sub i32 %e0, %lz
+  %r0 = insertvalue { @T., i32 } poison, @T. %m, 0
+  %r1 = insertvalue { @T., i32 } %r0, i32 %e, 1
+  ret { @T., i32 } %r1
+}
+"#
+
+/// Rounding to an integer. Below 1 in magnitude there are no integer bits to keep, and from
+/// `2^FRAC` up (and for infinities and NaNs) the value is returned as it is.
+priv const SOFT_FLOAT_ROUND: str = r#"
+define private @T. @__blood_sf@N._trunc(@T. %x) #0 {
+entry:
+  %a = and @T. %x, @ABS.
+  %ft = lshr @T. %a, @FRAC.
+  %f = call i32 @__blood_sf@N._to_i32(@T. %ft)
+  %e = sub i32 %f, @BIAS.
+  %tiny = icmp slt i32 %e, 0
+  br i1 %tiny, label %zero, label %more
+zero:
+  %s = and @T. %x, @SIGN.
+  ret @T. %s
+more:
+  %whole = icmp sge i32 %e, @FRAC.
+  br i1 %whole, label %same, label %cut
+same:
+  ret @T. %x
+cut:
+  %et = call @T. @__blood_sf@N._of_i32(i32 %e)
+  %mask = lshr @T. @MASK., %et
+  %keep = xor @T. %mask, -1
+  %r = and @T. %x, %keep
+  ret @T. %r
+}
+define private @T. @__blood_sf@N._floor(@T. %x) #0 {
+entry:
+  %a = and @T. %x, @ABS.
+  %ft = lshr @T. %a, @FRAC.
+  %f = call i32 @__blood_sf@N._to_i32(@T. %ft)
+  %e = sub i32 %f, @BIAS.
+  %neg = icmp slt @T. %x, 0
+  %tiny = icmp slt i32 %e, 0
+  br i1 %tiny, label %small, label %more
+small:
+  %z = icmp eq @T. %a, 0
+  %mone = or @T. @ONE., @SIGN.
+  %r0 = select i1 %neg, @T. %mone, @T. 0
+  %r1 = select i1 %z, @T. %x, @T. %r0
+  ret @T. %r1
+more:
+  %whole = icmp sge i32 %e, @FRAC.
+  br i1 %whole, label %same, label %cut
+same:
+  ret @T. %x
+cut:
+  ; Adding the mask to a negative value with a fraction moves it to the next integer away from 0.
+  %et = call @T. @__blood_sf@N._of_i32(i32 %e)
+  %mask = lshr @T. @MASK., %et
+  %keep = xor @T. %mask, -1
+  %bump = select i1 %neg, @T. %mask, @T. 0
+  %xb = add @T. %x, %bump
+  %r = and @T. %xb, %keep
+  ret @T. %r
+}
+define private @T. @__blood_sf@N._ceil(@T. %x) #0 {
+entry:
+  %nx = xor @T. %x, @SIGN.
+  %nr = call @T. @__blood_sf@N._floor(@T. %nx)
+  %r = xor @T. %nr, @SIGN.
+  ret @T. %r
+}
+"#
+
+/// Addition with the larger magnitude first. Three spare low bits hold the round, guard and sticky
+/// bits of the smaller operand.
+priv const SOFT_FLOAT_ADD: str = r#"
+define hidden @T. @__aeabi_@L.add(@T. %x, @T. %y) #0 {
+entry:
+  %ax = and @T. %x, @ABS.
+  %ay = and @T. %y, @ABS.
+  %swap = icmp ugt @T. %ay, %ax
+  %p = select i1 %swap, @T. %y, @T. %x
+  %q = select i1 %swap, @T. %x, @T. %y
+  %ap = select i1 %swap, @T. %ay, @T. %ax
+  %aq = select i1 %swap, @T. %ax, @T. %ay
+  %sp = and @T. %p, @SIGN.
+  %sq = and @T. %q, @SIGN.
+  %same = icmp eq @T. %sp, %sq
+  %special = icmp uge @T. %ap, @INF.
+  br i1 %special, label %huge, label %finite
+huge:
+  %isnan = icmp ugt @T. %ap, @INF.
+  %bothinf = icmp eq @T. %aq, @INF.
+  %opposite = xor i1 %same, true
+  %cancel = and i1 %bothinf, %opposite
+  %bad = or i1 %isnan, %cancel
+  %rh = select i1 %bad, @T. @NAN., @T. %p
+  ret @T. %rh
+finite:
+  %qz = icmp eq @T. %aq, 0
+  br i1 %qz, label %plain, label %align
+plain:
+  %pz = icmp eq @T. %ap, 0
+  %both = and @T. %x, %y
+  %rp = select i1 %pz, @T. %both, @T. %p
+  ret @T. %rp
+align:
+  %fpt = lshr @T. %ap, @FRAC.
+  %fp0 = call i32 @__blood_sf@N._to_i32(@T. %fpt)
+  %psub = icmp eq i32 %fp0, 0
+  %fp = select i1 %psub, i32 1, i32 %fp0
+  %pf = and @T. %ap, @MASK.
+  %pfull = or @T. %pf, @IMPL.
+  %pm0 = select i1 %psub, @T. %pf, @T. %pfull
+  %pm = shl @T. %pm0, 3
+  %fqt = lshr @T. %aq, @FRAC.
+  %fq0 = call i32 @__blood_sf@N._to_i32(@T. %fqt)
+  %qsub = icmp eq i32 %fq0, 0
+  %fq = select i1 %qsub, i32 1, i32 %fq0
+  %qf = and @T. %aq, @MASK.
+  %qfull = or @T. %qf, @IMPL.
+  %qm0 = select i1 %qsub, @T. %qf, @T. %qfull
+  %qm1 = shl @T. %qm0, 3
+  %d = sub i32 %fp, %fq
+  %qm = call @T. @__blood_sf@N._sticky_shr(@T. %qm1, i32 %d)
+  %sum = add @T. %pm, %qm
+  %dif = sub @T. %pm, %qm
+  %m = select i1 %same, @T. %sum, @T. %dif
+  %mz = icmp eq @T. %m, 0
+  br i1 %mz, label %nothing, label %done
+nothing:
+  ret @T. 0
+done:
+  %e0 = sub i32 %fp, @EBIAS.
+  %e = sub i32 %e0, 3
+  %r = call @T. @__blood_sf@N._pack(@T. %sp, i32 %e, @T. %m)
+  ret @T. %r
+}
+define hidden @T. @__aeabi_@L.sub(@T. %x, @T. %y) #0 {
+entry:
+  %ny = xor @T. %y, @SIGN.
+  %r = call @T. @__aeabi_@L.add(@T. %x, @T. %ny)
+  ret @T. %r
+}
+define hidden @T. @__aeabi_@L.rsub(@T. %x, @T. %y) #0 {
+entry:
+  %nx = xor @T. %x, @SIGN.
+  %r = call @T. @__aeabi_@L.add(@T. %y, @T. %nx)
+  ret @T. %r
+}
+"#
+
+priv const SOFT_FLOAT_MUL: str = r#"
+define hidden @T. @__aeabi_@L.mul(@T. %x, @T. %y) #0 {
+entry:
+  %ax = and @T. %x, @ABS.
+  %ay = and @T. %y, @ABS.
+  %xy = xor @T. %x, %y
+  %s = and @T. %xy, @SIGN.
+  %swap = icmp ugt @T. %ay, %ax
+  %big = select i1 %swap, @T. %ay, @T. %ax
+  %small = select i1 %swap, @T. %ax, @T. %ay
+  %special = icmp uge @T. %big, @INF.
+  br i1 %special, label %huge, label %finite
+huge:
+  %isnan = icmp ugt @T. %big, @INF.
+  %byzero = icmp eq @T. %small, 0
+  %bad = or i1 %isnan, %byzero
+  %inf = or @T. %s, @INF.
+  %rh = select i1 %bad, @T. @NAN., @T. %inf
+  ret @T. %rh
+finite:
+  %z = icmp eq @T. %small, 0
+  br i1 %z, label %zero, label %mul
+zero:
+  ret @T. %s
+mul:
+  %ux = call { @T., i32 } @__blood_sf@N._unpack(@T. %ax)
+  %uy = call { @T., i32 } @__blood_sf@N._unpack(@T. %ay)
+  %mx = extractvalue { @T., i32 } %ux, 0
+  %ex = extractvalue { @T., i32 } %ux, 1
+  %my = extractvalue { @T., i32 } %uy, 0
+  %ey = extractvalue { @T., i32 } %uy, 1
+  %m = call @T. @__blood_sf@N._mul_high(@T. %mx, @T. %my)
+  %e0 = add i32 %ex, %ey
+  %e = add i32 %e0, @N.
+  %r = call @T. @__blood_sf@N._pack(@T. %s, i32 %e, @T. %m)
+  ret @T. %r
+}
+"#
+
+/// Long division, one quotient bit per turn, for two bits more than the result holds.
+priv const SOFT_FLOAT_DIV: str = r#"
+define hidden @T. @__aeabi_@L.div(@T. %x, @T. %y) #0 {
+entry:
+  %ax = and @T. %x, @ABS.
+  %ay = and @T. %y, @ABS.
+  %xy = xor @T. %x, %y
+  %s = and @T. %xy, @SIGN.
+  %sinf = or @T. %s, @INF.
+  %xnan = icmp ugt @T. %ax, @INF.
+  %ynan = icmp ugt @T. %ay, @INF.
+  %nan = or i1 %xnan, %ynan
+  br i1 %nan, label %bad, label %ordered
+bad:
+  ret @T. @NAN.
+ordered:
+  %xinf = icmp eq @T. %ax, @INF.
+  %yinf = icmp eq @T. %ay, @INF.
+  %xz = icmp eq @T. %ax, 0
+  %yz = icmp eq @T. %ay, 0
+  %infs = and i1 %xinf, %yinf
+  %zeros = and i1 %xz, %yz
+  %undef = or i1 %infs, %zeros
+  br i1 %undef, label %bad, label %defined
+defined:
+  %toinf = or i1 %xinf, %yz
+  br i1 %toinf, label %inf, label %below
+inf:
+  ret @T. %sinf
+below:
+  %tozero = or i1 %yinf, %xz
+  br i1 %tozero, label %zero, label %divide
+zero:
+  ret @T. %s
+divide:
+  %ux = call { @T., i32 } @__blood_sf@N._unpack(@T. %ax)
+  %uy = call { @T., i32 } @__blood_sf@N._unpack(@T. %ay)
+  %mx = extractvalue { @T., i32 } %ux, 0
+  %ex = extractvalue { @T., i32 } %ux, 1
+  %my = extractvalue { @T., i32 } %uy, 0
+  %ey = extractvalue { @T., i32 } %uy, 1
+  %n0 = lshr @T. %mx, 1
+  br label %step
+step:
+  %i = phi i32 [ @STEPS., %divide ], [ %in, %step ]
+  %n = phi @T. [ %n0, %divide ], [ %nn, %step ]
+  %q = phi @T. [ 0, %divide ], [ %qn, %step ]
+  %top = icmp slt @T. %n, 0
+  %nd = shl @T. %n, 1
+  %ge = icmp uge @T. %nd, %my
+  %take = or i1 %top, %ge
+  %off = select i1 %take, @T. %my, @T. 0
+  %nn = sub @T. %nd, %off
+  %bit = zext i1 %take to @T.
+  %qs = shl @T. %q, 1
+  %qn = or @T. %qs, %bit
+  %in = sub i32 %i, 1
+  %end = icmp eq i32 %in, 0
+  br i1 %end, label %done, label %step
+done:
+  %left = icmp ne @T. %nn, 0
+  %sticky = zext i1 %left to @T.
+  %qm = shl @T. %qn, 1
+  %m = or @T. %qm, %sticky
+  %e0 = sub i32 %ex, %ey
+  %e = sub i32 %e0, @STEPS.
+  %r = call @T. @__blood_sf@N._pack(@T. %s, i32 %e, @T. %m)
+  ret @T. %r
+}
+"#
+
+/// Square root, one result bit per turn: `%s` is twice the root found so far.
+priv const SOFT_FLOAT_SQRT: str = r#"
+define private @T. @__blood_sf@N._sqrt(@T. %x) #0 {
+entry:
+  %a = and @T. %x, @ABS.
+  %z = icmp eq @T. %a, 0
+  br i1 %z, label %same, label %nonzero
+same:
+  ret @T. %x
+nonzero:
+  %isnan = icmp ugt @T. %a, @INF.
+  %neg = icmp slt @T. %x, 0
+  %bad = or i1 %isnan, %neg
+  br i1 %bad, label %nan, label %positive
+nan:
+  ret @T. @NAN.
+positive:
+  %inf = icmp eq @T. %a, @INF.
+  br i1 %inf, label %same, label %root
+root:
+  %u = call { @T., i32 } @__blood_sf@N._unpack(@T. %a)
+  %um = extractvalue { @T., i32 } %u, 0
+  %ue = extractvalue { @T., i32 } %u, 1
+  %m0 = lshr @T. %um, @LOW.
+  %e0 = add i32 %ue, @N.
+  %e1 = sub i32 %e0, 1
+  ; An odd exponent moves one factor of 2 into the significand.
+  %oddbit = and i32 %e1, 1
+  %oddt = call @T. @__blood_sf@N._of_i32(i32 %oddbit)
+  %m1 = shl @T. %m0, %oddt
+  %e2 = sub i32 %e1, %oddbit
+  %half = ashr i32 %e2, 1
+  %rem0 = shl @T. %m1, 1
+  %bit0 = shl @T. @IMPL., 1
+  br label %step
+step:
+  %bit = phi @T. [ %bit0, %root ], [ %bitn, %step ]
+  %rem = phi @T. [ %rem0, %root ], [ %remn, %step ]
+  %s = phi @T. [ 0, %root ], [ %sn, %step ]
+  %q = phi @T. [ 0, %root ], [ %qn, %step ]
+  %t = add @T. %s, %bit
+  %take = icmp ule @T. %t, %rem
+  %tb = add @T. %t, %bit
+  %sn = select i1 %take, @T. %tb, @T. %s
+  %off = select i1 %take, @T. %t, @T. 0
+  %remt = sub @T. %rem, %off
+  %qb = or @T. %q, %bit
+  %qn = select i1 %take, @T. %qb, @T. %q
+  %remn = shl @T. %remt, 1
+  %bitn = lshr @T. %bit, 1
+  %end = icmp eq @T. %bitn, 0
+  br i1 %end, label %done, label %step
+done:
+  %left = icmp ne @T. %remn, 0
+  %sticky = zext i1 %left to @T.
+  %qm = shl @T. %qn, 1
+  %m = or @T. %qm, %sticky
+  %e3 = sub i32 %half, @FRAC.
+  %e = sub i32 %e3, 2
+  %r = call @T. @__blood_sf@N._pack(@T. 0, i32 %e, @T. %m)
+  ret @T. %r
+}
+"#
+
+/// `order(x)`: an integer that sorts as `x` does, with both zeros equal.
+priv const SOFT_FLOAT_ORDER: str = r#"
+define private @T. @__blood_sf@N._order(@T. %x) alwaysinline #0 {
+entry:
+  %neg = icmp slt @T. %x, 0
+  %nx = sub @T. @SIGN., %x
+  %r = select i1 %neg, @T. %nx, @T. %x
+  ret @T. %r
+}
+define hidden i32 @__aeabi_@L.cmpun(@T. %x, @T. %y) #0 {
+entry:
+  %ax = and @T. %x, @ABS.
+  %ay = and @T. %y, @ABS.
+  %xnan = icmp ugt @T. %ax, @INF.
+  %ynan = icmp ugt @T. %ay, @INF.
+  %nan = or i1 %xnan, %ynan
+  %r = zext i1 %nan to i32
+  ret i32 %r
+}
+"#
+
+/// One comparison: 1 when it holds, 0 when it does not or an operand is a NaN.
+priv const SOFT_FLOAT_COMPARE: str = r#"
+define hidden i32 @__aeabi_@L.cmp@CMP.(@T. %x, @T. %y) #0 {
+entry:
+  %un = call i32 @__aeabi_@L.cmpun(@T. %x, @T. %y)
+  %ordered = icmp eq i32 %un, 0
+  %ox = call @T. @__blood_sf@N._order(@T. %x)
+  %oy = call @T. @__blood_sf@N._order(@T. %y)
+  %holds = icmp @TEST. @T. %ox, %oy
+  %yes = and i1 %ordered, %holds
+  %r = zext i1 %yes to i32
+  ret i32 %r
+}
+"#
+
+/// Conversions that involve `f64`, and the binary16 ones under their EABI names. The integer
+/// results are only defined for values in range, as in C, so signed and unsigned share a body.
+priv const SOFT_FLOAT_CONVERT: str = r#"
+define hidden i64 @__aeabi_d2lz(i64 %x) #0 {
+entry:
+  %a = and i64 %x, 9223372036854775807
+  %f64 = lshr i64 %a, 52
+  %f = trunc i64 %f64 to i32
+  %below = icmp ult i32 %f, 1023
+  br i1 %below, label %zero, label %some
+zero:
+  ret i64 0
+some:
+  %frac = and i64 %a, 4503599627370495
+  %m = or i64 %frac, 4503599627370496
+  %e = sub i32 %f, 1075
+  %up = icmp sge i32 %e, 0
+  %ne = sub i32 0, %e
+  %d0 = select i1 %up, i32 %e, i32 %ne
+  %d1 = and i32 %d0, 63
+  %d = zext i32 %d1 to i64
+  %left = shl i64 %m, %d
+  %right = lshr i64 %m, %d
+  %mag = select i1 %up, i64 %left, i64 %right
+  %neg = icmp slt i64 %x, 0
+  %nmag = sub i64 0, %mag
+  %r = select i1 %neg, i64 %nmag, i64 %mag
+  ret i64 %r
+}
+define hidden i64 @__aeabi_d2ulz(i64 %x) #0 {
+entry:
+  %r = call i64 @__aeabi_d2lz(i64 %x)
+  ret i64 %r
+}
+define hidden i32 @__aeabi_d2iz(i64 %x) #0 {
+entry:
+  %w = call i64 @__aeabi_d2lz(i64 %x)
+  %r = trunc i64 %w to i32
+  ret i32 %r
+}
+define hidden i32 @__aeabi_d2uiz(i64 %x) #0 {
+entry:
+  %w = call i64 @__aeabi_d2lz(i64 %x)
+  %r = trunc i64 %w to i32
+  ret i32 %r
+}
+define hidden i64 @__aeabi_ul2d(i64 %x) #0 {
+entry:
+  %z = icmp eq i64 %x, 0
+  br i1 %z, label %zero, label %some
+zero:
+  ret i64 0
+some:
+  %r = call i64 @__blood_sf64_pack(i64 0, i32 0, i64 %x)
+  ret i64 %r
+}
+define hidden i64 @__aeabi_l2d(i64 %x) #0 {
+entry:
+  %neg = ashr i64 %x, 63
+  %xx = xor i64 %x, %neg
+  %a = sub i64 %xx, %neg
+  %m = call i64 @__aeabi_ul2d(i64 %a)
+  %s = and i64 %x, -9223372036854775808
+  %r = or i64 %m, %s
+  ret i64 %r
+}
+define hidden i64 @__aeabi_ui2d(i32 %x) #0 {
+entry:
+  %w = zext i32 %x to i64
+  %r = call i64 @__aeabi_ul2d(i64 %w)
+  ret i64 %r
+}
+define hidden i64 @__aeabi_i2d(i32 %x) #0 {
+entry:
+  %w = sext i32 %x to i64
+  %r = call i64 @__aeabi_l2d(i64 %w)
+  ret i64 %r
+}
+define hidden i64 @__aeabi_f2d(i32 %x) #0 {
+entry:
+  %a = and i32 %x, 2147483647
+  %s0 = and i32 %x, -2147483648
+  %s1 = zext i32 %s0 to i64
+  %s = shl i64 %s1, 32
+  %special = icmp uge i32 %a, 2139095040
+  br i1 %special, label %huge, label %finite
+huge:
+  %inf = or i64 %s, 9218868437227405312
+  %isnan = icmp ugt i32 %a, 2139095040
+  %rh = select i1 %isnan, i64 9221120237041090560, i64 %inf
+  ret i64 %rh
+finite:
+  %z = icmp eq i32 %a, 0
+  br i1 %z, label %zero, label %some
+zero:
+  ret i64 %s
+some:
+  %u = call { i32, i32 } @__blood_sf32_unpack(i32 %a)
+  %m32 = extractvalue { i32, i32 } %u, 0
+  %e = extractvalue { i32, i32 } %u, 1
+  %m = zext i32 %m32 to i64
+  %r = call i64 @__blood_sf64_pack(i64 %s, i32 %e, i64 %m)
+  ret i64 %r
+}
+define hidden i32 @__aeabi_d2f(i64 %x) #0 {
+entry:
+  %a = and i64 %x, 9223372036854775807
+  %h0 = lshr i64 %x, 32
+  %h = trunc i64 %h0 to i32
+  %s = and i32 %h, -2147483648
+  %special = icmp uge i64 %a, 9218868437227405312
+  br i1 %special, label %huge, label %finite
+huge:
+  %inf = or i32 %s, 2139095040
+  %isnan = icmp ugt i64 %a, 9218868437227405312
+  %rh = select i1 %isnan, i32 2143289344, i32 %inf
+  ret i32 %rh
+finite:
+  %z = icmp eq i64 %a, 0
+  br i1 %z, label %zero, label %some
+zero:
+  ret i32 %s
+some:
+  %u = call { i64, i32 } @__blood_sf64_unpack(i64 %a)
+  %m64 = extractvalue { i64, i32 } %u, 0
+  %e0 = extractvalue { i64, i32 } %u, 1
+  %mh = call i64 @__blood_sf64_sticky_shr(i64 %m64, i32 32)
+  %m = trunc i64 %mh to i32
+  %e = add i32 %e0, 32
+  %r = call i32 @__blood_sf32_pack(i32 %s, i32 %e, i32 %m)
+  ret i32 %r
+}
+define hidden i32 @__aeabi_d2h(i64 %x) #0 {
+entry:
+  %d = bitcast i64 %x to double
+  %r = call i32 @__truncdfhf2(double %d)
+  ret i32 %r
+}
+define hidden i32 @__aeabi_f2h(i32 %x) #0 {
+entry:
+  %f = bitcast i32 %x to float
+  %r = call i32 @__truncsfhf2(float %f)
+  ret i32 %r
+}
+define hidden i32 @__aeabi_h2f(i32 %x) #0 {
+entry:
+  %f = call float @__extendhfsf2(i32 %x)
+  %r = bitcast float %f to i32
+  ret i32 %r
+}
+"#
+
+/// Conversions between `f32` and 32-bit integers, which an FPU does itself.
+priv const SOFT_FLOAT_CONVERT_F32: str = r#"
+define hidden i32 @__aeabi_f2iz(i32 %x) #0 {
+entry:
+  %d = call i64 @__aeabi_f2d(i32 %x)
+  %r = call i32 @__aeabi_d2iz(i64 %d)
+  ret i32 %r
+}
+define hidden i32 @__aeabi_f2uiz(i32 %x) #0 {
+entry:
+  %d = call i64 @__aeabi_f2d(i32 %x)
+  %r = call i32 @__aeabi_d2uiz(i64 %d)
+  ret i32 %r
+}
+define hidden i32 @__aeabi_ui2f(i32 %x) #0 {
+entry:
+  %z = icmp eq i32 %x, 0
+  br i1 %z, label %zero, label %some
+zero:
+  ret i32 0
+some:
+  %r = call i32 @__blood_sf32_pack(i32 0, i32 0, i32 %x)
+  ret i32 %r
+}
+define hidden i32 @__aeabi_i2f(i32 %x) #0 {
+entry:
+  %neg = ashr i32 %x, 31
+  %xx = xor i32 %x, %neg
+  %a = sub i32 %xx, %neg
+  %m = call i32 @__aeabi_ui2f(i32 %a)
+  %s = and i32 %x, -2147483648
+  %r = or i32 %m, %s
+  ret i32 %r
+}
+"#

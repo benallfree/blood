@@ -10,7 +10,7 @@ namespace compiler;
 /// pointer in entry 0.
 priv const CORTEX_M_CORE_VECTORS: u64 = 16
 
-/// Emit the self-contained bare-metal runtime IR (`rt.ll`) for a Cortex-M4F `target`.
+/// Emit the self-contained bare-metal runtime IR (`rt.ll`) for a Cortex-M4 `target`.
 pub fn cortex_m_rt_ir(rt: RtInput, target: LlvmTarget) -> str fails { BodyGap } {
     if !(rt.mode is RtMode.Program) {
         fail BodyGap { reason: "a bare-metal target builds a complete image, not a library" }
@@ -27,6 +27,7 @@ pub fn cortex_m_rt_ir(rt: RtInput, target: LlvmTarget) -> str fails { BodyGap } 
     push_aeabi_shifts(mut out)
     push_aeabi_division(mut out)
     push_aeabi_f32_i64(mut out)
+    push_soft_float(mut out, if chip.has_fpu { .Hardware } else { .Software })
     push_cortex_m_atomics(mut out)
     out
 }
@@ -62,9 +63,10 @@ priv fn push_cortex_m_startup(mut out: str, chip: BareMetalChip) {
     out.push("@__blood_exit_status = hidden global i32 0, align 4\n")
     // Reset enables the FPU (CPACR, coprocessors 10 and 11) before any compiled code can touch a
     // floating-point register, so it is assembly with no prologue.
+    let fpu_on = if chip.has_fpu { "movw r0, #0xED88\\0Amovt r0, #0xE000\\0Aldr r1, [r0]\\0Aorr r1, r1, #0xF00000\\0Astr r1, [r0]\\0Adsb\\0Aisb\\0A" } else { "" }
     push_ir_fn(mut out, "define hidden void @__blood_reset() naked noreturn nounwind", [
         ("entry", [
-            "call void asm sideeffect \"movw r0, #0xED88\\0Amovt r0, #0xE000\\0Aldr r1, [r0]\\0Aorr r1, r1, #0xF00000\\0Astr r1, [r0]\\0Adsb\\0Aisb\\0Ab __blood_start\", \"\"()",
+            "call void asm sideeffect \"${fpu_on}b __blood_start\", \"\"()",
             "unreachable",
         ]),
     ])

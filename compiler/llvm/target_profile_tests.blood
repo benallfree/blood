@@ -1,4 +1,4 @@
-/// Tests for `target_profile.blood`: all 19 `TARGET_PROFILES` rows and their pinned answers, the
+/// Tests for `target_profile.blood`: all 25 `TARGET_PROFILES` rows and their pinned answers, the
 /// ten Apple arm64 destinations' SDK/triple/floor facts, unified triple parsing (versioned and unversioned Apple
 /// spellings), `CAbi`, `ObjFormat`, `BlameSection`, `ErrnoKind`, artifact extensions, and
 /// `bind.Pack` roundtrip.
@@ -14,9 +14,9 @@ priv fn tp_pack_roundtrip(p: TargetProfile) -> TargetProfile fails { std.Malform
     out
 }
 
-test "all 19 TARGET_PROFILES rows agree on lookup, triple parsing, CAbi, ObjFormat, ErrnoKind, and artifact extensions" {
-    assert TARGET_PROFILES.len == 19
-    for i in 0..19 {
+test "all 25 TARGET_PROFILES rows agree on lookup, triple parsing, CAbi, ObjFormat, ErrnoKind, and artifact extensions" {
+    assert TARGET_PROFILES.len == 25
+    for i in 0..25 {
         let p = TARGET_PROFILES[i]
         assert target_profile(p.target) == p
         assert target_from_name_or_triple(p.spelling()) == .Some(TargetSpec.from_llvm(p.target))
@@ -25,7 +25,7 @@ test "all 19 TARGET_PROFILES rows agree on lookup, triple parsing, CAbi, ObjForm
         assert target_is_windows(p.target) == (p.os is TargetOsKind.Windows)
         assert target_is_wasm(p.target) == (p.obj_format is ObjFormat.Wasm)
         assert target_is_freestanding(p.target) == p.is_freestanding()
-        assert p.is_freestanding() == (p.target is .Wasm32Unknown | .Nrf52840)
+        assert p.is_freestanding() == (p.target is .Wasm32Unknown || p.arch is .Thumbv7em)
         assert target_ptr_width(p.target) == p.ptr_width
         assert target_stores_le(p.target) == (p.endian is Endian.Little)
         assert target_blame_section(p.target) == p.blame_section_name()
@@ -36,7 +36,7 @@ test "all 19 TARGET_PROFILES rows agree on lookup, triple parsing, CAbi, ObjForm
         assert p.spelling().len > 0u64
         assert p.triple().len > 0u64
         assert tp_pack_roundtrip(p)? == p
-        for j in (i + 1)..19 {
+        for j in (i + 1)..25 {
             let q = TARGET_PROFILES[j]
             assert p.target != q.target
             assert p.spelling() != q.spelling()
@@ -120,11 +120,12 @@ test "all 19 TARGET_PROFILES rows agree on lookup, triple parsing, CAbi, ObjForm
 
 priv const LAYOUT_APPLE_ARM64: str = "e-m:o-i64:64-i128:128-n32:64-S128"
 priv const LAYOUT_ELF_ARM64: str = "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128"
+priv const LAYOUT_THUMB: str = "e-m:e-p:32:32-Fi8-i64:64-v128:64:128-a:0:32-n32-S64"
 priv const LAYOUT_WASM32: str = "e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-i128:128-n32:64-S128-ni:1:10:20"
 
-/// Every target's OS tag, default environment, `is_windows`, `is_coff`, C `long` and `off_t` bits,
+/// Every target's OS tag, its OS's default environment, `is_windows`, `is_coff`, C `long` and `off_t` bits,
 /// and data layout, spelled out so no derived rule can move one silently.
-priv const PINNED_TARGET_PROFILES: [(LlvmTarget, u8, ParsedEnv, bool, bool, u64, u64, str); 19] = [
+priv const PINNED_TARGET_PROFILES: [(LlvmTarget, u8, ParsedEnv, bool, bool, u64, u64, str); 25] = [
     (.Aarch64MacOs, 1, .Darwin, false, false, 64, 64, LAYOUT_APPLE_ARM64),
     (.X86_64MacOs, 1, .Darwin, false, false, 64, 64, "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128"),
     (.X86_64Linux, 0, .Gnu, false, false, 64, 64, "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128"),
@@ -143,7 +144,13 @@ priv const PINNED_TARGET_PROFILES: [(LlvmTarget, u8, ParsedEnv, bool, bool, u64,
     (.Aarch64Watchos, 1, .Darwin, false, false, 64, 64, LAYOUT_APPLE_ARM64),
     (.Aarch64WatchosSimulator, 1, .Darwin, false, false, 64, 64, LAYOUT_APPLE_ARM64),
     (.Aarch64Android, 0, .Android, false, false, 64, 64, LAYOUT_ELF_ARM64),
-    (.Nrf52840, 3, .Eabihf, false, false, 32, 64, "e-m:e-p:32:32-Fi8-i64:64-v128:64:128-a:0:32-n32-S64"),
+    (.Nrf52805, 3, .Eabihf, false, false, 32, 64, LAYOUT_THUMB),
+    (.Nrf52810, 3, .Eabihf, false, false, 32, 64, LAYOUT_THUMB),
+    (.Nrf52811, 3, .Eabihf, false, false, 32, 64, LAYOUT_THUMB),
+    (.Nrf52820, 3, .Eabihf, false, false, 32, 64, LAYOUT_THUMB),
+    (.Nrf52832, 3, .Eabihf, false, false, 32, 64, LAYOUT_THUMB),
+    (.Nrf52833, 3, .Eabihf, false, false, 32, 64, LAYOUT_THUMB),
+    (.Nrf52840, 3, .Eabihf, false, false, 32, 64, LAYOUT_THUMB),
 ]
 
 @budget(max_heap_allocs: 0)
@@ -178,7 +185,7 @@ test "is_windows reads only the OS and is_coff only the object format" {
 }
 
 test "each OS accepts its default C environment and no other, except musl on Linux" {
-    let envs: [ParsedEnv; 7] = [.Darwin, .Gnu, .Msvc, .Wasm, .Musl, .Android, .Eabihf]
+    let envs: [ParsedEnv; 8] = [.Darwin, .Gnu, .Msvc, .Wasm, .Musl, .Android, .Eabi, .Eabihf]
     for p in TARGET_PROFILES {
         for env in envs {
             let musl_linux = p.os is .Linux && env is .Musl

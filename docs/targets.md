@@ -28,6 +28,12 @@ The compiler reads every target from `TARGET_PROFILES` in
 | `watchos-arm64` | `arm64-apple-watchos26.0` | `staticlib`, `ir` | Cross-compile on macOS (Xcode SDK; 26.0+ only) |
 | `watchos-sim-arm64` | `arm64-apple-watchos10.4-simulator` | `staticlib`, `ir` | Cross-compile on macOS (Xcode SDK) |
 | `android-arm64` | `aarch64-unknown-linux-android28` | `exe`, `cdylib`, `dylib`, `ir` | Cross-compile (Android NDK API 28+, no `staticlib`) |
+| `nrf52805` | `thumbv7em-nrf52805-none-eabi` | `exe`, `ir` | Bare metal; start-up tested in QEMU, not on hardware; needs `ld.lld` |
+| `nrf52810` | `thumbv7em-nrf52810-none-eabi` | `exe`, `ir` | Bare metal; start-up tested in QEMU, not on hardware; needs `ld.lld` |
+| `nrf52811` | `thumbv7em-nrf52811-none-eabi` | `exe`, `ir` | Bare metal; start-up tested in QEMU, not on hardware; needs `ld.lld` |
+| `nrf52820` | `thumbv7em-nrf52820-none-eabi` | `exe`, `ir` | Bare metal; start-up tested in QEMU, not on hardware; needs `ld.lld` |
+| `nrf52832` | `thumbv7em-nrf52832-none-eabihf` | `exe`, `ir` | Bare metal; start-up tested in QEMU, not on hardware; needs `ld.lld` |
+| `nrf52833` | `thumbv7em-nrf52833-none-eabihf` | `exe`, `ir` | Bare metal; start-up tested in QEMU, not on hardware; needs `ld.lld` |
 | `nrf52840` | `thumbv7em-nrf52840-none-eabihf` | `exe`, `ir` | Bare metal; start-up tested in QEMU, not on hardware; needs `ld.lld` |
 
 ## Other accepted spellings
@@ -45,8 +51,8 @@ The compiler reads every target from `TARGET_PROFILES` in
 - Apple app targets (iOS, Mac Catalyst, tvOS, visionOS, watchOS) emit only `staticlib` and `ir`.
 - `dylib` (`--emit dylib`) is a hot-reload image paired with a native `--export-rt` host built by the same Blood version.
 - WebAssembly links (`exe`, `cdylib`; not `ir`) need `wasm32` Clang and `wasm-ld`; on macOS, `brew install llvm lld` or set `BLOOD_CC`/`BLOOD_WASM_LD`.
-- `nrf52840` links a complete flash image with `ld.lld` (on macOS, `brew install lld`) and writes Intel HEX beside the ELF: `app.elf` and `app.hex`. The image starts at address 0, so it replaces a bootloader or SoftDevice.
-  - RAM holds a 32 KiB stack at the bottom, then data, then a heap that fills the rest. A trap, a fault or an unexpected interrupt stops the core with interrupts off; `__blood_last_trap` holds the trap for a debugger.
-  - `std.ffi.mmio` reads and writes device registers. Interrupt handlers, `f64` arithmetic, by-value C records and OS services such as files and threads are not supported.
+- The nRF52 targets link a complete flash image with `ld.lld` (on macOS, `brew install lld`) and writes Intel HEX beside the ELF: `app.elf` and `app.hex`. The image starts at address 0, so it replaces a bootloader or SoftDevice.
+  - RAM holds the stack at the bottom, an eighth of it, then data, then a heap that fills the rest. `nrf52832` is the 512 KiB part (xxAA). A trap, a fault or an unexpected interrupt stops the core with interrupts off; `__blood_last_trap` holds the trap for a debugger.
+  - `std.ffi.mmio` reads and writes device registers. The runtime computes `f64` in software, and `f32` too on the nRF52805, 810, 811 and 820, which have no FPU. Interrupt handlers, by-value C records and OS services such as files and threads are not supported.
   - [`examples/nrf52-blink/`](../examples/nrf52-blink/README.md) is a complete program.
 - See [`guide/ffi.md`](guide/ffi.md) for C library, Apple SDK and WebAssembly details, and [`windows-bootstrap.md`](windows-bootstrap.md) for Windows builds.

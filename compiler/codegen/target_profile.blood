@@ -1,8 +1,8 @@
-/// Single source of truth for Blood's nineteen machine profiles.
+/// Single source of truth for Blood's twenty-five machine profiles.
 ///
-/// `TargetSpec` closes Blood's twenty-one supported targets, and `TargetSpec.profile` projects every
+/// `TargetSpec` closes Blood's twenty-seven supported targets, and `TargetSpec.profile` projects every
 /// `TargetProfile` using pure `Copy` enum fields (zero `str` fields, zero heap allocation).
-/// `TARGET_PROFILES` lists the nineteen machine profiles in canonical order; both `compiler` and
+/// `TARGET_PROFILES` lists the twenty-five machine profiles in canonical order; both `compiler` and
 /// `blood.drive_core` project from here instead of repeating OS or triple switches.
 ///
 /// The ten Apple arm64 destinations (macOS, iOS, Mac Catalyst, tvOS, visionOS and watchOS, each
@@ -204,6 +204,12 @@ pub enum LlvmTarget {
     Aarch64Watchos,
     Aarch64WatchosSimulator,
     Aarch64Android,
+    Nrf52805,
+    Nrf52810,
+    Nrf52811,
+    Nrf52820,
+    Nrf52832,
+    Nrf52833,
     Nrf52840,
 }
 
@@ -343,8 +349,8 @@ pub struct TargetProfile {
     endian: Endian,
 }
 
-/// All nineteen machine profiles in canonical order, projected from [[TargetSpec.profile]].
-pub const TARGET_PROFILES: [TargetProfile; 19] = [
+/// All twenty-five machine profiles in canonical order, projected from [[TargetSpec.profile]].
+pub const TARGET_PROFILES: [TargetProfile; 25] = [
     target_profile(.Aarch64MacOs), target_profile(.X86_64MacOs),
     target_profile(.X86_64Linux), target_profile(.Aarch64Linux),
     target_profile(.X86_64Windows), target_profile(.Aarch64Windows),
@@ -354,6 +360,9 @@ pub const TARGET_PROFILES: [TargetProfile; 19] = [
     target_profile(.Aarch64TvosSimulator), target_profile(.Aarch64Xros),
     target_profile(.Aarch64XrosSimulator), target_profile(.Aarch64Watchos),
     target_profile(.Aarch64WatchosSimulator), target_profile(.Aarch64Android),
+    target_profile(.Nrf52805), target_profile(.Nrf52810),
+    target_profile(.Nrf52811), target_profile(.Nrf52820),
+    target_profile(.Nrf52832), target_profile(.Nrf52833),
     target_profile(.Nrf52840),
 ]
 
@@ -386,6 +395,12 @@ priv fn target_names(t: LlvmTarget) -> (str, str) {
         LlvmTarget.Aarch64Android => ("android-arm64", "aarch64-unknown-linux-android28"),
         // The vendor field names the chip, so a triple alone still selects its memory map. LLVM
         // reads an unrecognized vendor as `unknown` and picks the bare-metal Arm toolchain.
+        .Nrf52805 => ("nrf52805", "thumbv7em-nrf52805-none-eabi"),
+        .Nrf52810 => ("nrf52810", "thumbv7em-nrf52810-none-eabi"),
+        .Nrf52811 => ("nrf52811", "thumbv7em-nrf52811-none-eabi"),
+        .Nrf52820 => ("nrf52820", "thumbv7em-nrf52820-none-eabi"),
+        .Nrf52832 => ("nrf52832", "thumbv7em-nrf52832-none-eabihf"),
+        .Nrf52833 => ("nrf52833", "thumbv7em-nrf52833-none-eabihf"),
         .Nrf52840 => ("nrf52840", "thumbv7em-nrf52840-none-eabihf"),
     }
 }
@@ -548,7 +563,7 @@ pub fn TargetProfile.uses_comdat(p: TargetProfile) -> bool {
 priv enum SuffixEmpty { Allow, Require }
 /// The C environment / ABI family is independent of the LLVM machine layout: Linux has two (`Gnu` and `Musl`), and Android uses `Android` (Bionic).
 @derive(std.Eq, std.Ord, std.Hash, std.Show, bind.Pack, Copy)
-pub enum ParsedEnv { Darwin, Gnu, Msvc, Wasm, Musl, Android, Eabihf }
+pub enum ParsedEnv { Darwin, Gnu, Msvc, Wasm, Musl, Android, Eabi, Eabihf }
 
 /// 64-bit native CPU architectures shared by macOS, Linux, and Windows.
 @derive(std.Eq, std.Ord, std.Hash, std.Show, bind.Pack, Copy)
@@ -583,7 +598,7 @@ pub enum WasmEnv { Freestanding, WasiP1 }
 /// Nordic nRF52 microcontrollers (Cortex-M4). Each chip is its own target because the linker
 /// script needs its flash and RAM sizes.
 @derive(std.Eq, std.Ord, std.Hash, std.Show, bind.Pack, Copy)
-pub enum Nrf52Chip { Nrf52840 }
+pub enum Nrf52Chip { Nrf52805, Nrf52810, Nrf52811, Nrf52820, Nrf52832, Nrf52833, Nrf52840 }
 
 /// One chip's memory map and interrupt count: what its linker script and vector table need.
 @derive(std.Eq, std.Show, Copy)
@@ -595,16 +610,34 @@ pub struct BareMetalChip {
     pub ram_bytes: u32
     /// Peripheral interrupt lines after the 16 core exceptions.
     pub irq_count: u32
+    /// Whether the core computes `f32` in hardware.
+    pub has_fpu: bool
 }
 
-/// The memory map of `chip`, from its Nordic product specification.
+/// Whether `chip` has the Cortex-M4 FPU, which computes `f32` only.
+@budget(max_heap_allocs: 0)
+pub fn Nrf52Chip.has_fpu(chip: Nrf52Chip) -> bool {
+    match chip {
+        .Nrf52805 | .Nrf52810 | .Nrf52811 | .Nrf52820 => false
+        .Nrf52832 | .Nrf52833 | .Nrf52840 => true
+    }
+}
+
+/// The memory map of `chip`, from its Nordic product specification. `Nrf52832` is the 512 KiB
+/// part (variant AA).
 @budget(max_heap_allocs: 0)
 pub fn Nrf52Chip.map(chip: Nrf52Chip) -> BareMetalChip {
-    match chip {
-        .Nrf52840 => BareMetalChip {
-            flash_origin: 0x0000_0000, flash_bytes: 0x0010_0000,
-            ram_origin: 0x2000_0000, ram_bytes: 0x0004_0000, irq_count: 48,
-        }
+    let (flash_kib, ram_kib, irq_count): (u32, u32, u32) = match chip {
+        .Nrf52805 => (192, 24, 26)
+        .Nrf52810 | .Nrf52811 => (192, 24, 30)
+        .Nrf52820 => (256, 32, 40)
+        .Nrf52832 => (512, 64, 39)
+        .Nrf52833 => (512, 128, 48)
+        .Nrf52840 => (1024, 256, 48)
+    }
+    BareMetalChip {
+        flash_origin: 0, flash_bytes: flash_kib * 1024, ram_origin: 0x2000_0000,
+        ram_bytes: ram_kib * 1024, irq_count, has_fpu: chip.has_fpu(),
     }
 }
 
@@ -619,7 +652,7 @@ pub fn TargetSpec.bare_metal_chip(spec: TargetSpec) -> Option<BareMetalChip> {
 
 /// Closed, valid-by-construction compilation target.
 /// Exact cardinality: 2 macOS + 9 Apple app + 4 Linux + 2 Windows + 1 Android + 2 Wasm32
-/// + 1 nRF52 = 21.
+/// + 7 nRF52 = 27.
 @derive(std.Eq, std.Ord, std.Show, bind.Pack, Copy)
 pub enum TargetSpec {
     Darwin(DarwinTarget),
@@ -632,7 +665,7 @@ pub enum TargetSpec {
 
 impl std.Hash for TargetSpec {
     fn hash(s: TargetSpec) -> u64 {
-        // Hash the flat (llvm_target, env) pair so all 21 targets stay distinct.
+        // Hash the flat (llvm_target, env) pair so all 27 targets stay distinct.
         std.Hash.hash((s.llvm_target(), s.env()))
     }
 }
@@ -670,6 +703,12 @@ pub fn TargetSpec.from_llvm(t: LlvmTarget) -> TargetSpec {
         .Aarch64Watchos => TargetSpec.apple_app(.WatchOs(.Device)),
         .Aarch64WatchosSimulator => TargetSpec.apple_app(.WatchOs(.Simulator)),
         .Aarch64Android => .Android,
+        .Nrf52805 => .Nrf52(.Nrf52805),
+        .Nrf52810 => .Nrf52(.Nrf52810),
+        .Nrf52811 => .Nrf52(.Nrf52811),
+        .Nrf52820 => .Nrf52(.Nrf52820),
+        .Nrf52832 => .Nrf52(.Nrf52832),
+        .Nrf52833 => .Nrf52(.Nrf52833),
         .Nrf52840 => .Nrf52(.Nrf52840),
     }
 }
@@ -695,6 +734,12 @@ pub fn TargetSpec.llvm_target(s: TargetSpec) -> LlvmTarget {
         .Android => .Aarch64Android,
         .Wasm32(.Freestanding) => .Wasm32Unknown,
         .Wasm32(.WasiP1) => .Wasm32Wasi,
+        .Nrf52(.Nrf52805) => .Nrf52805,
+        .Nrf52(.Nrf52810) => .Nrf52810,
+        .Nrf52(.Nrf52811) => .Nrf52811,
+        .Nrf52(.Nrf52820) => .Nrf52820,
+        .Nrf52(.Nrf52832) => .Nrf52832,
+        .Nrf52(.Nrf52833) => .Nrf52833,
         .Nrf52(.Nrf52840) => .Nrf52840,
     }
 }
@@ -744,7 +789,7 @@ pub fn TargetSpec.env(s: TargetSpec) -> ParsedEnv {
         .Windows => .Msvc,
         .Android => .Android,
         .Wasm32 => .Wasm,
-        .Nrf52(.Nrf52840) => .Eabihf,
+        .Nrf52(chip) => if chip.has_fpu() { .Eabihf } else { .Eabi },
     }
 }
 
@@ -761,7 +806,7 @@ pub fn TargetSpec.default_cpu_flag(s: TargetSpec) -> Option<str> {
         .Windows(.Aarch64) => .Some("-march=armv8-a+lse+crypto"),
         .Android => .None,
         .Wasm32 => .Some("-msimd128"),
-        .Nrf52 => .Some("-mcpu=cortex-m4"),
+        .Nrf52(chip) => .Some(if chip.has_fpu() { "-mcpu=cortex-m4" } else { "-mcpu=cortex-m4+nofp" }),
     }
 }
 
