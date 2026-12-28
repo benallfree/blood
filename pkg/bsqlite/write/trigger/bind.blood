@@ -570,7 +570,7 @@ priv fn compile_scoped_step(mut p: Pager, cat: Catalog, rule: TriggerRule, mut c
     let width = 0u64
     if verb == .Insert || verb == .Update || verb == .Delete {
         let dest = resolve_target(cat, syntax.table)?
-        if dest is .Virtual(vid) && verb == .Update { fts_require_updatable(cat, vid)? }
+        if dest is .Virtual(vid) && verb != .Insert { fts_mark_matches(mut q, cat.schema.fts[fts_slot(cat, vid)?]) }
         let t = target_meta(cat, cache.views.view_of(), dest)?
         let vis = if dest is .Virtual(vid) { cat.schema.fts[fts_slot(cat, vid)?].cols.len() } else { t.cols.len() }
         targets = trigger_fields(t, syntax.fields.view_of(), verb, vis)?

@@ -477,7 +477,6 @@ priv fn compile_change(sql: [u8], cat: Catalog, update: bool, slots: Option<Slot
     let policy: Option<ConflictPolicy> = if update { conflict_policy(mut p)? } else { .None }
     let name: str = main_name(mut p)?
     let dest = resolve_target(cat, name)?
-    if dest is .Virtual(vid) && update { fts_require_updatable(cat, vid)? }
     let alias: Option<str> = if update && p.consume("AS") {
         let tok: Token = p.peek()
         if ddl_word_in(p.b, tok, DDL_NAME_WORDS) { fail Error.Sql { at: tok.off } }
@@ -492,6 +491,7 @@ priv fn compile_change(sql: [u8], cat: Catalog, update: bool, slots: Option<Slot
     }
     q.projected = q.exprs.len()
     if p.consume("WHERE") { q.filter = .Some(parse_expr(mut p, mut q, 0)?) }
+    if dest is .Virtual(vid) { fts_mark_matches(mut q, cat.schema.fts[fts_slot(cat, vid)?]) }
     let deferred: bool = q.subqueries.len() != 0
     // Keep distinctly aliased view UPDATEs at `is_main_table: false` until
     // materialized-view WHERE resolution and pre-binding operand folding land.
@@ -666,7 +666,6 @@ priv fn compile_insert(b: [u8], cat: Catalog, scanned: Option<InsertTail>, slots
     let tail: [u8] = b[ret..b.len]
     let rp = Parser { b: tail, toks: tokenize(tail)?, params: [], pos: 0, slots: slot_source(slots, ret) }
     let returning = returning_query(mut rp, table)?
-    if dest is .Virtual && returning is .Some { fail Error.Unsupported }
     let key = if slots is .Some || b.len > SS_KEY_TEXT { std.bytes.Bytes.new() } else { ss_insert_key(b) ?? ss_key(SS_INSERT, b) }
     let body: ProgramBody = .Insert(InsertProgram {
         target: dest, policy, targets, input, returning, tuples, upsert, suffix_bytes: b.len - stop,

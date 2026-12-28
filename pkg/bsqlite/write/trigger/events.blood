@@ -382,31 +382,39 @@ priv fn drive_event(mut p: Pager, cat: Catalog, mut facts: Evidence, mut state: 
         stack.budget.work += 1
         if stack.budget.work > 100_000_000 { fail Error.ResourceLimit }
         if dest is .Virtual(vid) {
-            if frame.mode is .Some(m) && m != .Abort {
-                fail Error.Unsupported
-            }
             let fi = fts_slot(cat, vid)?
-            let sets_last = false
-            let changed = false
-            let rid: i64 = 0i64
+            let wrote: FtsWrite = .Nothing
+            let sets_last = frame.event.verb != .Delete
             match frame.event.verb {
                 .Insert => {
-                    let .Some(row) = std.mem.replace(mut frame.event.new, .None) else { fail Error.Corrupt }
-                    rid = fts_apply_insert(mut p, cat, fi, mut work.fts, row, frame.event.automatic, mut facts, mut tmp)?
-                    changed = true
-                    sets_last = true
+                    let .Some(row) = frame.event.new else { fail Error.Corrupt }
+                    wrote = fts_apply_insert(mut p, cat, fi, mut work.fts, row, frame.event.automatic, frame.mode, mut facts, mut tmp)?
                 }
                 .Update => {
-                    let .Some(old) = std.mem.replace(mut frame.event.old, .None) else { fail Error.Corrupt }
-                    let .Some(row) = std.mem.replace(mut frame.event.new, .None) else { fail Error.Corrupt }
-                    rid = row.id
-                    changed = fts_apply_update(mut p, cat, cat.schema.fts[fi], old.id, row, mut facts, mut tmp)?
-                    sets_last = changed
+                    let .Some(old) = frame.event.old else { fail Error.Corrupt }
+                    let .Some(row) = frame.event.new else { fail Error.Corrupt }
+                    wrote = fts_apply_update(mut p, cat, cat.schema.fts[fi], old.id, row, frame.mode, mut facts, mut tmp)?
                 }
                 .Delete => {
-                    let .Some(row) = std.mem.replace(mut frame.event.old, .None) else { fail Error.Corrupt }
-                    changed = fts_apply_delete(mut p, cat, cat.schema.fts[fi], row.id, mut facts, mut tmp)?
+                    let .Some(row) = frame.event.old else { fail Error.Corrupt }
+                    if fts_apply_delete(mut p, cat, cat.schema.fts[fi], row.id, mut facts, mut tmp)? { wrote = .Done(row.id) }
                 }
+            }
+            if wrote is .Clash {
+                set_err_text(mut p, "constraint failed")
+                if frame.mode == .Some(.Fail) { return .Raise(.Fail("")) }
+                if frame.mode == .Some(.Rollback) { return .Raise(.Rollback("")) }
+                fail Error.Constraint
+            }
+            let changed = wrote is .Done
+            let rid = if wrote is .Done(n) { n } else { 0i64 }
+            if changed && !nested && returning is .Some {
+                if frame.event.new is .Some(row) {
+                    let shown = row.clone()
+                    shown.id = rid
+                    frame.event.new = .Some(move shown)
+                }
+                event_result(mut p, cat.schema.fts[fi].shape, mut work, mut frame, returning, header, mut out)?
             }
             if changed {
                 if !nested {

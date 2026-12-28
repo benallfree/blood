@@ -146,12 +146,13 @@ priv fn parse_expr(mut p: Parser, mut q: Query, min_prec: u8) -> ExprId fails { 
                 continue
             }
             if p.consume("MATCH") {
-                if negated || p.syntax is .SchemaExpr { fail Error.Unsupported }
+                if p.syntax is .SchemaExpr { fail Error.Unsupported }
                 let rhs: ExprId = parse_expr(mut p, mut q, 5)?
                 let first: u32 = q.args.len().to_u32()
                 q.args.push(lhs)
                 q.args.push(rhs)
                 lhs = push_node(mut q, ExprKind.Call(Call { func: Scalar.Core(CoreFn.FtsMatch), first, count: 2u32 }))
+                if negated { lhs = push_node(mut q, .Not(lhs)) }
                 continue
             }
             if p.consume("IN") {
@@ -642,6 +643,28 @@ priv fn opens_tables(p: Parser) -> bool {
     !p.word_at(k, "SELECT") && !p.word_at(k, "WITH") && !p.word_at(k, "VALUES")
 }
 
+/// `t(a, b)` stands for `t` with its hidden columns, the one named after it and `rank`, equal to `a` and `b`.
+priv fn hidden_terms(mut q: Query, name: str, alias: Option<str>, given: [ExprId]) -> Option<ExprId> {
+    let terms: Option<ExprId> = .None
+    let label = alias ?? name.clone()
+    for i in 0..given.len {
+        let column = if i == 0 { name.clone() } else { "rank" }
+        let spans: Vec<StrSpan> = []
+        for word in [label.clone(), column] {
+            spans.push(StrSpan { off: q.lits.len().to_u32(), len: word.len.to_u32() })
+            q.lits.push_bytes(word)
+        }
+        let lhs = push_node(mut q, .Name(spans[1]))
+        q.exprs[lhs.raw].qualifier = .Some(spans[0])
+        let first = q.args.len().to_u32()
+        q.args.push(lhs)
+        q.args.push(given[i])
+        let term = push_node(mut q, .Call(Call { func: .Core(.FtsMatch), first, count: 2u32 }))
+        terms = .Some(if terms is .Some(had) { push_node(mut q, .And(had, term)) } else { term })
+    }
+    terms
+}
+
 priv fn parse_sources(mut p: Parser, mut q: Query) fails { Error } {
     let join: JoinKind = .First
     let cross: bool = false
@@ -663,6 +686,7 @@ priv fn parse_sources(mut p: Parser, mut q: Query) fails { Error } {
         let tvf_kind: TvfKind = .None
         let tvf_args: Vec<ExprId> = []
         let info: Option<TableInfoCall> = .None
+        let called = false
         if p.punct('(') {
             p.pos += 1
             // `FROM ((SELECT ...))` reads the same as one pair of parentheses.
@@ -696,7 +720,7 @@ priv fn parse_sources(mut p: Parser, mut q: Query) fails { Error } {
                 if in_main { fail Error.Unsupported }
                 if name_eq(name, "json_each") { tvf_kind = .JsonEach }
                 else if name_eq(name, "json_tree") { tvf_kind = .JsonTree }
-                else { fail Error.Unsupported }
+                else { called = true }
                 let open_at = p.peek().off
                 p.pos += 1
                 if !p.punct(')') {
@@ -714,6 +738,7 @@ priv fn parse_sources(mut p: Parser, mut q: Query) fails { Error } {
             }
         }
         let alias: Option<str> = parse_alias(mut p)?
+        let given: Option<ExprId> = if called { hidden_terms(mut q, name, alias, std.mem.replace(mut tvf_args, []).view_of()) } else { .None }
         // `(t) AS a` names the one table inside.
         while groups.len() != 0 && groups[groups.len() - 1] == q.sources.len() && p.punct(')') {
             let _ = try groups.pop()
@@ -739,7 +764,12 @@ priv fn parse_sources(mut p: Parser, mut q: Query) fails { Error } {
             }
             else if p.consume("USING") { using_cols = ident_list(mut p)? }
         }
-        q.sources.push(Source { tvf_kind, tvf_args, info, name, alias, sql, join, cross, natural, on, using_cols, hint, in_main, after_with, base, uses })
+        if given is .Some(term) {
+            let side = if join is .Left { on } else { q.source_terms }
+            let both: Option<ExprId> = .Some(if side is .Some(had) { push_node(mut q, .And(had, term)) } else { term })
+            if join is .Left { on = both } else { q.source_terms = both }
+        }
+        q.sources.push(Source { tvf_kind, tvf_args, called, info, name, alias, sql, join, cross, natural, on, using_cols, hint, in_main, after_with, base, uses })
         // `(a JOIN b)` at the start reads the same without its parentheses.
         while groups.len() != 0 && p.punct(')') {
             if groups[groups.len() - 1] != 0 { fail Error.Unsupported }
@@ -803,6 +833,10 @@ priv fn parse_body(mut p: Parser, mut q: Query) fails { Error } {
     if p.word("WHERE") {
         p.pos += 1
         q.filter = .Some(parse_expr(mut p, mut q, 0)?)
+    }
+    if q.source_terms is .Some(term) {
+        q.filter = .Some(if q.filter is .Some(had) { push_node(mut q, .And(had, term)) } else { term })
+        q.source_terms = .None
     }
     if p.word("GROUP") {
         p.pos += 1

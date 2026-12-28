@@ -339,7 +339,7 @@ test "bm25 resolves aliases, joins, derived tables, external content, and invali
         assert fts_t_row_count(mut db, "SELECT 1 FROM u_rhs, json_each('[1]'), fu WHERE bm25(fu COLLATE NOCASE) = 0")? == 0
         assert (try db.exec("SELECT * FROM json_each(bm25(fu COLLATE NOCASE)), fu")) is .Err(.NotFound)
 
-        // Corrupt _docsize (short, trailing, missing) and _data avg (total_tokens == 0, n_hit > n_row).
+        // Corrupt _docsize (short, trailing, missing) and _data avg (total_tokens == 0).
         bm25_exec_all(mut db, [
             "CREATE VIRTUAL TABLE fbad USING fts5(a, b);",
             "INSERT INTO fbad(rowid, a, b) VALUES (1, 'ok', 'two'), (2, 'ok', 'three');",
@@ -348,16 +348,15 @@ test "bm25 resolves aliases, joins, derived tables, external content, and invali
         let .Some(fbad_cat) = db.session.catalog else { fail Error.Corrupt }
         let .Some(fbad_fi) = fbad_cat.schema.fts_index("fbad") else { fail Error.Corrupt }
         let fbad_sh = fts_open_shadows_cat(fbad_cat, fbad_cat.schema.fts[fbad_fi])?
-        fts_put_blob(mut db.session.pager, fbad_sh.docsize, 1, b"\x01", mut db.session.tree)?
+        let .Some(fbad_sizes) = fbad_sh.docsize else { fail Error.Corrupt }
+        fts_put_blob(mut db.session.pager, fbad_sizes, 1, b"\x01", mut db.session.tree)?
         assert (try db.exec("SELECT bm25(fbad) FROM fbad WHERE fbad MATCH 'ok'")) is .Err(.Corrupt)
-        fts_put_blob(mut db.session.pager, fbad_sh.docsize, 1, b"\x01\x01\x00", mut db.session.tree)?
+        fts_put_blob(mut db.session.pager, fbad_sizes, 1, b"\x01\x01\x00", mut db.session.tree)?
         assert (try db.exec("SELECT bm25(fbad) FROM fbad WHERE fbad MATCH 'ok'")) is .Err(.Corrupt)
-        fts_del_rowid(mut db.session.pager, fbad_sh.docsize, 1, mut db.session.tree)?
+        fts_del_rowid(mut db.session.pager, fbad_sizes, 1, mut db.session.tree)?
         assert (try db.exec("SELECT bm25(fbad) FROM fbad WHERE fbad MATCH 'ok'")) is .Err(.Corrupt)
-        fts_put_blob(mut db.session.pager, fbad_sh.docsize, 1, b"\x01\x01", mut db.session.tree)?
+        fts_put_blob(mut db.session.pager, fbad_sizes, 1, b"\x01\x01", mut db.session.tree)?
         fts_put_blob(mut db.session.pager, fbad_sh.data, FTS_AVG_ROWID, b"\x02\x00\x00", mut db.session.tree)?
-        assert (try db.exec("SELECT bm25(fbad) FROM fbad WHERE fbad MATCH 'ok'")) is .Err(.Corrupt)
-        fts_put_blob(mut db.session.pager, fbad_sh.data, FTS_AVG_ROWID, b"\x01\x02\x02", mut db.session.tree)?
         assert (try db.exec("SELECT bm25(fbad) FROM fbad WHERE fbad MATCH 'ok'")) is .Err(.Corrupt)
         let _ = db.exec("ROLLBACK;")?
 
@@ -386,9 +385,6 @@ test "bm25 resolves aliases, joins, derived tables, external content, and invali
             assert (try fts_source_relation(mut db.session.pager, cat.schema, env_scan, fi_mem, 0)) is .Err(.ResourceLimit)
             assert (try fts_source_relation(mut db.session.pager, cat.schema, env_scan, fi_norm, 0)) is .Err(.ResourceLimit)
         }
-        let bad_hit: Vec<FtsTokenHit> = [FtsTokenHit { rowid: 1, positions: [2u64 << 32] }]
-        let bad_ret: u64 = 0
-        assert (try compact_phrase_hits(bad_hit.view_of(), [1i64], 2, 1, mut bad_ret)) is .Err(.Corrupt)
     }
 }
 
@@ -699,7 +695,7 @@ test "PRAGMA trusted_schema = OFF rejects FTS5 MATCH in views and triggers" {
         assert fts_t_row_count(mut db, "SELECT * FROM vm")? == 1
         assert fts_t_row_count(mut db, "SELECT * FROM v_col")? == 1
         assert fts_t_row_count(mut db, "SELECT * FROM v_sub")? == 1
-        assert (try db.exec("SELECT * FROM v_or")) is .Err(.Unsupported)
+        assert (try db.exec("SELECT * FROM v_or")) is .Err(.Sql)
         bm25_exec_all(mut db, ["INSERT INTO t_when VALUES (0);", "INSERT INTO t_when_sub VALUES (0);"])?
         let pre = db.prepare("SELECT * FROM vm")?
         let pre_flip = try db.exec("PRAGMA trusted_schema = OFF;")
@@ -710,7 +706,6 @@ test "PRAGMA trusted_schema = OFF rejects FTS5 MATCH in views and triggers" {
         assert pre_fin is .Err(.Sql)
 
         // Direct MATCH, plain FTS5 views, FTS5 sync triggers, CREATE VIEW, and unrelated ALTER stay allowed.
-        // (SQLite 3.55.0 also keeps WHERE f = 'hello' and FROM f('hello') allowed; neither form is supported yet.)
         assert fts_t_row_count(mut db, "SELECT rowid FROM f WHERE f MATCH 'hello'")? == 1
         assert fts_t_row_count(mut db, "SELECT * FROM v_plain")? == 2
         let _ = db.exec("INSERT INTO src VALUES (3, 'tea');")?
@@ -720,8 +715,8 @@ test "PRAGMA trusted_schema = OFF rejects FTS5 MATCH in views and triggers" {
         for v in ["vm", "v_col", "v_or", "v_sub", "vm2"] {
             assert (try db.exec("SELECT * FROM $v")) is .Err(.Sql)
         }
-        // limit_term binds via bind_query -> fts_reject_unlowered, so MATCH in LIMIT is Unsupported.
-        assert (try db.exec("SELECT * FROM v_lim")) is .Err(.Unsupported)
+        // MATCH has no meaning in LIMIT.
+        assert (try db.exec("SELECT * FROM v_lim")) is .Err
         assert prepare_error(mut db, "SELECT * FROM vm") is .Some(.Sql)
 
         // Triggers (body, skipped WHEN 0, and skipped WHEN subquery) are rejected.

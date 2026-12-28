@@ -477,6 +477,7 @@ priv fn command_row(mut p: Pager, cat: Catalog, cache: TriggerCache, step: Trigg
         } else if dest is .Virtual(vid) {
             let img = virtual_image(e.row.view_of())?
             if step.verb == .Delete { img } else {
+                if !fts_check_update(mut p, cat.schema.fts[fts_slot(cat, vid)?], step.targets.view_of())? { continue }
                 let .Some(full) = virtual_load_row(mut p, cat, vid, img.id, mut e.decode)? else { continue }
                 full
             }
@@ -669,8 +670,7 @@ priv fn run_triggers(mut p: Pager, cat: Catalog, state: RuleState, mut facts: Ev
                 event.bindings = trigger_values(owner, frame.event, step.reads.view_of())?
             }
             frame.cursor = .Some(move cursor)
-            let policy = if step.target is .Some(.Virtual(_)) { step.mode } else { trigger_mode(frame.mode, step.mode) }
-            return .Submit(move event, policy)
+            return .Submit(move event, trigger_mode(frame.mode, step.mode))
         }
         if cursor.floor > p.work.spool_top { fail Error.Corrupt }
         rewind_spool(mut p.work, cursor.floor)

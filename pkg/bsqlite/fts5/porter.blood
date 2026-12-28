@@ -5,13 +5,6 @@ namespace bsqlite
 
 priv const FTS_PORTER_MAX_TOKEN: u64 = 64
 
-@derive(Copy, Eq)
-priv struct FtsTokenizer {
-    porter: bool = false,
-    /// `0` = keep diacritics, `1` = remove simple (default), `2` = remove all.
-    remove_diacritics: u8 = 1u8,
-}
-
 priv const FTS_DIAC_RD0: [u64; 376] = [
     0x180000e0u64, 0x182000e1u64, 0x184000e2u64, 0x186000e3u64, 0x188000e4u64, 0x18a000e5u64, 0x18e000e7u64, 0x190000e8u64,
     0x192000e9u64, 0x194000eau64, 0x196000ebu64, 0x198000ecu64, 0x19a000edu64, 0x19c000eeu64, 0x19e000efu64, 0x1a2000f1u64,

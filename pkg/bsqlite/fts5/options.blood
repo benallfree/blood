@@ -1,0 +1,264 @@
+/// The arguments of `CREATE VIRTUAL TABLE t USING fts5(...)`: columns and options.
+namespace bsqlite
+
+priv const FTS_MAX_PREFIXES: u64 = 31
+
+/// How much of each token's place the index keeps.
+@derive(Copy, Eq)
+priv enum FtsDetail {
+    /// Column and offset of every token.
+    Full,
+    /// The columns a token is in.
+    Columns,
+    /// Only the rows a token is in.
+    None,
+}
+
+/// What the arguments between the parentheses say.
+priv struct FtsOptions {
+    priv cols: Vec<str> = [],
+    priv unindexed: Vec<bool> = [],
+    priv prefixes: Vec<u32> = [],
+    priv tokenizer: Option<FtsTokenizer> = .None,
+    priv content: Option<str> = .None,
+    priv content_rowid: Option<str> = .None,
+    priv contentless_delete: bool = false,
+    priv columnsize: bool = true,
+    priv detail: FtsDetail = .Full,
+}
+
+priv fn fts_is_bareword(c: u8) -> bool {
+    std.text.is_ascii_alpha(c) || is_digit(c) || c == '_' || c == 26u8 || c >= 0x80u8
+}
+
+priv fn fts_skip_blanks(b: [u8], from: u64) -> u64 {
+    let at = from
+    while at < b.len && b[at] == ' ' { at += 1 }
+    at
+}
+
+/// Reads a quoted text at `at` and answers where it ends, or None when it has no closing quote.
+priv fn fts_quoted_word(b: [u8], at: u64, mut out: Vec<u8>) -> Option<u64> {
+    let close: u8 = if b[at] == '[' { ']' } else { b[at] }
+    let i = at + 1
+    while i < b.len {
+        if b[i] == close {
+            if close != ']' && i + 1 < b.len && b[i + 1] == close {
+                out.push(close)
+                i += 2
+                continue
+            }
+            return .Some(i + 1)
+        }
+        out.push(b[i])
+        i += 1
+    }
+    .None
+}
+
+/// Reads one word, quoted or not. Answers where it ends and whether it was quoted.
+priv fn fts_option_word(b: [u8], at: u64, mut out: Vec<u8>) -> Option<(u64, bool)> {
+    out.clear()
+    if at >= b.len { return .None }
+    if b[at] == '"' || b[at] == '\'' || b[at] == '[' || b[at] == '`' {
+        return .Some((fts_quoted_word(b, at, mut out)?, true))
+    }
+    let i = at
+    while i < b.len && fts_is_bareword(b[i]) { out.push(b[i]); i += 1 }
+    if i == at { .None } else { .Some((i, false)) }
+}
+
+/// Options may be shortened: `tok=` is `tokenize=`. The first option that starts with `word` is meant.
+priv fn fts_option_named(option: str, word: str) -> bool {
+    word.len() <= option.len() && name_eq(option[0..word.len()].clone(), word)
+}
+
+priv fn fts_words_of(raw: Vec<u8>) -> str { std.text.from_utf8_slice(raw.view_of()) ?? "" }
+
+/// `None` with `msg` set when the value isn't 0 or 1.
+priv fn fts_flag(option: str, value: str, mut msg: str) -> bool {
+    if value != "0" && value != "1" { msg = "malformed $option=... directive" }
+    value == "1"
+}
+
+priv fn fts_parse_prefixes(value: str, mut out: Vec<u32>, mut msg: str) {
+    let b: [u8] = value
+    let i: u64 = 0
+    let first = true
+    loop {
+        i = fts_skip_blanks(b, i)
+        if !first && i < b.len && b[i] == ',' { i = fts_skip_blanks(b, i + 1) }
+        else if i >= b.len { return }
+        if i >= b.len || !is_digit(b[i]) { msg = "malformed prefix=... directive"; return }
+        if out.len() == FTS_MAX_PREFIXES { msg = "too many prefix indexes (max 31)"; return }
+        let n: u32 = 0
+        while i < b.len && is_digit(b[i]) && n < 1000u32 { n = n * 10u32 + (b[i] - '0').to_u32(); i += 1 }
+        if n == 0u32 || n >= 1000u32 { msg = "prefix length out of range (max 999)"; return }
+        out.push(n)
+        first = false
+    }
+}
+
+priv fn fts_apply_option(mut o: FtsOptions, word: str, value: str, mut msg: str) {
+    if fts_option_named("prefix", word) { fts_parse_prefixes(value, mut o.prefixes, mut msg) }
+    else if fts_option_named("tokenize", word) {
+        if o.tokenizer is .Some { msg = "multiple tokenize=... directives"; return }
+        o.tokenizer = .Some(fts_make_tokenizer(value, mut msg))
+    } else if fts_option_named("content", word) {
+        if o.content is .Some { msg = "multiple content=... directives"; return }
+        o.content = .Some(value.clone())
+    } else if fts_option_named("contentless_delete", word) {
+        o.contentless_delete = fts_flag("contentless_delete", value, mut msg)
+    } else if fts_option_named("content_rowid", word) {
+        if o.content_rowid is .Some { msg = "multiple content_rowid=... directives"; return }
+        o.content_rowid = .Some(value.clone())
+    } else if fts_option_named("columnsize", word) {
+        o.columnsize = fts_flag("columnsize", value, mut msg)
+    } else if fts_option_named("detail", word) {
+        let n = value.len()
+        if n == 0 || n > 7 { msg = "malformed detail=... directive" }
+        else if fts_option_named("none", value) { o.detail = .None }
+        else if fts_option_named("full", value) { o.detail = .Full }
+        else if fts_option_named("columns", value) { o.detail = .Columns }
+        else { msg = "malformed detail=... directive" }
+    } else if fts_option_named("tokendata", word) {
+        // Only a custom tokenizer makes tokens that carry data, so the built-in ones need nothing.
+        let _ = fts_flag("tokendata", value, mut msg)
+    } else {
+        msg = "unrecognized option: \"$word\""
+    }
+}
+
+/// Reads one argument, as SQLite's fts5 module does: `column`, `column UNINDEXED` or `option = value`.
+/// Leaves SQLite's message in `msg` when the argument is wrong.
+priv fn fts_parse_argument(mut o: FtsOptions, arg: str, mut msg: str) {
+    let b: [u8] = arg
+    let word: Vec<u8> = []
+    let value: Vec<u8> = []
+    let has_value = false
+    let option = false
+    let ok = false
+    if fts_option_word(b, 0, mut word) is .Some((end, quoted)) {
+        let i = fts_skip_blanks(b, end)
+        ok = true
+        if i < b.len && b[i] == '=' {
+            option = true
+            if quoted { ok = false }
+            i = fts_skip_blanks(b, i + 1)
+        }
+        if ok && i < b.len {
+            has_value = true
+            match fts_option_word(b, i, mut value) {
+                .Some((stop, _)) => if stop < b.len { ok = false },
+                .None => ok = false,
+            }
+        }
+    }
+    if !ok { msg = "parse error in \"$arg\""; return }
+    let name = fts_words_of(word)
+    let rest = fts_words_of(value)
+    if option { fts_apply_option(mut o, name, rest, mut msg); return }
+    if name_eq(name, "rank") || name_eq(name, "rowid") { msg = "reserved fts5 column name: $name"; return }
+    if has_value && !name_eq(rest, "unindexed") { msg = "unrecognized column option: $rest"; return }
+    o.unindexed.push(has_value)
+    o.cols.push(name)
+}
+
+/// The text of one argument, without the blanks and comments around it.
+priv fn fts_argument_text(b: [u8], from: u64, to: u64) -> str {
+    let start = lex_at(b, from).off
+    let end = start
+    let at = from
+    while at < to {
+        let t = lex_at(b, at)
+        if t.kind == TK_END || t.off >= to { break }
+        at = tok_after(t)
+        end = at
+    }
+    if end <= start { return "" }
+    std.text.from_utf8_slice(b[start..end]) ?? ""
+}
+
+/// Parses a `CREATE VIRTUAL TABLE ... USING fts5(...)` statement and answers the table and
+/// whether it says IF NOT EXISTS. When SQLite has its own words for what is wrong they are in `msg`.
+priv fn fts_parse_ddl_text(sql: str, mut msg: str) -> (FtsTable, bool) fails { Error } {
+    let b: [u8] = sql
+    if sql.len() == 0 { fail Error.Sql { at: 0 } }
+    if sql.len() > MAX_SQL_BYTES { fail Error.Unsupported }
+    let d = Ddl { b, at: 0 }
+    d.expect("CREATE")?
+    if !d.accept("VIRTUAL") { fail Error.Sql { at: d.peek().off } }
+    d.expect("TABLE")?
+    let optional = d.is_word("IF")
+    ddl_if_clause(mut d, true)?
+    let q = ddl_qualified(mut d)?
+    if q.schema is .Some(sc) && !name_eq(span_text(b, sc), "main") { fail Error.Unsupported }
+    let name = span_text(b, q.name)
+    if name.len() == 0 { fail Error.Sql { at: q.name.off } }
+    ddl_reserved(name, q.name.off)?
+    d.expect("USING")?
+    let mod_tok = d.take()
+    if !tok_is(b, mod_tok, "fts5") {
+        msg = "no such module: ${span_text(b, mod_tok)}"
+        fail Error.Unsupported
+    }
+    let o = FtsOptions {}
+    let end = tok_after(mod_tok)
+    let open = d.peek()
+    if tok_punct(b, open, '(') {
+        let close = find_close_paren(b, open.off)
+        if close >= b.len || !tok_punct(b, lex_at(b, close), ')') { fail Error.Sql { at: open.off } }
+        end = close + 1
+        ddl_finish(b, end)?
+        if name_eq(name, "rank") { msg = "reserved fts5 table name: $name"; fail Error.Sql { at: 0 } }
+        for (from, to) in split_items(b, open.off + 1, close) {
+            let arg = fts_argument_text(b, from, to)
+            if arg.len() == 0 { continue }
+            fts_parse_argument(mut o, arg, mut msg)
+            if msg.len() != 0 { fail Error.Sql { at: 0 } }
+        }
+    } else { ddl_finish(b, end)? }
+    let contentless = o.content is .Some(c) && c.len() == 0
+    if o.contentless_delete && !contentless { msg = "contentless_delete=1 requires a contentless table" }
+    else if o.contentless_delete && !o.columnsize { msg = "contentless_delete=1 is incompatible with columnsize=0" }
+    // SQLite declares these columns with a CREATE TABLE of its own, which these can't pass.
+    let taken = o.cols.len() == 0
+    for i in 0..o.cols.len() {
+        if name_eq(o.cols[i], name) { taken = true }
+        for j in 0..i { if name_eq(o.cols[i], o.cols[j]) { taken = true } }
+    }
+    if msg.len() == 0 && taken { msg = "vtable constructor failed: $name" }
+    if msg.len() != 0 { fail Error.Sql { at: 0 } }
+    if o.cols.len() > FTS_MAX_COLS { fail Error.Unsupported }
+    let content: FtsContent = match o.content {
+        .None => .Normal,
+        .Some(c) => if c.len() != 0 { FtsContent.External(c.clone()) }
+            else if o.contentless_delete { .ContentlessDelete } else { .Contentless },
+    }
+    let content_rowid = match o.content_rowid { .Some(r) => r.clone(), .None => "rowid" }
+    if content_rowid.len() == 0 { content_rowid = "rowid" }
+    let tokenizer = match o.tokenizer { .Some(t) => t.clone(), .None => FtsTokenizer {} }
+    let canonical = ddl_canonical("CREATE VIRTUAL TABLE ", raw_text(b, q.name), b[tok_after(q.name)..end])?
+    let shape = fts_build_shape(name, o.cols.view_of())
+    (FtsTable {
+        name, cols: o.cols.clone(), content: move content, content_rowid, tokenizer, sql: canonical, shape,
+        unindexed: o.unindexed.clone(), prefixes: o.prefixes.clone(), detail: o.detail, columnsize: o.columnsize,
+    }, optional)
+}
+
+priv fn fts_parse_ddl_if(sql: str) -> (FtsTable, bool) fails { Error } {
+    let msg = ""
+    fts_parse_ddl_text(sql, mut msg)?
+}
+
+priv fn fts_parse_ddl(sql: str) -> FtsTable fails { Error } {
+    let (ft, _) = fts_parse_ddl_if(sql)?
+    ft
+}
+
+/// SQLite's words for a CREATE VIRTUAL TABLE that failed, or an empty text.
+priv fn fts_explain_ddl(sql: str) -> str {
+    let msg = ""
+    let _ = try fts_parse_ddl_text(sql, mut msg)
+    msg
+}
