@@ -1056,6 +1056,9 @@ priv fn source_data(mut p: Pager, s: Schema, mut env: Scope, src: Source, src_id
     if !(src.tvf_kind is .None) {
         return (store_table(mut env, j_tvf_describe_rel())?, false)
     }
+    if src.info is .Some(call) {
+        return (store_table(mut env, table_info_relation(call.xinfo, env.hash_key))?, false)
+    }
     let saved_nvm: bool = env.no_values_merge
     defer { env.no_values_merge = saved_nvm }
     if src.sql.len > 0 {
@@ -1272,6 +1275,19 @@ priv fn prepare_sources(mut p: Pager, mut q: Query, s: Schema, mut env: Scope, d
             q.sources[i].tvf_lateral = false
             q.sources[i].is_main_table = false
             store_table(mut env, j_tvf_describe_rel())?
+        } else if q.sources[i].info is .Some(call) {
+            q.sources[i].is_main_table = false
+            let rel = table_info_relation(call.xinfo, env.hash_key)
+            if call.arg is .Some(arg) && !(env.pass is .Describe) && !env.describe_only {
+                match q.exprs[arg.raw].kind {
+                    .Lit(v) => {
+                        let table = owned_of(v, Buf { row: b"", lits: q.lits.view_of(), agg: b"" })
+                        if table is .Text(t) { intro_table_info(mut p, s, t.to_str() ?? "", call.xinfo, mut rel)? }
+                    }
+                    _ => fail Error.Unsupported,
+                }
+            }
+            store_table(mut env, move rel)?
         } else {
             let items = collect_source_pushdown(q, s, mut env, i, depth)
             let (sid, is_main) = source_data(mut p, s, mut env, q.sources[i], i, depth, items.view_of())?

@@ -629,6 +629,9 @@ priv fn parse_join_kind(mut p: Parser) -> Option<(JoinKind, bool)> fails { Error
     .Some((kind, (bits & JT_CROSS) != 0))
 }
 
+priv const TABLE_INFO_COLUMNS: str = "SELECT 0 AS cid, '' AS name, '' AS type, 0 AS \"notnull\", NULL AS dflt_value, 0 AS pk"
+priv const TABLE_XINFO_COLUMNS: str = "SELECT 0 AS cid, '' AS name, '' AS type, 0 AS \"notnull\", NULL AS dflt_value, 0 AS pk, 0 AS hidden"
+
 priv fn parse_sources(mut p: Parser, mut q: Query) fails { Error } {
     let join: JoinKind = .First
     let cross: bool = false
@@ -642,13 +645,18 @@ priv fn parse_sources(mut p: Parser, mut q: Query) fails { Error } {
         let after_with: bool = p.seen_with
         let tvf_kind: TvfKind = .None
         let tvf_args: Vec<ExprId> = []
+        let info: Option<TableInfoCall> = .None
         if p.punct('(') {
             p.pos += 1
+            // `FROM ((SELECT ...))` reads the same as one pair of parentheses.
+            let extra: u64 = in_subquery_parens(p)? ?? 0
+            p.pos += extra
             base = fragment_base(p, p.peek().off)
             if p.slots is .Some(src) {
                 for use in src.uses { uses.push(use) }
             }
             sql = p.nested()?
+            for _ in 0..extra { p.expect_punct(')')? }
         } else {
             name = p.ident()?
             if p.punct('.') {
@@ -657,7 +665,16 @@ priv fn parse_sources(mut p: Parser, mut q: Query) fails { Error } {
                 name = p.ident()?
                 in_main = true
             }
-            if p.punct('(') {
+            if p.punct('(') && !in_main && (name_eq(name, "pragma_table_info") || name_eq(name, "pragma_table_xinfo")) {
+                if p.syntax != .Direct { fail Error.Unsupported }
+                let xinfo: bool = name_eq(name, "pragma_table_xinfo")
+                p.pos += 1
+                let arg: Option<ExprId> = if p.punct(')') { .None } else { .Some(parse_expr(mut p, mut q, 0)?) }
+                p.expect_punct(')')?
+                info = .Some(TableInfoCall { xinfo, arg })
+                // The columns; `prepare_sources` supplies the rows.
+                sql = if xinfo { TABLE_XINFO_COLUMNS } else { TABLE_INFO_COLUMNS }
+            } else if p.punct('(') {
                 if in_main { fail Error.Unsupported }
                 if name_eq(name, "json_each") { tvf_kind = .JsonEach }
                 else if name_eq(name, "json_tree") { tvf_kind = .JsonTree }
@@ -693,7 +710,7 @@ priv fn parse_sources(mut p: Parser, mut q: Query) fails { Error } {
             if p.consume("ON") { on = .Some(parse_expr(mut p, mut q, 0)?) }
             else if p.consume("USING") { using_cols = ident_list(mut p)? }
         }
-        q.sources.push(Source { tvf_kind, tvf_args, name, alias, sql, join, cross, on, using_cols, hint, in_main, after_with, base, uses })
+        q.sources.push(Source { tvf_kind, tvf_args, info, name, alias, sql, join, cross, on, using_cols, hint, in_main, after_with, base, uses })
         if p.punct(',') { p.pos += 1; join = .Inner; cross = false; continue }
         let .Some((next_join, next_cross)) = parse_join_kind(mut p)? else { break }
         join = next_join

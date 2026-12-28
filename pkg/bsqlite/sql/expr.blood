@@ -40,6 +40,7 @@ priv fn json_arity(f: JsonFn, n: u64) -> bool {
         .JsonRemove => n >= 1,
         .JsonPatch => n == 2,
         .JsonErrorPosition => n == 1,
+        .JsonHasValue => n == 2,
     }
 }
 
@@ -367,12 +368,58 @@ priv fn in_subquery_parens(p: Parser) -> Option<u64> fails { Error } {
     .Some(extra)
 }
 
+/// Match `SELECT [j.]value FROM json_each(` after `IN (` and return the token count up to the
+/// document argument, when the subquery is that one call and has no other clause.
+priv fn json_each_membership(p: Parser) -> Option<u64> {
+    if p.syntax != .Direct || !p.word("SELECT") { return .None }
+    let at: u64 = 1
+    let qualifier: Option<str> = .None
+    if tok_punct(p.b, p.peek_at(2), '.') {
+        if !is_ident_token(p.peek_at(1)) { return .None }
+        qualifier = .Some(span_text(p.b, p.peek_at(1)))
+        at = 3
+    }
+    if !is_ident_token(p.peek_at(at)) || !name_eq(span_text(p.b, p.peek_at(at)), "value") { return .None }
+    if !p.word_at(at + 1, "FROM") || !is_ident_token(p.peek_at(at + 2)) { return .None }
+    if !name_eq(span_text(p.b, p.peek_at(at + 2)), "json_each") { return .None }
+    let open: u64 = p.pos + at + 3
+    let .Some(close) = find_matching_rparen(p.b, p.toks.view_of(), open) else { return .None }
+    if close == open + 1 { return .None }
+    let depth: u64 = 0
+    for i in open..close {
+        if tok_punct(p.b, p.toks[i], '(') { depth += 1 }
+        else if tok_punct(p.b, p.toks[i], ')') { depth -= 1 }
+        else if depth == 1 && tok_punct(p.b, p.toks[i], ',') { return .None }
+    }
+    let end: u64 = close + 1
+    let source: str = "json_each"
+    if end < p.toks.len() && tok_is(p.b, p.toks[end], "AS") { end += 1 }
+    if end < p.toks.len() && is_ident_token(p.toks[end]) {
+        if is_projection_end(p.toks[end], p.b) || unsupported_clause(p.b, p.toks[end]) { return .None }
+        source = span_text(p.b, p.toks[end])
+        end += 1
+    }
+    if end >= p.toks.len() || !tok_punct(p.b, p.toks[end], ')') { return .None }
+    if qualifier is .Some(name) && !name_eq(name, source) { return .None }
+    .Some(at + 4)
+}
+
 priv fn parse_in(mut p: Parser, mut q: Query, operand: ExprId, negated: bool) -> ExprId fails { Error } {
     if !p.punct('(') {
         let (sql, base, _) = parse_bare_in_table(mut p)?
         return push_subquery(mut q, move sql, base, SubqueryKind.Membership(operand, negated), [], p.seen_with)
     }
     p.pos += 1
+    // The document may name any table in scope, so a join can test it for each pair of rows.
+    if json_each_membership(p) is .Some(skip) {
+        p.pos += skip
+        let doc: ExprId = parse_expr(mut p, mut q, 0)?
+        p.expect_punct(')')?
+        let _ = parse_alias(mut p)?
+        p.expect_punct(')')?
+        let hit: ExprId = scalar_call(mut q, Scalar.Json(.JsonHasValue), [operand, doc])
+        return if negated { push_node(mut q, ExprKind.Not(hit)) } else { hit }
+    }
     if in_subquery_parens(p)? is .Some(extra) {
         p.pos += extra
         let e: ExprId = parse_nested(mut p, mut q, SubqueryKind.Membership(operand, negated))?

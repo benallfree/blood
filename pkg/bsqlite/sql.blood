@@ -171,6 +171,8 @@ priv enum JsonFn {
     Json, JsonValid, JsonType, JsonExtract, JsonArray, JsonObject,
     JsonArrayLength, JsonQuote, JsonSet, JsonInsert, JsonReplace, JsonRemove,
     JsonPatch, JsonErrorPosition,
+    /// `x IN (SELECT value FROM json_each(doc))` as a call on (x, doc).
+    JsonHasValue,
 }
 
 @derive(Copy, Eq, Show)
@@ -199,12 +201,17 @@ priv enum NullPlacement { Native, First, Last }
 @derive(Copy, Eq)
 priv enum TvfKind { None, JsonEach, JsonTree }
 
+/// `pragma_table_info(arg)` or `pragma_table_xinfo(arg)` in FROM.
+@derive(Copy)
+priv struct TableInfoCall { priv xinfo: bool, priv arg: Option<ExprId> }
+
 priv enum IndexHint { Auto, Table, Force(str) }
 
 priv struct Source {
     priv tvf_kind: TvfKind = .None,
     priv tvf_args: Vec<ExprId> = [],
     priv tvf_lateral: bool = false,
+    priv info: Option<TableInfoCall> = .None,
     priv tvf_need_json: bool = false,
     priv tvf_need_root: bool = false,
     priv base: Option<u64> = .None,
