@@ -173,8 +173,8 @@ priv fn fts_prepare_query(mut p: Pager, mut q: Query, s: Schema, mut env: Scope,
 }
 
 /// Before `bind_query`, reject unlowered `MATCH` whose LHS targets an FTS5 table
-/// (e.g. inside `NOT` or `OR`) or when the query has no FTS5 source at all, while
-/// letting unresolved aliases like `WHERE alias MATCH ?` reach `NotFound`.
+/// (e.g. inside `NOT` or `OR`), while letting unresolved aliases like
+/// `WHERE alias MATCH ?` reach `NotFound`.
 priv fn fts_reject_unlowered_pre(mut p: Pager, q: Query, s: Schema, env: Scope) fails { Error } {
     let has_fts = for src in q.sources {
         if src.sql.len == 0 && src.tvf_kind is .None && (src.in_main || lookup_cte(env, src.name) is .None) &&
@@ -185,7 +185,8 @@ priv fn fts_reject_unlowered_pre(mut p: Pager, q: Query, s: Schema, env: Scope) 
     for node in q.exprs {
         let .Call(c) = node.kind else { continue }
         if !(c.func is .Core(.FtsMatch)) || c.count != 2u32 { continue }
-        if !has_fts { fail fts_refuse(mut p, "unable to use function MATCH in the requested context") }
+        // With no FTS5 table a MATCH fails only when a row evaluates it.
+        if !has_fts { continue }
         let lhs = q.args[c.first.to_u64()]
         let lnode = q.exprs[lhs.raw]
         let .Name(span) = lnode.kind else { fail fts_refuse(mut p, "unable to use function MATCH in the requested context") }
@@ -205,14 +206,8 @@ priv fn fts_reject_unlowered_pre(mut p: Pager, q: Query, s: Schema, env: Scope) 
     }
 }
 
-/// Fail closed if any `MATCH` node was not lowered to an FTS5 source constraint.
-priv fn fts_reject_unlowered(q: Query) fails { Error } {
-    for node in q.exprs {
-        if node.kind is .Call(c) && c.func is .Core(.FtsMatch) {
-            fail Error.Unsupported
-        }
-    }
-}
+/// Stands in a `Sql` error's offset for a MATCH that a row evaluated.
+priv const MATCH_AT: u64 = 0x4d41_5443_4800_0000
 
 priv fn fts_describe_rel(ft: FtsTable) -> Relation {
     let rel = relation()

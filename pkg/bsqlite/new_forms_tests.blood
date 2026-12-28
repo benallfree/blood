@@ -207,3 +207,53 @@ test "a quoted word that names no column is text in an index, CHECK or generated
     ])?
     }
 }
+
+test "MATCH outside FTS5 fails only for a row that evaluates it" {
+    provide { std.sys.MemFs } {
+    nf_check([
+        ("CREATE TABLE t(a TEXT, b INT); INSERT INTO t VALUES('q',1),('r',2);", ""),
+        ("SELECT count(*) FROM t WHERE a MATCH 'x'", "ERR"),
+        ("SELECT a FROM t WHERE b=1 AND a MATCH 'x'", "ERR"),
+        ("SELECT a FROM t WHERE b=1 OR a MATCH 'x'", "ERR"),
+        ("SELECT a FROM t WHERE b>0 OR a MATCH 'x'", "q;r"),
+        ("SELECT a FROM t ORDER BY a MATCH 'x'", "ERR"),
+        ("SELECT b, count(*) FROM t GROUP BY a MATCH 'x'", "ERR"),
+        ("SELECT max(a MATCH 'x') FROM t", "ERR"),
+        ("SELECT a FROM t LIMIT (1 MATCH 2)", "ERR"),
+        ("UPDATE t SET b=9 WHERE a MATCH 'x'", "ERR"),
+        ("UPDATE t SET b=9 WHERE b>50 AND a MATCH 'x'", ""),
+        ("DELETE FROM t WHERE a MATCH 'x'", "ERR"),
+        ("UPDATE t SET b=(a MATCH 'x')", "ERR"),
+        ("INSERT INTO t VALUES('x' MATCH 'y', 1)", "ERR"),
+        ("SELECT (SELECT a MATCH 'x' FROM t)", "ERR"),
+        ("SELECT a FROM (SELECT a FROM t) WHERE a MATCH 'x'", "ERR"),
+        ("CREATE TRIGGER g AFTER INSERT ON t WHEN new.b>5 BEGIN UPDATE t SET b=0 WHERE new.a MATCH 'x'; END;", ""),
+        ("INSERT INTO t VALUES('s',3)", ""),
+        ("INSERT INTO t VALUES('s',30)", "ERR"),
+        ("SELECT * FROM t", "q,1;r,2;s,3"),
+        ("CREATE VIEW w AS SELECT a FROM t", ""),
+        ("SELECT * FROM w(1)", "ERR"),
+        ("SELECT * FROM main.w(1)", "ERR"),
+    ])?
+    }
+}
+
+test "table functions take a schema name, and arguments on anything else are refused" {
+    provide { std.sys.MemFs } {
+    nf_check([
+        ("CREATE TABLE t(a); INSERT INTO t VALUES('[1,2]'); CREATE VIEW w AS SELECT a FROM t", ""),
+        ("SELECT value FROM main.json_each('[4,5]')", "4;5"),
+        ("SELECT value FROM temp.json_tree('[4,5]') WHERE atom=5", "5"),
+        ("SELECT j.value FROM t, main.json_each(t.a) AS j", "1;2"),
+        ("SELECT main.json_each.value FROM main.json_each('[1,2]')", "1;2"),
+        ("SELECT name FROM main.pragma_table_info('t')", "a"),
+        ("SELECT * FROM t(1)", "ERR"),
+        ("SELECT * FROM main.t(1)", "ERR"),
+        ("SELECT * FROM w(1)", "ERR"),
+        ("WITH c(x) AS (SELECT 1) SELECT * FROM c(1)", "ERR"),
+        ("CREATE VIEW v AS SELECT * FROM nofn(1)", ""),
+        ("SELECT * FROM v", "ERR"),
+        ("SELECT * FROM main.nofn(1)", "ERR"),
+    ])?
+    }
+}

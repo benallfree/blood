@@ -213,7 +213,7 @@ priv fn outer_qual_matches(outer: OuterScope, qualifier: str) -> bool {
 }
 
 priv fn in_scope_str(q: Query, source: u32, qualifier: Option<str>, require_main: bool) -> bool {
-    if require_main && (source.to_u64() >= q.sources.len() || !q.sources[source].is_main_table) { return false }
+    if require_main && (source.to_u64() >= q.sources.len() || (!q.sources[source].is_main_table && q.sources[source].tvf_kind is .None)) { return false }
     let .Some(qual) = qualifier else { return true }
     if source.to_u64() >= q.sources.len() { return false }
     qualifier_matches(q.sources[source], qual)
@@ -1242,7 +1242,6 @@ priv fn bind_query(mut q: Query, t: TableRef) fails { Error } {
         }
     }
     bind_names(mut q, t)?
-    fts_reject_unlowered(q)?
     bind_defaults(mut q, t)?
     for i in 0..q.exprs.len() {
         let node: ExprNode = q.exprs[i]

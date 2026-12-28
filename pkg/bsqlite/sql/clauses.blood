@@ -702,12 +702,15 @@ priv fn parse_sources(mut p: Parser, mut q: Query) fails { Error } {
             if ddl_word_in(p.b, p.peek(), DDL_NAME_WORDS) { fail Error.Sql { at: p.peek().off } }
             name = p.ident()?
             if p.punct('.') {
-                if !name_eq(name, "main") { fail Error.Unsupported }
+                let temp = name_eq(name, "temp")
+                if !temp && !name_eq(name, "main") { fail Error.Unsupported }
                 p.pos += 1
                 name = p.ident()?
-                in_main = true
+                // json_each and json_tree are found under either name.
+                in_main = !(p.punct('(') && (name_eq(name, "json_each") || name_eq(name, "json_tree")))
+                if temp && in_main { fail Error.Unsupported }
             }
-            if p.punct('(') && !in_main && (name_eq(name, "pragma_table_info") || name_eq(name, "pragma_table_xinfo")) {
+            if p.punct('(') && (name_eq(name, "pragma_table_info") || name_eq(name, "pragma_table_xinfo")) {
                 if p.syntax != .Direct { fail Error.Unsupported }
                 let xinfo: bool = name_eq(name, "pragma_table_xinfo")
                 p.pos += 1
@@ -717,7 +720,6 @@ priv fn parse_sources(mut p: Parser, mut q: Query) fails { Error } {
                 // The columns; `prepare_sources` supplies the rows.
                 sql = if xinfo { TABLE_XINFO_COLUMNS } else { TABLE_INFO_COLUMNS }
             } else if p.punct('(') {
-                if in_main { fail Error.Unsupported }
                 if name_eq(name, "json_each") { tvf_kind = .JsonEach }
                 else if name_eq(name, "json_tree") { tvf_kind = .JsonTree }
                 else { called = true }

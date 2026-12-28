@@ -581,7 +581,10 @@ priv fn run_plan(mut p: Pager, mut q: Query, t: TableRef, s: Schema, mut env: Sc
 priv fn run_query(mut p: Pager, mut q: Query, s: Schema, mut env: Scope, mode: Run, mut rel: Relation, mut out: Output) -> Outcome needs { std.sys.Fs } fails { Error } {
     if mode.depth > 16 || env.statements >= 128 { fail Error.ResourceLimit }
     for src in q.sources {
-        if src.called && s.table_index(src.name) is .Some { fail fts_refuse(mut p, "'${src.name}' is not a function") }
+        if !src.called { continue }
+        let named = for c in q.ctes { if name_eq(c.name, src.name) { break true } } else { false }
+        if s.table_index(src.name) is .Some || s.view_index(src.name) is .Some ||
+            (!src.in_main && (named || lookup_cte(env, src.name) is .Some)) { fail fts_refuse(mut p, "'${src.name}' is not a function") }
     }
     env.schema_trust = schema_trust(p)
     let gated = view_trust_gated(env.trust_check, env.view_stack.len())

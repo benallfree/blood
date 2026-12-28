@@ -292,6 +292,8 @@ priv fn unknown_word(sql: str) -> (str, i32) {
     let p = 0u64
     let prev = Token { kind: TK_END, off: 0, len: 0 }
     let from = false
+    // Whether each open parenthesis is in a FROM list, where a comma comes before a table.
+    let lists: Vec<bool> = [false]
     loop {
         let t = lex_at(sql, p)
         if t.kind == TK_END || t.kind == TK_BAD { return ("", 0i32) }
@@ -314,7 +316,16 @@ priv fn unknown_word(sql: str) -> (str, i32) {
             let table = lex_at(sql, tok_after(next))
             if !listed(" main temp ", place) { return ("no such table: $place.${span_text(sql, table)}", 0i32) }
         }
-        from = tok_is(sql, t, "FROM") || tok_is(sql, t, "JOIN")
+        if tok_is(sql, t, "REGEXP") && !tok_punct(sql, next, '(') && !tok_punct(sql, prev, '.') && prev.kind != TK_END &&
+            !tok_is(sql, prev, "AS") && !tok_is(sql, prev, "SELECT") && !tok_punct(sql, prev, ',') && !tok_punct(sql, prev, '(') && next.kind != TK_END && !tok_punct(sql, next, ',') { return ("no such function: REGEXP", 0i32) }
+        let depth = lists.len() - 1
+        from = tok_is(sql, t, "FROM") || tok_is(sql, t, "JOIN") || (lists[depth] && tok_punct(sql, t, ','))
+        if from { lists[depth] = true }
+        for word in ["SELECT", "WHERE", "GROUP", "HAVING", "ORDER", "LIMIT", "SET", "UNION", "EXCEPT", "INTERSECT"] {
+            if tok_is(sql, t, word) { lists[depth] = false }
+        }
+        if tok_punct(sql, t, '(') { lists.push(lists[depth] && (tok_is(sql, prev, "FROM") || tok_is(sql, prev, "JOIN") || tok_punct(sql, prev, ',') || tok_punct(sql, prev, '('))) }
+        if tok_punct(sql, t, ')') && depth > 0 { let _ = try lists.pop() }
         prev = t
     }
 }
@@ -905,6 +916,7 @@ priv fn mentions_json(sql: str) -> bool { std.text.contains(std.text.ascii_lower
 @cold
 priv fn word_failure(mut s: Session, sql: str, e: Error) {
     if s.pager.err_text.len() != 0 { return }
+    if e is .Sql(at) && at == MATCH_AT { set_err_text(mut s.pager, "unable to use function MATCH in the requested context"); return }
     let .Some(cat) = s.catalog else { return }
     let (text, code) = explain_failure(cat.schema, sql, e)
     if text.len() == 0 { return }

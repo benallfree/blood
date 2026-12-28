@@ -447,7 +447,10 @@ test "tcl_parity: leading-colon named parameters, EXPLAIN with params, and paren
         assert tp_prep_err(mut d2, "SELECT a GLOB 'x*' ESCAPE '!' FROM t") == "ERR:Sql"
         let _ = d2.exec("CREATE VIEW v AS SELECT a GLOB 'x*' ESCAPE '!' FROM t")?
         assert tp_prep_err(mut d2, "SELECT * FROM v") == "ERR:Sql"
-        assert tp_prep_err(mut d2, "SELECT (a MATCH 'x') FROM t") == "ERR:Unsupported"
+        // Outside FTS5 a MATCH fails when a row evaluates it, not when it is prepared.
+        assert tp_prep_err(mut d2, "SELECT (a MATCH 'x') FROM t") == "OK"
+        assert tp_exec_err(mut d2, "SELECT (a MATCH 'x') FROM t") == "OK"
+        assert tp_exec_err(mut d2, "INSERT INTO t VALUES('q', 1); SELECT (a MATCH 'x') FROM t") == "ERR:Sql"
         assert tp_prep_err(mut d2, "SELECT (a REGEXP 'x') FROM t") == "ERR:Unsupported"
         assert tp_prep_err(mut d2, "SELECT a AS GLOB FROM t") == "OK"
         assert tp_prep_err(mut d2, "SELECT GLOB.a FROM t GLOB") == "OK"
