@@ -1,0 +1,135 @@
+/// Tests for `std.embed.Mount`: reading, listing, open files, refused writes, and the layer below.
+namespace std;
+
+priv fn em_files() -> Vec<std.embed.File> {
+    let packed = std.compress.deflate.deflate_zlib(std.bytes.of_str("console.log('hello hello hello')").view_of())
+    [
+        std.embed.File { path: "index.html", size: 5, data: "<h1/>" }
+        std.embed.File { path: "js/deep/app.js", size: 32, coding: .Zlib, data: std.enc.base64_str(packed.view_of(), .Standard) }
+        std.embed.File { path: "js/raw.bin", size: 3, coding: .Base64, data: "AP8B" }
+        std.embed.File { path: "empty.txt" }
+    ]
+}
+
+priv fn em_kind(r: Result<(), std.sys.IoError>) -> Option<std.sys.IoKind> {
+    match r { .Ok(_) => .None, .Err(e) => .Some(e.kind) }
+}
+
+priv fn em_rofs() -> std.sys.IoKind { std.sys.io_of(std.os.EROFS, "").kind }
+
+test "std.embed.Mount reads, lists and stats embedded files" {
+    let files = em_files()
+    provide { std.sys.MemFs, std.sys.Clock.Test } { provide { std.embed.Mount("/app", files) } {
+        assert std.sys.Fs.read_text("/app/index.html")? == "<h1/>"
+        assert std.sys.Fs.read_text("/app/js/../js/./deep//app.js")? == "console.log('hello hello hello')"
+        assert std.sys.Fs.read("/app/js/raw.bin")? == [0u8, 255u8, 1u8]
+        assert std.sys.Fs.read_os(std.path.OsPath.from_str("/app/js/raw.bin"))? == [0u8, 255u8, 1u8]
+        assert [e.name.clone() for e in std.sys.Fs.list("/app")?] == ["empty.txt", "index.html", "js"]
+        let js = std.sys.Fs.list("/app/js/")?
+        assert js.len() == 2 && js[0].name == "deep" && js[0].kind is .Dir && js[1].name == "raw.bin" && js[1].kind is .File
+        assert std.sys.Fs.list_lossless("/app/js")?.entries.len() == 2
+        let st = std.sys.Fs.stat("/app/js/deep/app.js")?
+        assert st.kind is .File && st.len == 32
+        assert std.sys.Fs.stat("/app")?.kind is .Dir && std.sys.Fs.stat("/app/js/deep")?.kind is .Dir
+        assert std.sys.Fs.exists("/app/js")? && !std.sys.Fs.exists("/app/j")? && !std.sys.Fs.exists("/app/index.html/x")?
+        assert std.sys.Fs.resolve("/app/js/../index.html")? == "/app/index.html"
+        assert std.sys.Fs.resolve("/app/none")? == "/app/none"
+        assert em_kind(try { let _ = std.sys.Fs.read("/app/none")? }) == .Some(.NotFound)
+        assert em_kind(try { let _ = std.sys.Fs.read("/app/js")? }) == .Some(.IsDir)
+        assert em_kind(try { let _ = std.sys.Fs.list("/app/index.html")? }) == .Some(.NotDir)
+        assert em_kind(try { let _ = std.sys.Fs.stat("/app/index.html/")? }) == .Some(.NotDir)
+        assert em_kind(try { let _ = std.sys.Fs.stat("/app/index.html/x")? }) == .Some(.NotDir)
+    } }
+}
+
+test "std.embed.Mount open files read, seek and close on their own" {
+    let files = em_files()
+    provide { std.sys.MemFs, std.sys.Clock.Test } { provide { std.embed.Mount("/app", files) } {
+        for (path, want) in [("/app/index.html", "<h1/>"), ("/app/js/deep/app.js", "console.log('hello hello hello')")] {
+            let a = std.sys.Fs.open(path, .Read)?
+            defer std.sys.Fs.close_quiet(move a)
+            let b = std.sys.Fs.open_os(std.path.OsPath.from_str(path), .ReadNonBlockNoFollow)?
+            defer std.sys.Fs.close_quiet(move b)
+            let got = std.bytes.Bytes.new()
+            assert std.sys.Fs.read_some_max(a, mut got, 2)? == 2
+            assert std.sys.Fs.read_at(a, 1, 3, mut got)? == 3
+            assert got.to_str()? == "${want[0..2]}${want[1..4]}"
+            let rest = std.bytes.Bytes.new()
+            assert std.sys.Fs.read_some(a, mut rest)? == want.len() - 2
+            assert std.sys.Fs.read_some(a, mut rest)? == 0
+            assert rest.to_str()? == want[2..want.len()]
+            let whole = std.bytes.Bytes.new()
+            assert std.sys.Fs.read_some(b, mut whole)? == want.len()
+            assert std.sys.Fs.read_at(b, 1000, 5, mut whole)? == 0
+            assert std.sys.Fs.size(b)? == want.len()
+            assert std.sys.Fs.stat_fd(b)?.file_id() == std.sys.Fs.stat(path)?.file_id()
+            assert std.sys.Fs.native_fd(a).is_none()
+            assert em_kind(try { std.sys.Fs.write_all(a, "x")? }).is_some()
+        }
+        assert em_kind(try { std.sys.Fs.close(std.sys.Fs.open("/app/js", .Read)?)? }) == .Some(.IsDir)
+    } }
+}
+
+test "std.embed.Mount refuses writes below its root and passes other paths on" {
+    let files = em_files()
+    provide { std.sys.MemFs, std.sys.Clock.Test } { provide { std.embed.Mount("/app", files) } {
+        std.sys.Fs.write("/disk.txt", [1u8, 2u8])?
+        assert std.sys.Fs.read("/disk.txt")? == [1u8, 2u8]
+        assert em_kind(try { let _ = std.sys.Fs.read("/app/../disk.txt")? }) == .Some(.NotFound)
+        assert std.sys.Fs.exists("/application")? == false
+        let real = std.sys.Fs.open("/disk.txt", .Read)?
+        defer std.sys.Fs.close_quiet(move real)
+        assert std.sys.Fs.size(real)? == 2
+        let os = std.path.OsPath.from_str("/app/new")
+        let refused: Vec<Option<std.sys.IoKind>> = [
+            em_kind(try { std.sys.Fs.write("/app/new", [1u8])? })
+            em_kind(try { std.sys.Fs.write_os(os, [1u8])? })
+            em_kind(try { std.sys.Fs.remove("/app/index.html")? })
+            em_kind(try { std.sys.Fs.remove_tree("/app")? })
+            em_kind(try { std.sys.Fs.rename("/disk.txt", "/app/new")? })
+            em_kind(try { std.sys.Fs.rename("/app/index.html", "/new")? })
+            em_kind(try { std.sys.Fs.make_dir_all("/app/new")? })
+            em_kind(try { std.sys.Fs.create_dir("/app/new")? })
+            em_kind(try { std.sys.Fs.symlink("/disk.txt", "/app/new")? })
+            em_kind(try { std.sys.Fs.close(std.sys.Fs.open("/app/new", .Truncate)?)? })
+            em_kind(try { std.sys.Fs.close(std.sys.Fs.open("/app/index.html", .ReadWrite)?)? })
+            em_kind(try { let _ = std.sys.Fs.copy_file("/disk.txt", "/app/new")? })
+        ]
+        for k in refused { assert k == .Some(em_rofs()) }
+        assert std.sys.Fs.copy_file("/app/js/raw.bin", "/out.bin")? == 3
+        assert std.sys.Fs.read("/out.bin")? == [0u8, 255u8, 1u8]
+        let once = std.sys.CopyOptions { overwrite: .FailIfExists }
+        assert em_kind(try { let _ = std.sys.Fs.copy_file_with("/app/index.html", "/out.bin", once)? }) == .Some(.Exists)
+        assert std.sys.Fs.read("/out.bin")?.len() == 3
+    } }
+}
+
+test "std.embed.Mount inside another keeps the open files of both apart" {
+    let one: Vec<std.embed.File> = [std.embed.File { path: "a", size: 3, data: "one" }]
+    let two: Vec<std.embed.File> = [std.embed.File { path: "a", size: 3, data: "two" }]
+    provide { std.sys.MemFs, std.sys.Clock.Test } { provide { std.embed.Mount("/one", one) } { provide { std.embed.Mount("/two", two) } {
+        let a = std.sys.Fs.open("/one/a", .Read)?
+        defer std.sys.Fs.close_quiet(move a)
+        let b = std.sys.Fs.open("/two/a", .Read)?
+        defer std.sys.Fs.close_quiet(move b)
+        let got = std.bytes.Bytes.new()
+        let _ = std.sys.Fs.read_some(a, mut got)?
+        let _ = std.sys.Fs.read_some(b, mut got)?
+        assert got.to_str()? == "onetwo"
+        assert std.sys.Fs.stat_fd(a)?.file_id() != std.sys.Fs.stat_fd(b)?.file_id()
+    } } }
+}
+
+test "std.embed.Mount works over the real file system" {
+    let files = em_files()
+    provide { std.sys.Host } { provide { std.embed.Mount("/blood-embed-mount-test", files) } {
+        let fd = std.sys.Fs.open("/blood-embed-mount-test/index.html", .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let got = std.bytes.Bytes.new()
+        assert std.sys.Fs.read_some(fd, mut got)? == 5
+        assert em_kind(try { std.sys.Fs.write_all(fd, "x")? }).is_some()
+        assert std.sys.Fs.stat("/blood-embed-mount-test")?.modified.ns > 0
+        assert std.sys.Fs.stat("/")?.kind is .Dir
+        assert em_kind(try { let _ = std.sys.Fs.read_link("\0x")? }).is_some()
+    } }
+}

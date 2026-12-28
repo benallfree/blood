@@ -4,6 +4,7 @@
 /// `@embed("web") pub const WEB: Vec<std.embed.File> = []` holds every file below a folder. The path
 /// is relative to the source file. Names that start with `.` are left out of a folder.
 /// `@embed("web", zlib: true)` compresses each file that gets at least a tenth smaller.
+/// [[std.embed.Mount]] shows the files to code that reads through `std.sys.Fs`.
 namespace std;
 
 /// How [[std.embed.File]] stores its bytes.

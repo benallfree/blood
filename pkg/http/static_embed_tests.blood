@@ -1,0 +1,56 @@
+/// The static file server over `std.embed.Mount`: files, folders, ranges and conditional requests.
+namespace http
+
+priv fn se_serve(path: str, headers: str, symlinks: SymlinkPolicy) -> Response needs { std.sys.Fs } {
+    let reply = open_static_file(std.path.OsPath.from_str("/app"), path, st_get(headers), FileOptions { index: .Some("index.html"), symlinks })
+    StaticReply.into_response(move reply, 65_536u64)
+}
+
+priv fn se_files(page: str) -> Vec<std.embed.File> {
+    let script = std.bytes.of_str("let x = 1; let y = 1; let z = 1;")
+    let packed = std.compress.deflate.deflate_zlib(script.view_of())
+    [
+        std.embed.File { path: "index.html", size: page.len(), data: page.clone() }
+        std.embed.File { path: "js/app.js", size: script.len(), coding: .Zlib, data: std.enc.base64_str(packed.view_of(), .Standard) }
+    ]
+}
+
+test "static files are served from std.embed.Mount" {
+    let files = se_files("<h1>one</h1>")
+    provide { std.sys.MemFs, std.sys.Clock.Test } { provide { std.embed.Mount("/app", files) } {
+        for symlinks in [SymlinkPolicy.Forbid, SymlinkPolicy.WithinRoot] {
+            let page = se_serve("/", "", symlinks)
+            assert page.status == 200u16
+            assert std.text.from_utf8_slice(page.body.as_bytes())? == "<h1>one</h1>"
+            let script = se_serve("/js/app.js", "", symlinks)
+            assert script.status == 200u16
+            assert std.text.from_utf8_slice(script.body.as_bytes())? == "let x = 1; let y = 1; let z = 1;"
+            let part = se_serve("/js/app.js", "Range: bytes=4-8\r\n", symlinks)
+            assert part.status == 206u16
+            assert std.text.from_utf8_slice(part.body.as_bytes())? == "x = 1"
+            assert se_serve("/js/none.js", "", symlinks).status == 404u16
+            assert se_serve("/../etc/hosts", "", symlinks).status == 404u16
+        }
+    } }
+}
+
+test "a new build with a changed file of the same size is not answered 304" {
+    let one = se_files("<h1>one</h1>")
+    let two = se_files("<h1>two</h1>")
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        std.sys.Clock.TestControl.advance(std.time.Duration { ns: 5_000_000_000i64 })
+        let etag = provide { std.embed.Mount("/app", one) } {
+            let tag = std.sys.Fs.stat("/app/index.html")?
+            file_etag(tag.len, tag.modified)
+        }
+        provide { std.embed.Mount("/app", one) } {
+            assert se_serve("/", "If-None-Match: $etag\r\n", .Forbid).status == 304u16
+        }
+        std.sys.Clock.TestControl.advance(std.time.Duration { ns: 5_000_000_000i64 })
+        provide { std.embed.Mount("/app", two) } {
+            let page = se_serve("/", "If-None-Match: $etag\r\n", .Forbid)
+            assert page.status == 200u16
+            assert std.text.from_utf8_slice(page.body.as_bytes())? == "<h1>two</h1>"
+        }
+    }
+}
