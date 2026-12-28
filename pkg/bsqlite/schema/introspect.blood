@@ -191,7 +191,7 @@ priv fn intro_view_info(mut p: Pager, s: Schema, view: CommonTable, xinfo: bool,
     let overrides: Vec<str> = view_type_overrides(s, view, cols.len())
     for i in 0..cols.len() {
         let c = cols[i]
-        let decl: str = if i < overrides.len() { overrides[i] } else { "" }
+        let decl: str = if i < overrides.len() && overrides[i] != "" { overrides[i] } else { c.decl }
         let vals: Vec<OwnedVal> = [
             .Int(i.to_i64()), ss_text(c.name), ss_text(decl), .Int(0), .Null, .Int(0),
         ]
