@@ -1,6 +1,7 @@
 #!/bin/sh
-# Linux and Apple Darwin interop and crash oracle. Drives the pinned sqlite3
-# executable and bsqlite CLI via the pure-Blood runner in acid/.
+# Linux and Apple Darwin interop and crash oracle. Drives SQLite 3.55.0's sqlite3
+# executable and the bsqlite CLI via the pure-Blood runner in acid/. The runner also
+# opens connections with the pkg/bsqlite beside this script, for tests that hold a lock.
 #
 # Usage:
 #   sh pkg/bsqlite/oracle/acid.sh BSQLITE SQLITE3
@@ -77,15 +78,15 @@ fi
 
 DB="$TMP/db"
 WS="$TMP/ws"
-mkdir -p "$DB" "$WS/pkg/bsqlite/oracle"
+mkdir -p "$DB" "$WS/pkg"
 cp -R "$ROOT/std" "$WS/std"
-cp -R "$SCRIPT_DIR/acid" "$WS/pkg/bsqlite/oracle/acid"
-printf 'Workspace { members: ["std", "pkg/bsqlite/oracle/acid"] }\n' >"$WS/workspace.blood"
+cp -R "$ROOT/pkg/bsqlite" "$ROOT/pkg/verify" "$WS/pkg/"
+printf 'Workspace { members: ["std", "pkg/bsqlite", "pkg/verify", "pkg/bsqlite/oracle/acid"] }\n' >"$WS/workspace.blood"
 
 cd -- "$WS"
 "$BLOOD" --db "$DB" build --dev bsqlite.acid.main -o "$BIN"
 
 cd -- "$CALL_DIR"
 rc=0
-"$BIN" "$BSQLITE" "$SQLITE3" || rc=$?
+"$BIN" "$BSQLITE" "$SQLITE3" "$BIN" || rc=$?
 exit "$rc"
