@@ -494,7 +494,7 @@ priv fn resolve_dml_subset_with_key(mut p: Pager, cat: Catalog, t: Table, alias:
             cache[i].is_empty_in = sub_only_in_empty_row_in(base_q, target)
             if !cache[i].is_empty_in {
                 // The expression may never reach the subquery, as in an untaken CASE branch.
-                cache[i].can_defer = true
+                cache[i].can_defer = !sub_bounds_between(base_q, target) || sub_in_row_test(base_q, target)
             }
             cache[i].meta_ready = true
         }
