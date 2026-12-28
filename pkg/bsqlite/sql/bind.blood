@@ -380,7 +380,7 @@ priv fn expand_stars(mut q: Query, t: TableRef) -> Vec<(u32, u32)> fails { Error
             if target != i.to_u32() && c.name != t.cols[target].name { labels.push((expanded.len().to_u32(), i.to_u32())) }
             if qualifier is .None && either_side(q, target) is .Some(shared) {
                 let own: ExprId = push_node(mut q, shared)
-                expanded.push(ProjCol { expr: own, alias: .Some(c.name.clone()), label: "", is_star: false })
+                expanded.push(ProjCol { expr: own, alias: .None, label: c.name.clone(), is_star: false })
                 continue
             }
             let e: ExprId = push_node(mut q, ExprKind.Col(target))

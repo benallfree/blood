@@ -55,10 +55,12 @@ test "tcl_parity: empty scalar subquery NULL handling across fast_paths" {
             let db = Database.open_writer("/tp_ins_$fp", "")?
             defer Database.close(move db)
             let _ = db.exec("PRAGMA bsqlite_fast_paths = $fp; CREATE TABLE t3(a,b,c); INSERT INTO t3 VALUES(6,4,5),(7,5,6);")?
-            // Scalar subqueries inside INSERT ... VALUES remain explicitly unsupported.
-            assert tp_exec_err(mut db, "INSERT INTO t3 VALUES((SELECT b FROM t3 WHERE a=0), 6, 7)") == "ERR:Unsupported"
-            assert tp_prep_err(mut db, "INSERT INTO t3 VALUES((SELECT b FROM t3 WHERE a=0), 6, 7)") == "ERR:Unsupported"
-            // Supported scalar-subquery and literal NULL paths preserve SQL NULL for IS NULL.
+            // A scalar subquery with no row stores NULL.
+            assert tp_exec_err(mut db, "INSERT INTO t3 VALUES((SELECT b FROM t3 WHERE a=0), 6, 7)") == "OK"
+            assert tp_rows(mut db, "SELECT a, b, c FROM t3 WHERE a IS NULL") == "NULL,6,7"
+            let _ = db.exec("DELETE FROM t3 WHERE a IS NULL")?
+            assert tp_prep_err(mut db, "INSERT INTO t3 VALUES((SELECT b FROM t3 WHERE a=0), 6, 7)") == "OK"
+            // Scalar-subquery and literal NULL paths preserve SQL NULL for IS NULL.
             let _ = db.exec("INSERT INTO t3 SELECT (SELECT b FROM t3 WHERE a=0), 6, 7;")?
             let _ = db.exec("INSERT INTO t3 VALUES(NULL, 8, 9);")?
             assert tp_rows(mut db, "SELECT typeof(a), quote(a), a IS NULL, b, c FROM t3 ORDER BY b") ==
@@ -512,21 +514,20 @@ test "tcl_parity: JOIN modifier bitmask and bare OUTER alias rejection" {
         // Also works inside CREATE VIEW (StoredRead).
         let _ = db.exec("CREATE VIEW vj AS SELECT t1.a, t2.c FROM t1 OUTER LEFT JOIN t2 ON t1.b=t2.b")?
         assert tp_rows(mut db, "SELECT * FROM vj ORDER BY a") == "1,9;3,NULL"
-        // Valid-but-unsupported JOIN combinations report Unsupported.
-        for unsup in [
-            "SELECT * FROM t1 OUTER LEFT NATURAL JOIN t2",
-            "SELECT * FROM t1 LEFT NATURAL OUTER JOIN t2",
-            "SELECT * FROM t1 OUTER NATURAL LEFT JOIN t2",
-            "SELECT * FROM t1 INNER NATURAL JOIN t2",
-            "SELECT * FROM t1 CROSS NATURAL JOIN t2",
-            "SELECT * FROM t1 NATURAL JOIN t2",
-            "SELECT * FROM t1 RIGHT JOIN t2 ON t1.b=t2.b",
-            "SELECT * FROM t1 OUTER FULL JOIN t2 ON t1.b=t2.b",
-            "SELECT * FROM t1 LEFT RIGHT JOIN t2 ON t1.b=t2.b",
-            "SELECT * FROM t1 FULL LEFT JOIN t2 ON t1.b=t2.b",
-        ] {
-            assert tp_prep_err(mut db, unsup) == "ERR:Unsupported"
-        }
+        // NATURAL, RIGHT and FULL in every order SQLite accepts.
+        let cases: [(str, str)] = [
+            ("SELECT * FROM t1 OUTER LEFT NATURAL JOIN t2", "1,2,9;3,4,NULL"),
+            ("SELECT * FROM t1 LEFT NATURAL OUTER JOIN t2", "1,2,9;3,4,NULL"),
+            ("SELECT * FROM t1 OUTER NATURAL LEFT JOIN t2", "1,2,9;3,4,NULL"),
+            ("SELECT * FROM t1 INNER NATURAL JOIN t2", "1,2,9"),
+            ("SELECT * FROM t1 CROSS NATURAL JOIN t2", "1,2,9"),
+            ("SELECT * FROM t1 NATURAL JOIN t2", "1,2,9"),
+            ("SELECT * FROM t1 RIGHT JOIN t2 ON t1.b=t2.b", "1,2,2,9"),
+            ("SELECT * FROM t1 OUTER FULL JOIN t2 ON t1.b=t2.b", "1,2,2,9;3,4,NULL,NULL"),
+            ("SELECT * FROM t1 LEFT RIGHT JOIN t2 ON t1.b=t2.b", "1,2,2,9;3,4,NULL,NULL"),
+            ("SELECT * FROM t1 FULL LEFT JOIN t2 ON t1.b=t2.b", "1,2,2,9;3,4,NULL,NULL"),
+        ]
+        for case in cases { assert tp_rows(mut db, case.0) == case.1 }
         // Invalid JOIN combinations and bare OUTER aliases report Sql.
         for bad in [
             "SELECT * FROM t1 OUTER JOIN t2 ON t1.b=t2.b",
@@ -632,26 +633,27 @@ test "tcl_parity: string_agg, if/variadic iif, and negated hex i64 MIN" {
     }
 }
 
-test "tcl_parity: honest Unsupported for WITH DML, LIMIT subquery, and aggregate ORDER BY" {
+test "tcl_parity: WITH DML and aggregate ORDER BY run, LIMIT subquery is Unsupported" {
     provide { std.sys.MemFs } {
         let db = Database.open_writer("/tp_unsup", "")?
         defer Database.close(move db)
         let _ = db.exec("CREATE TABLE t(a INT, b TEXT); INSERT INTO t VALUES(1,'a'),(2,'b');")?
-        // WITH ... INSERT/UPDATE/DELETE/REPLACE -> Unsupported; WITH ... CREATE/DROP -> Sql.
-        for unsup in [
-            "WITH c AS (SELECT 1) INSERT INTO t VALUES(3,'c')",
-            "WITH c AS (SELECT 1) UPDATE t SET a=a+1",
-            "WITH c AS (SELECT 1) DELETE FROM t WHERE a=1",
-            "WITH c AS (SELECT 1) REPLACE INTO t VALUES(3,'c')",
-            "WITH c AS (SELECT ?1) INSERT INTO t VALUES(3,'c')",
-        ] {
-            assert tp_prep_err(mut db, unsup) == "ERR:Unsupported"
+        // WITH before INSERT, UPDATE, DELETE and REPLACE, prepared and as a script; WITH ... CREATE/DROP -> Sql.
+        let changes: [(str, str)] = [
+            ("WITH c(n) AS (SELECT 3) INSERT INTO t SELECT n,'c' FROM c", "1,a;2,b;3,c"),
+            ("WITH c AS (SELECT 1) INSERT INTO t VALUES(3,'c')", "1,a;2,b;3,c"),
+            ("  WITH c AS (SELECT 1) UPDATE t SET a=a+(SELECT * FROM c)", "2,a;3,b"),
+            ("WITH c AS (SELECT 1) DELETE FROM t WHERE a IN c", "2,b"),
+            ("WITH c AS (SELECT 1) REPLACE INTO t VALUES(3,'c')", "1,a;2,b;3,c"),
+            ("WITH c AS (SELECT 1) DELETE FROM t", ""),
+        ]
+        for change in changes {
+            assert tp_prep_err(mut db, change.0) == "OK"
+            let _ = db.exec("BEGIN; ${change.0}")?
+            assert tp_rows(mut db, "SELECT a, b FROM t ORDER BY a") == change.1
+            let _ = db.exec("ROLLBACK")?
         }
-        assert tp_prep_err(mut db, "  WITH c AS (SELECT 1) INSERT INTO t VALUES(3,'c')") == "ERR:Unsupported"
-        // Unslotted exec/query leave allow_with_dml=false so nested unslotted paths stay Sql.
-        assert tp_exec_err(mut db, "WITH c AS (SELECT 1) INSERT INTO t VALUES(3,'c')") == "ERR:Sql"
-        assert tp_exec_err(mut db, "WITH c AS (SELECT 1) DELETE FROM t") == "ERR:Sql"
-        assert tp_prep_err(mut db, "WITH c AS (SELECT 1) DELETE FROM t") == "ERR:Unsupported"
+        assert tp_prep_err(mut db, "WITH c AS (SELECT ?1) INSERT INTO t SELECT *, 'c' FROM c") == "OK"
         assert tp_prep_err(mut db, "WITH c AS (SELECT 1) CREATE TABLE u(x)") == "ERR:Sql"
         assert tp_prep_err(mut db, "WITH c AS (SELECT 1) DROP TABLE t") == "ERR:Sql"
         // Non-top-level WITH ... DML is a syntax error in SQLite 3.55.0, not Unsupported.
@@ -682,34 +684,33 @@ test "tcl_parity: honest Unsupported for WITH DML, LIMIT subquery, and aggregate
         assert tp_prep_err(mut db, "SELECT a FROM t ORDER BY a LIMIT count(*) + (SELECT 1)") == "ERR:Sql"
         assert tp_prep_err(mut db, "SELECT a FROM t ORDER BY a LIMIT (SELECT 1) + count(*)") == "ERR:Sql"
 
-        // Aggregate ORDER BY (valid syntax & arity, no *, no nested agg) -> Unsupported.
-        for unsup in [
-            "SELECT group_concat(b ORDER BY a) FROM t",
-            "SELECT group_concat(b ORDER BY a DESC, b NULLS FIRST) FROM t",
-            "SELECT group_concat(b ORDER BY a COLLATE NOCASE NULLS LAST) FROM t",
-            "SELECT group_concat(b ORDER BY a) FILTER (WHERE a > 0) FROM t",
-            "SELECT group_concat(DISTINCT b ORDER BY a) FROM t",
-            "SELECT string_agg(b, ',' ORDER BY a DESC) FROM t",
-            "SELECT count(ORDER BY a) FROM t",
-            "SELECT count(ALL ORDER BY a) FROM t",
-            "SELECT count(ALL a ORDER BY a) FROM t",
-            "SELECT count(DISTINCT a ORDER BY a) FROM t",
-            "SELECT sum(a ORDER BY a) FROM t",
-            "SELECT min(a ORDER BY a) FROM t",
-            "SELECT max(a ORDER BY a) FROM t",
-            "SELECT count(ORDER BY a) OVER () FROM t",
-            "SELECT count(ALL ORDER BY a) OVER () FROM t",
-            "SELECT count(ORDER BY a) OVER w FROM t WINDOW w AS ()",
-            "SELECT count(ORDER BY a) FILTER (WHERE a > 0) OVER () FROM t",
-            "SELECT count(1 ORDER BY 1) OVER FROM t",
-            "SELECT count(1 ORDER BY 1) OVER, 2 FROM t",
-            "SELECT count(1 ORDER BY 1) OVER UNION SELECT 2",
-            "SELECT count(1 ORDER BY 1) OVER INTERSECT SELECT 1",
-            "SELECT count(1 ORDER BY 1) OVER EXCEPT SELECT 2",
-            "SELECT (SELECT sum(a ORDER BY b) FROM t)",
-        ] {
-            assert tp_prep_err(mut db, unsup) == "ERR:Unsupported"
-        }
+        // Aggregate ORDER BY.
+        let cases: [(str, str)] = [
+            ("SELECT group_concat(b ORDER BY a) FROM t", "a,b"),
+            ("SELECT group_concat(b ORDER BY a DESC, b NULLS FIRST) FROM t", "b,a"),
+            ("SELECT group_concat(b ORDER BY a COLLATE NOCASE NULLS LAST) FROM t", "a,b"),
+            ("SELECT group_concat(b ORDER BY a) FILTER (WHERE a > 0) FROM t", "a,b"),
+            ("SELECT group_concat(DISTINCT b ORDER BY a) FROM t", "a,b"),
+            ("SELECT string_agg(b, ',' ORDER BY a DESC) FROM t", "b,a"),
+            ("SELECT count(ORDER BY a) FROM t", "2"),
+            ("SELECT count(ALL ORDER BY a) FROM t", "2"),
+            ("SELECT count(ALL a ORDER BY a) FROM t", "2"),
+            ("SELECT count(DISTINCT a ORDER BY a) FROM t", "2"),
+            ("SELECT sum(a ORDER BY a) FROM t", "3"),
+            ("SELECT min(a ORDER BY a) FROM t", "1"),
+            ("SELECT max(a ORDER BY a) FROM t", "2"),
+            ("SELECT count(ORDER BY a) OVER () FROM t", "2;2"),
+            ("SELECT count(ALL ORDER BY a) OVER () FROM t", "2;2"),
+            ("SELECT count(ORDER BY a) OVER w FROM t WINDOW w AS ()", "2;2"),
+            ("SELECT count(ORDER BY a) FILTER (WHERE a > 0) OVER () FROM t", "2;2"),
+            ("SELECT count(1 ORDER BY 1) OVER FROM t", "2"),
+            ("SELECT count(1 ORDER BY 1) OVER, 2 FROM t", "2,2"),
+            ("SELECT count(1 ORDER BY 1) OVER UNION SELECT 2", "1;2"),
+            ("SELECT count(1 ORDER BY 1) OVER INTERSECT SELECT 1", "1"),
+            ("SELECT count(1 ORDER BY 1) OVER EXCEPT SELECT 2", "1"),
+            ("SELECT (SELECT sum(a ORDER BY b) FROM t)", "3"),
+        ]
+        for case in cases { assert tp_rows(mut db, case.0) == case.1 }
         // Invalid aggregate ORDER BY forms stay Sql.
         for bad in [
             "SELECT count(* ORDER BY a) FROM t",

@@ -559,6 +559,16 @@ priv fn sub_in_row_test(q: Query, target: ExprId) -> bool {
     false
 }
 
+/// Whether a subquery is inside a BETWEEN, where an error it leaves for later would be refused.
+priv fn sub_bounds_between(q: Query, target: ExprId) -> bool {
+    for node in q.exprs {
+        if node.kind is .Between(x) && (expr_reaches(q, x.operand, target, 0) || expr_reaches(q, x.lo, target, 0) || expr_reaches(q, x.hi, target, 0)) {
+            return true
+        }
+    }
+    false
+}
+
 priv fn clone_between_membership(m: Membership, mode: BetweenMode) -> Membership {
     Membership {
         keys: m.keys.clone(),

@@ -19,7 +19,7 @@ priv fn drop_effects(mut s: Session, edit: SchemaEdit) needs { std.sys.Fs } fail
     let e = exec_scratch()
     e.hash_key = s.hash_key
     mu_primary(mut s.pager, cat, table, empty_query(), .None, mut e, mut s.work)?
-    let stack = TriggerStack {}
+    let stack = TriggerStack { budget: CallBudget { bytes: s.pager.retained_base } }
     while spool_next(mut s.pager.work, mut s.work.targets, mut e.row)? {
         let .Some(now) = s.catalog else { fail Error.Corrupt }
         let t = now.schema.tables[i]

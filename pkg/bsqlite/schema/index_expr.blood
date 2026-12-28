@@ -50,9 +50,13 @@ priv fn index_term(b: [u8], item: (u64, u64), t: Table) -> IndexTerm fails { Err
         n -= 2
     }
     if n == 0 { fail Error.Sql { at: item.1 } }
-    if n == 1 && index_column_token(b, toks[0]) {
-        let .Some(ci) = t.col_index(span_text(b, toks[0])) else { fail Error.Sql { at: toks[0].off } }
-        return IndexTerm { column: .Some(ci.to_u32()), text: "", from: toks[0].off, to: tok_after(toks[0]), coll, desc }
+    if n == 1 && (toks[0].kind == TK_STR || index_column_token(b, toks[0])) {
+        if t.col_index(span_text(b, toks[0])) is .Some(ci) {
+            return IndexTerm { column: .Some(ci.to_u32()), text: "", from: toks[0].off, to: tok_after(toks[0]), coll, desc }
+        }
+        // TRUE, FALSE and a "word" that names no column are constants. Any other single word must name a column.
+        let constant = tok_is(b, toks[0], "TRUE") || tok_is(b, toks[0], "FALSE") || (toks[0].kind == TK_QUOTED && b[toks[0].off] == '"')
+        if !constant { fail Error.Sql { at: toks[0].off } }
     }
     let end = tok_after(toks[n - 1])
     let text = raw_text(b, Token { kind: TK_IDENT, off: toks[0].off, len: end - toks[0].off })

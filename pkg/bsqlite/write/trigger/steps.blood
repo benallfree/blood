@@ -48,7 +48,9 @@ priv fn bind_command(mut p: Pager, cat: Catalog, views: [ViewSource], move head:
         if head.stop < head.end {
             let .Table(id) = dest else { fail Error.Sql { at: head.stop } }
             if ambiguous_join(text[head.source..head.stop]) { fail Error.Sql { at: head.stop } }
-            upsert = .Some(plan_upsert(cat, id, head.table, text[head.stop..head.end], tail_slots(.Some(slots), head.stop, head.end))?)
+            let plan = plan_upsert(cat, id, head.alias, text[head.stop..head.end], tail_slots(.Some(slots), head.stop, head.end))?
+            attach_upsert_flags(mut p, cat, id, mut plan)?
+            upsert = .Some(move plan)
         }
         target = .Some(dest)
     }

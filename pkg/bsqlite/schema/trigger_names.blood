@@ -334,7 +334,8 @@ priv fn stored_uses(mut p: Pager, cat: Catalog, when: str, hash_key: std.crypto.
         p.err_text = ""
         let uses = try {
             match entry.slot {
-                .View(i) => view_uses(mut p, cat.schema, i.to_u64())?,
+                // Names found for the catalog are kept, so they can't depend on trusted_schema.
+                .View(i) => view_uses(mut p, cat.schema, i.to_u64(), if when.len == 0 { .Inspect } else { .InspectDirectView })?,
                 .Trigger(i) => trigger_uses(mut p, cat, objects.triggers[i.to_u64()], hash_key)?,
                 _ => [],
             }

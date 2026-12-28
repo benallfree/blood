@@ -1,0 +1,20 @@
+namespace bsqlite
+
+/// Leaves 128 MiB of a statement's 1 GiB of memory, so a test can use up the rest.
+priv const RETAINED_BASE: u64 = MAX_RETAINED - 134_217_728
+
+test "retained_base takes from what a statement may keep, and nothing by default" {
+    provide { std.sys.MemFs } {
+        let db = Database.open_writer("/rb.db", "")?
+        defer Database.close(move db)
+        assert db.session.pager.retained_base == 0
+        let _ = db.exec("CREATE TABLE t(a); INSERT INTO t VALUES(1),(2),(3)")?
+        for sql in ["SELECT zeroblob(1000000) FROM t", "SELECT zeroblob(1000000) FROM t ORDER BY a DESC",
+            "SELECT group_concat(zeroblob(1000000)) FROM t", "SELECT max(zeroblob(1000000)) FROM t GROUP BY a"] {
+            db.session.pager.retained_base = 0
+            assert (try db.query(sql)) is .Ok
+            db.session.pager.retained_base = MAX_RETAINED - 2_000_000
+            assert (try db.query(sql)) is .Err(.ResourceLimit)
+        }
+    }
+}

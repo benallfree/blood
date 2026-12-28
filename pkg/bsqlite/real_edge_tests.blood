@@ -559,11 +559,13 @@ test "script INSERT VALUES parses standalone expressions directly (c123) and ren
             ] {
                 assert (try drop_script("$verb v_c123 VALUES $bad;")) is .Err(.Sql { .. })
             }
-            for bad_u in ["(count(1 ORDER BY 1))", "(count(*))", "(sum(1) OVER ())", "((SELECT 1))"] {
+            for bad_u in ["(count(1 ORDER BY 1))", "(count(*))", "(sum(1) OVER ())"] {
                 assert (try drop_script("$verb v_c123 VALUES $bad_u;")) is .Err(.Unsupported)
             }
         }
         assert drop_script("SELECT count(*) FROM v_c123;")? == "0\n"
+        // A subquery in its own parentheses is a value.
+        assert drop_script("INSERT INTO v_c123 VALUES ((SELECT 1)); SELECT x FROM v_c123; DELETE FROM v_c123;")? == "1\n"
         let _ = drop_script("INSERT INTO v_c123 VALUES (1 + 2), (abs(-4)), (coalesce(NULL, 5)), (NULL);")?
         assert drop_script("SELECT coalesce(x, -1) FROM v_c123 ORDER BY rowid;")? == "3\n4\n5\n-1\n"
         // ALTER TABLE RENAME COLUMN keeps exact byte offsets across CHECK, generated column, and partial index (including multibyte comment).

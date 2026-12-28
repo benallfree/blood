@@ -936,7 +936,7 @@ priv fn ss_create_target(name: str, same_kind: Option<u64>, other_kind: Option<u
 priv fn ss_check_exprs(t: Table, checks: [str], mut retained: u64) -> Vec<Query> fails { Error } {
     let bound: Vec<Query> = []
     for text in checks {
-        let q = parse_schema_expr(text)?
+        let q = parse_schema_expr(schema_words(text, t.cols.view_of()))?
         if !is_plain_schema_query(q) { fail Error.Sql { at: 0 } }
         bind_stored_expr(mut q, t)?
         charge(mut retained, 1024 + ss_query_bytes(q) + 128 * q.exprs.len())?

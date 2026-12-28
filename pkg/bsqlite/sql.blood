@@ -811,6 +811,7 @@ priv fn parse_aggregate(mut p: Parser, mut q: Query, func: Aggregate, require_se
             .None => (),
             .Array => arg = .Some(scalar_call(mut q, .Json(.JsonQuote), [first])),
             .Object => {
+                if distinct { fail Error.Sql { at: p.peek().off } }
                 p.expect_punct(',')?
                 let value: ExprId = parse_expr(mut p, mut q, 0)?
                 arg = .Some(json_member(mut q, first, value))

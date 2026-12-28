@@ -263,6 +263,7 @@ priv fn split_update(text: str, toks: [Token]) -> Option<str> fails { Error } {
     if stop < toks.len && tok_is(b, toks[stop], "FROM") {
         let end = set_clause_end(b, toks, stop + 1)
         if end == stop + 1 { return .None }
+        if names_target(b, toks, at, stop + 1, end) { fail Error.Sql { at: toks[stop + 1].off } }
         sources = .Some(text_of(b, toks, stop + 1, end))
         stop = end
     }
@@ -289,6 +290,38 @@ priv fn split_update(text: str, toks: [Token]) -> Option<str> fails { Error } {
     if sources is .Some { out.push_bytes(" WHERE EXISTS (SELECT 1"); out.push_bytes(tail); out.push_byte(')') }
     if stop < toks.len { out.push_byte(' '); out.push_bytes(b[toks[stop].off..b.len]) }
     .Some(form_text(out))
+}
+
+/// Whether the FROM list in `from..end` holds the changed table with the alias it already has, or with none when it has none.
+priv fn names_target(b: [u8], toks: [Token], set: u64, from: u64, end: u64) -> bool {
+    let i: u64 = if tok_is(b, toks[1], "OR") { 3 } else { 1 }
+    if i + 2 < set && tok_punct(b, toks[i + 1], '.') { i += 2 }
+    let table = bare_name(b, toks[i])
+    let alias = if tok_is(b, toks[i + 1], "AS") { bare_name(b, toks[i + 2]) } else { "" }
+    let depth: u64 = 0
+    let source = true
+    for k in from..end {
+        let t = toks[k]
+        if tok_punct(b, t, ')') && depth > 0 { depth -= 1 }
+        if source && depth == 0 && is_ident_token(t) {
+            source = false
+            let n = k
+            if n + 2 < end && tok_punct(b, toks[n + 1], '.') { n += 2 }
+            let same = name_eq(bare_name(b, toks[n]), table)
+            let shown = ""
+            if n + 2 < end && tok_is(b, toks[n + 1], "AS") { shown = bare_name(b, toks[n + 2]) }
+            else if n + 1 < end && is_ident_token(toks[n + 1]) && !starts_join(b, toks[n + 1]) { shown = bare_name(b, toks[n + 1]) }
+            if same && name_eq(shown, alias) { return true }
+        }
+        if tok_punct(b, t, '(') { depth += 1; source = false }
+        if depth == 0 && (tok_punct(b, t, ',') || tok_is(b, t, "JOIN")) { source = true }
+    }
+    false
+}
+
+priv fn starts_join(b: [u8], t: Token) -> bool {
+    tok_is(b, t, "JOIN") || tok_is(b, t, "ON") || tok_is(b, t, "USING") || tok_is(b, t, "NATURAL") || tok_is(b, t, "LEFT") ||
+        tok_is(b, t, "RIGHT") || tok_is(b, t, "FULL") || tok_is(b, t, "INNER") || tok_is(b, t, "CROSS") || tok_is(b, t, "INDEXED") || tok_is(b, t, "NOT")
 }
 
 priv fn text_of(b: [u8], toks: [Token], from: u64, end: u64) -> str {

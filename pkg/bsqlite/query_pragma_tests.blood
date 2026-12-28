@@ -167,7 +167,8 @@ test "Database.query on file and read-only connections enforces writer rules, TS
 
             // Invalid PRAGMAs, parameter arity mismatches, multi-statement SQL, and non-query DML/DDL
             // are all rejected cleanly.
-            assert (try rw2.query("PRAGMA no_such_pragma")) is .Err(.Unsupported)
+            // An unknown PRAGMA answers no rows, as in SQLite.
+            assert rw2.query("PRAGMA no_such_pragma")?.len() == 0
             assert (try rw2.query("PRAGMA temp.user_version")) is .Err(.Unsupported)
             assert (try rw2.query("PRAGMA")) is .Err(.Sql { .. })
             assert (try rw2.query("PRAGMA = 1")) is .Err(.Sql { .. })

@@ -172,7 +172,7 @@ priv fn finish(q: Query, t: TableRef, plan: Plan, mode: Run, move acc: Acc, mut 
     if q.order.len() > 0 {
         sort_results(q, mut acc.results.rows)?
     }
-    let retained = acc.results.retained
+    let retained = acc.results.retained - acc.results.base
     let skipped = acc.results.skipped
     let row_errs = move acc.results.row_errs
     let poison_errs = move acc.results.poison_errs
@@ -238,7 +238,7 @@ priv fn deliver_flat(q: Query, mode: Run, move rows: OrderRows, mut rel: Relatio
     if mode.destination is .Typed {
         if mode.pull && mode.depth == 0 {
             if start == 0 && end == n {
-                charge(mut rel.retained, rows.retained)?
+                charge(mut rel.retained, rows.retained - rows.base)?
             } else {
                 for i in start..end {
                     let base = rows.slots[i].idx.to_u64() * w
@@ -517,6 +517,7 @@ priv fn run_plan(mut p: Pager, mut q: Query, t: TableRef, s: Schema, mut env: Sc
         }
     }
     let acc: Acc = accumulator_with_key(q, mode.header, env.hash_key)
+    count_kept(mut acc, p.retained_base)
     let plan: Plan = if t.without_rowid && index is .Some(ix) {
         scan_secondary(mut p, q, t, s, ix, mut acc, mut out)?
     } else if t.without_rowid {
@@ -752,7 +753,7 @@ priv fn run_query(mut p: Pager, mut q: Query, s: Schema, mut env: Scope, mode: R
 }
 
 priv fn run(mut p: Pager, mut q: Query, s: Schema, mode: Run, mut out: Output) -> Outcome needs { std.sys.Fs } fails { Error } {
-    let env: Scope = Scope { tables: [], retained: 0, statements: 0, params: [], hash_key: s.hash_key }
+    let env: Scope = Scope { tables: [], retained: p.retained_base, statements: 0, params: [], hash_key: s.hash_key }
     let rel: Relation = relation()
     run_query(mut p, mut q, s, mut env, mode, mut rel, mut out)?
 }

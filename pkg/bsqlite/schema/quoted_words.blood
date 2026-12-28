@@ -1,0 +1,29 @@
+namespace bsqlite
+
+/// An expression of a table or index, with every `"word"` that names no column written as text, as SQLite reads it.
+priv fn schema_words(text: str, cols: [ColSpec]) -> str {
+    if std.bytes.find_byte(text, 0, text.len(), '"') == text.len() { return text.clone() }
+    let out = std.text.with_capacity(text.len())
+    let from = 0u64
+    let prev = Token { kind: TK_END, off: 0, len: 0 }
+    let t = lex_at(text, 0)
+    while t.kind != TK_END && t.kind != TK_BAD {
+        let next = lex_at(text, tok_after(t))
+        let alone = !tok_punct(text, prev, '.') && !tok_punct(text, next, '.') && !tok_punct(text, next, '(') &&
+            !tok_is(text, prev, "COLLATE") && !tok_is(text, prev, "AS")
+        if alone && t.kind == TK_QUOTED && text.byte(t.off) == '"' {
+            let word = span_text(text, t)
+            let named = name_eq(word, "rowid") || name_eq(word, "oid") || name_eq(word, "_rowid_") ||
+                for col in cols { if name_eq(col.name, word) { break true } } else { false }
+            if !named {
+                out.push(text[from..t.off])
+                out.push("'${std.text.replace(word, "'", "''")}'")
+                from = tok_after(t)
+            }
+        }
+        prev = t
+        t = next
+    }
+    out.push(text[from..text.len()])
+    out
+}
