@@ -160,7 +160,9 @@ priv fn parse_pragma_inner(sql: [u8]) -> PragmaOp fails { Error } {
         if name_eq(text, "normal") || text == "1" { return .SetSynchronous(.Normal) }
         // In WAL mode OFF skips the commit drain like NORMAL (checkpoints still
         // drain); in DELETE mode NORMAL keeps 3 syncs and OFF skips all syncs.
-        if name_eq(text, "off") || text == "0" { return .SetSynchronous(.Off) }
+        for word in ["off", "no", "false", "0"] { if name_eq(text, word) { return .SetSynchronous(.Off) } }
+        // SQLite reads any other word as NORMAL.
+        if text.len() == 0 || !is_digit(text.byte(0)) { return .SetSynchronous(.Normal) }
     } else if name_eq(name, "locking_mode") {
         // SQLite answers the current mode for any other word.
         if name_eq(text, "exclusive") { return .SetLockingMode(true) }
@@ -169,7 +171,6 @@ priv fn parse_pragma_inner(sql: [u8]) -> PragmaOp fails { Error } {
     } else if name_eq(name, "mmap_size") {
         // Pages are read through the buffer pool, never a mapping: like SQLite
         // built with SQLITE_MAX_MMAP_SIZE=0, any request answers the effective 0.
-        let _ = pragma_number(text, negative, tok.off)?
         return .MmapSize
     } else if name_eq(name, "threads") {
         // Single-threaded execution: like SQLite built with
@@ -193,6 +194,7 @@ priv fn parse_pragma_inner(sql: [u8]) -> PragmaOp fails { Error } {
         if name_eq(text, "passive") { return .WalCheckpoint(.Passive) }
         if name_eq(text, "full") { return .WalCheckpoint(.Full) }
         if name_eq(text, "restart") { return .WalCheckpoint(.Restart) }
+        return .WalCheckpoint(.Passive)
     } else if name_eq(name, "cache_size") {
         return .SetCacheSize(pragma_number(text, negative, tok.off)?)
     } else if name_eq(name, "busy_timeout") {
