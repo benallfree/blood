@@ -145,21 +145,17 @@ priv fn run_alter_direct(mut db: Database, sql: str) needs { std.sys.Fs } fails 
     execute_delta(mut db.session, move delta)?
 }
 
-test "DROP COLUMN validates trigger guards and bodies and RENAME fails closed with triggers" {
+test "DROP COLUMN validates trigger guards and bodies before it changes the table" {
     provide { std.sys.MemFs } {
         {
             let db = Database.open_writer("/db-trig-drop", "")?
             defer Database.close(move db)
             let _ = db.exec("CREATE TABLE t(a INT, b INT, c INT, d INT); CREATE TABLE other(x INT); CREATE TABLE t_sel(a INT, b INT); CREATE TABLE log(x INT); CREATE TRIGGER tr_new AFTER INSERT ON t BEGIN INSERT INTO log VALUES(NEW.a); END; CREATE TRIGGER tr_when AFTER DELETE ON t WHEN OLD.b > 0 BEGIN INSERT INTO log VALUES(1); END; CREATE TRIGGER tr_sel AFTER INSERT ON other BEGIN INSERT INTO log SELECT a FROM t_sel; END")?
-            // schema_edit still conservatively refuses non-ADD ALTER TABLE with triggers.
-            assert (try db.exec("ALTER TABLE t DROP COLUMN c")) is .Err(.Unsupported)
             let before = db.session.layout
             let old = std.sys.Fs.read("/db-trig-drop")?
             assert (try run_alter_direct(mut db, "ALTER TABLE t DROP COLUMN a")) is .Err(.NotFound)
             assert (try run_alter_direct(mut db, "ALTER TABLE t DROP COLUMN b")) is .Err(.NotFound)
             assert (try run_alter_direct(mut db, "ALTER TABLE t_sel DROP COLUMN a")) is .Err(.NotFound)
-            assert (try run_alter_direct(mut db, "ALTER TABLE t RENAME COLUMN a TO a2")) is .Err(.Unsupported)
-            assert (try run_alter_direct(mut db, "ALTER TABLE t RENAME TO t2")) is .Err(.Unsupported)
             assert db.session.layout == before
             let current = std.sys.Fs.read("/db-trig-drop")?
             assert std.slice.eq(old.view_of(), current.view_of())
@@ -192,13 +188,13 @@ test "DROP COLUMN validates trigger guards and bodies and RENAME fails closed wi
             let db = Database.open_writer("/db-trig-broken", "")?
             defer Database.close(move db)
             let _ = db.exec("CREATE TABLE p(a INT, b INT); CREATE TABLE q(x INT); CREATE TRIGGER tr_bad AFTER INSERT ON q BEGIN INSERT INTO p VALUES(NEW.missing, 1); END")?
-            assert (try run_alter_direct(mut db, "ALTER TABLE p DROP COLUMN b")) is .Err(.NotFound)
+            assert (try run_alter_direct(mut db, "ALTER TABLE p DROP COLUMN b")) is .Err(.Sql)
         }
         {
             let db = Database.open_writer("/db-trig-missing-tbl", "")?
             defer Database.close(move db)
             let _ = db.exec("CREATE TABLE p(a INT, b INT); CREATE TABLE q(x INT); CREATE TRIGGER tr_gone AFTER INSERT ON q BEGIN SELECT x FROM missing_tbl; END")?
-            assert (try run_alter_direct(mut db, "ALTER TABLE p DROP COLUMN b")) is .Err(.NotFound)
+            assert (try run_alter_direct(mut db, "ALTER TABLE p DROP COLUMN b")) is .Err(.Sql)
         }
     }
 }

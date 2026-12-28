@@ -1,0 +1,31 @@
+namespace bsqlite
+
+test "ALTER TABLE rewrites the names in triggers" {
+    provide { std.sys.MemFs } {
+        assert write_test_script("CREATE TABLE t(a,b); CREATE TABLE l(m UNIQUE,n);
+            CREATE TRIGGER k AFTER UPDATE OF a ON t WHEN NEW.a>OLD.a BEGIN
+                INSERT INTO l(m) SELECT t.a FROM t WHERE a=NEW.a ON CONFLICT(m) DO UPDATE SET n=excluded.n||l.m;
+                UPDATE l SET n=(SELECT b FROM t AS q WHERE q.a=l.m) WHERE m=NEW.a;
+            END;
+            ALTER TABLE t RENAME a TO \"a a\"; ALTER TABLE l RENAME m TO mm; ALTER TABLE t RENAME TO tt;
+            SELECT tbl_name,sql FROM sqlite_schema WHERE type='trigger'")? ==
+            "tt\tCREATE TRIGGER k AFTER UPDATE OF \"a a\" ON \"tt\" WHEN NEW.\"a a\">OLD.\"a a\" BEGIN
+                INSERT INTO l(mm) SELECT \"tt\".\"a a\" FROM \"tt\" WHERE \"a a\"=NEW.\"a a\" ON CONFLICT(mm) DO UPDATE SET n=excluded.n||l.mm;
+                UPDATE l SET n=(SELECT b FROM \"tt\" AS q WHERE q.\"a a\"=l.mm) WHERE mm=NEW.\"a a\";
+            END\n"
+    }
+}
+
+test "ALTER TABLE refuses a change that would break a view or a trigger" {
+    provide { std.sys.MemFs } {
+        let db = Database.open_writer("/db", "")?
+        defer Database.close(move db)
+        let _ = db.exec("CREATE TABLE t(a,b,c); CREATE TABLE u(x);
+            CREATE TRIGGER t1 AFTER INSERT ON t BEGIN SELECT NEW.b; END; CREATE VIEW v AS SELECT c FROM t")?
+        assert trigger_message(mut db, "ALTER TABLE t DROP COLUMN b") == "error in trigger t1 after drop column: no such column: NEW.b"
+        assert trigger_message(mut db, "ALTER TABLE t DROP COLUMN c") == "error in view v after drop column: no such column: c"
+        let _ = db.exec("ALTER TABLE t DROP COLUMN a; CREATE TRIGGER t2 AFTER INSERT ON u BEGIN DELETE FROM gone; END")?
+        assert trigger_message(mut db, "ALTER TABLE t RENAME TO t9") == "error in trigger t2: no such table: main.gone"
+        assert trigger_message(mut db, "ALTER TABLE v RENAME TO w") == "view v may not be altered"
+    }
+}

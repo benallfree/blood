@@ -111,19 +111,16 @@ priv fn table_uses(schema: Schema, table: TableId) -> Vec<BoundUse> fails { Erro
 priv fn resolve_objects(cat: Catalog, rows: [SchemaLine]) -> SqlObjects fails { Error } {
     let .Some(input) = cat.objects else { fail Error.Corrupt }
     if input.order.len() != rows.len { fail Error.Corrupt }
-    if input.state is .Deferred && cat.schema.views.len() > 0 { fail Error.Usage }
+    if input.state is .Deferred && (cat.schema.views.len() > 0 || input.triggers.len() != 0) { fail Error.Usage }
     let ids = table_ids(input)?
-    let objects = SqlObjects { triggers: input.triggers.clone(), references: input.references.clone(), order: input.order.clone(), names: input.names.clone(), joins: input.joins.clone(), state: input.state }
+    let objects = SqlObjects { triggers: input.triggers.clone(), references: input.references.clone(), order: input.order.clone(), names: input.names.clone(), joins: input.joins.clone(), state: input.state, fault: input.fault.clone() }
     for i in 0..rows.len {
         let entry = input.order[i]
         if entry.id != rows[i].id { fail Error.Corrupt }
         let refs = match entry.slot {
             .Table(table) => table_uses(cat.schema, table)?,
             .Index(index) => index_uses(cat.schema, cat.schema.indexes[index.raw])?,
-            // Trigger bodies need a pager-backed bind pass to track token spans;
-            // fail closed instead of emitting a delta with stale trigger SQL.
-            .Trigger => fail Error.Unsupported,
-            .View | .Virtual => continue,
+            .View | .Virtual | .Trigger => continue,
         }
         bind_uses(mut objects, ids.view_of(), entry.id, refs.view_of())?
     }
@@ -209,13 +206,20 @@ priv fn plan_rename(cat: Catalog, rows: [SchemaLine], table: TableId, part: RefP
     let objects = resolve_objects(cat, rows)?
     let ids = table_ids(objects)?
     let target = ids[table.raw]
-    let rule = AlterRule { table, dependencies: true, renamed: true, rejected: objects.state is .InvalidView }
+    let rule = AlterRule { table, dependencies: true, renamed: true, rejected: objects.state is .InvalidView, fault: objects.fault.clone() }
     if part is .Object {
         rule.rename_from = t.name.clone()
         rule.rename_to = name.clone()
     }
     for pair in objects.joins {
-        if pair.0 == target && part == .Column(pair.1) { rule.rejected = true }
+        if pair.0 == target && part == .Column(pair.1) && !rule.rejected {
+            rule.rejected = true
+            for row in rows {
+                if row.id == pair.2 && part is .Column(col) {
+                    rule.fault = "error in ${row.kind} ${row.name} after rename: cannot join using column ${t.cols[col.raw].name} - column not present in both tables"
+                }
+            }
+        }
     }
     let edits: Vec<LineEdit> = []
     let pos = 0u64
@@ -225,7 +229,7 @@ priv fn plan_rename(cat: Catalog, rows: [SchemaLine], table: TableId, part: RefP
         spans.clear()
         while pos < objects.names.len() && objects.names[pos].source == row.id {
             let item = objects.names[pos]
-            if item.target == target && item.part == part { spans.push(item.span) }
+            if item.target == target && item.part == part && !(spans.len() != 0 && spans[spans.len() - 1].off == item.span.off) { spans.push(item.span) }
             pos += 1
         }
         let owned = part is .Object && name_eq(row.owner, t.name)

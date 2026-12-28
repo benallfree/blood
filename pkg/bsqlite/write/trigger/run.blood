@@ -6,7 +6,7 @@ priv const TRIG_DIRECT_CELL_LIMIT: u64 = 65_536
 /// A suspended trigger command owns detached rows (INSERT) or detached
 /// primary keys (UPDATE, DELETE), or whole OLD images for a view. Child
 /// edits can spill but must release that suffix before this command advances.
-priv struct TriggerCursor { priv rows: Spool, priv floor: u64, priv retained: u64, priv sql: SqlState }
+priv struct TriggerCursor { priv rows: Spool, priv floor: u64, priv retained: u64, priv sql: SqlState, priv change: Option<RunningChange> = .None }
 priv enum TriggerStepFlow { Complete, Submit(EventFrame, Option<ConflictPolicy>), Raise(RaiseAction) }
 
 @inline
@@ -82,7 +82,7 @@ priv fn trigger_single_values_kind(step: TriggerStep) -> u8 {
             .Name | .Star | .Agg | .Col | .Rowid | .SetTest | .CmpCol => return 0,
             .Call(c) => match c.func {
                 .Core(f) => match f {
-                    .Random | .RandomBlob => return 0,
+                    .Random | .RandomBlob | .Raise => return 0,
                     _ => (),
                 },
                 _ => (),
@@ -130,7 +130,7 @@ priv fn try_direct_trigger_insert(mut p: Pager, cat: Catalog, owner: Table, even
     // DEFAULT expansion or conflict-victim DELETE; DDL accepts only ON CONFLICT
     // ABORT), no generated columns (no post-rowid frame growth), and no triggers on
     // target (INSERT never collects FK cascade actions).
-    if effective_mode == .Some(.Replace) { return .None }
+    if effective_mode == .Some(.Replace) || step.upsert is .Some { return .None }
     let kind = trigger_single_values_kind(step)
     if kind == 0 { return .None }
     if stack_bytes > MAX_RETAINED { return .None }
@@ -358,12 +358,15 @@ priv fn raise_message(kind: RaiseKind, move raw: OwnedVal) -> TriggerFlow {
 
 priv fn open_command(mut p: Pager, cat: Catalog, cache: TriggerCache, owner: Table, event: EventFrame,
                 step: TriggerStep, values: [OwnedVal],
-                facts: Evidence, mut budget: CallBudget) -> TriggerCursor needs { std.sys.Fs } fails { Error } {
+                mut facts: Evidence, mut tmp: TreeWork, mut budget: CallBudget) -> TriggerCursor needs { std.sys.Fs } fails { Error } {
     let floor = p.work.spool_top
     let e = exec_scratch()
     e.hash_key = cache.hash_key
     let rows = spool_new()
-    if step.verb == .Insert || step.verb == .Select {
+    let change: Option<RunningChange> = .None
+    if step.change is .Some(m) {
+        change = .Some(open_change(mut p, cat, cache, m, values, mut facts, mut tmp, mut e, mut rows)?)
+    } else if step.verb == .Insert || step.verb == .Select {
         let input = DmlInput.Prepared(values, step.fragments.view_of())
         mu_source(mut p, cat, step.arena, step.width, input, mut e, mut rows)?
     } else {
@@ -377,8 +380,9 @@ priv fn open_command(mut p: Pager, cat: Catalog, cache: TriggerCache, owner: Tab
         } else {
             specialize_write(mut q, dest_t, values)?
         }
+        let none: Option<RunningChange> = .None
         match dest {
-            .View(id) => view_targets(mut p, cat, view_source(cache.views.view_of(), id)?, q, mut rows, cache.hash_key)?,
+            .View(id) => view_targets(mut p, cat, view_source(cache.views.view_of(), id)?, q, mut none, mut rows, cache.hash_key)?,
             .Virtual(id) => virtual_targets(mut p, cat, id, q, mut rows)?,
             .Table(ti) => {
                 let w = statement_work()
@@ -389,7 +393,7 @@ priv fn open_command(mut p: Pager, cat: Catalog, cache: TriggerCache, owner: Tab
     }
     let retained = spool_retained(rows)
     charge(mut budget.bytes, retained)?
-    TriggerCursor { rows, floor, retained, sql: live_sql(p) }
+    TriggerCursor { rows, floor, retained, sql: live_sql(p), change }
 }
 
 priv fn table_has_expr_default(t: Table, rules: Rules) -> bool {
@@ -479,8 +483,20 @@ priv fn command_row(mut p: Pager, cat: Catalog, cache: TriggerCache, step: Trigg
         }
         else { view_image(t, e.row.view_of())? }
         let change: RowChange = if step.verb == .Delete { .Delete(move old) } else {
-            let q = step.arena.clone()
-            specialize_write(mut q, t, values)?
+            let held = move cursor.change
+            cursor.change = .None
+            let q = match move held {
+                .Some(run) => {
+                    let terms = change_terms(mut p, cat, t, mut run, old, cache.hash_key)?
+                    cursor.change = .Some(move run)
+                    move terms
+                }
+                .None => {
+                    let fresh = step.arena.clone()
+                    specialize_write(mut fresh, t, values)?
+                    move fresh
+                }
+            }
             // Virtual-table UPDATE reads the command-start last_insert_rowid() on every row.
             let (rowid_mode, sql) = if dest is .Virtual { (RowidMode.StrictInt, cursor.sql) } else { (RowidMode.Table, live_sql(p)) }
             let next = assign_terms(t, q, step.targets.view_of(), old, true, rowid_mode, mut e.result, sql)?
@@ -528,7 +544,7 @@ priv fn leave_trigger(mut p: Pager, mut stack: TriggerStack, mut frame: EventRes
 
 /// Peer order is newest-first. With recursion disabled it is the same
 /// program on the active path which is suppressed, not all nested calls.
-priv fn run_triggers(mut p: Pager, cat: Catalog, state: RuleState, facts: Evidence, mut frame: EventResume,
+priv fn run_triggers(mut p: Pager, cat: Catalog, state: RuleState, mut facts: Evidence, mut tmp: TreeWork, mut frame: EventResume,
                 at: FireAt, mut stack: TriggerStack, mut work: StatementWork) -> TriggerStepFlow needs { std.sys.Fs } fails { Error } {
     if frame.event.silent { return .Complete }
     let .Some(objects) = cat.objects else { fail Error.Corrupt }
@@ -566,9 +582,21 @@ priv fn run_triggers(mut p: Pager, cat: Catalog, state: RuleState, facts: Eviden
                 let active = for other in stack.active { if other == rule.line { break true } } else { false }
                 if active { continue }
             }
-            if stack.budget.frames > 1000 { fail Error.Sql { at: 0 } }
+            if stack.budget.frames > 1000 { fail_too_deep(mut p)? }
             let unit = trigger_unit(state.cache, rule.line)?
             if unit.condition is .Some(guard) && !trigger_guard(mut p, cat, state.cache.hash_key, guard, owner, frame.event, live_sql(p))? { continue }
+            if unit.when is .Some(when) {
+                let values = trigger_values(owner, frame.event, when.reads.view_of())?
+                match (try step_rows(mut p, cat, when.arena, values.view_of(), when.fragments.view_of(), state.cache.hash_key)) {
+                    .Ok(rows) => if rows.len() == 0 { continue },
+                    .Err(e) => {
+                        let .Some(number) = raised(e) else { fail e }
+                        let action = raise_effect(mut p, cat, owner, frame.event, when, number, state.cache.hash_key)?
+                        announce_raise(mut p, action)
+                        return .Raise(move action)
+                    }
+                }
+            }
             frame.trigger_outer_sql = .Some(live_sql(p))
             stack.active.push(rule.line)
             stack.command_rows.push(0)
@@ -603,10 +631,7 @@ priv fn run_triggers(mut p: Pager, cat: Catalog, state: RuleState, facts: Eviden
         if step.verb == .Raise {
             let result = trigger_raise(mut p, cat, owner, frame.event, step, values.view_of(), state.cache.hash_key)?
             if result is .Raise(action) {
-                if !(action is .Ignore) {
-                    p.err_ext = EXT_CONSTRAINT_TRIGGER
-                    if action is .Abort(text) | .Fail(text) | .Rollback(text) { set_err_text(mut p, text.clone()) }
-                }
+                announce_raise(mut p, action)
                 leave_trigger(mut p, mut stack, mut frame)?
                 return .Raise(move action)
             }
@@ -616,12 +641,33 @@ priv fn run_triggers(mut p: Pager, cat: Catalog, state: RuleState, facts: Eviden
         }
         let current = move frame.cursor
         frame.cursor = .None
-        let cursor = match move current {
-            .Some(existing) => move existing,
-            .None => open_command(mut p, cat, state.cache, owner, frame.event, step, values.view_of(), facts, mut stack.budget)?,
+        let floor = p.work.spool_top
+        let held = 0u64
+        let next = try {
+            let cursor = match move current {
+                .Some(existing) => { floor = existing.floor; held = existing.retained; move existing }
+                .None => open_command(mut p, cat, state.cache, owner, frame.event, step, values.view_of(), mut facts, mut tmp, mut stack.budget)?,
+            }
+            held = cursor.retained
+            let row = command_row(mut p, cat, state.cache, step, values.view_of(), id, mut cursor)?
+            (move cursor, move row)
         }
-        let child = command_row(mut p, cat, state.cache, step, values.view_of(), id, mut cursor)?
+        if next is .Err(e) {
+            let .Some(number) = raised(e) else { fail e }
+            let action = raise_effect(mut p, cat, owner, frame.event, step, number, state.cache.hash_key)?
+            announce_raise(mut p, action)
+            rewind_spool(mut p.work, floor)
+            stack.budget.bytes -= held
+            leave_trigger(mut p, mut stack, mut frame)?
+            return .Raise(move action)
+        }
+        let .Ok(opened) = move next else { fail Error.Corrupt }
+        let (cursor, child) = move opened
         if child is .Some(event) {
+            if step.upsert is .Some {
+                event.upsert = .Some((id, frame.command))
+                event.bindings = trigger_values(owner, frame.event, step.reads.view_of())?
+            }
             frame.cursor = .Some(move cursor)
             let policy = if step.target is .Some(.Virtual(_)) { step.mode } else { trigger_mode(frame.mode, step.mode) }
             return .Submit(move event, policy)

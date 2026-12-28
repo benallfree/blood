@@ -1,0 +1,59 @@
+namespace bsqlite
+
+/// Runs a script that must fail, and gives the message it leaves.
+priv fn trigger_message(mut db: Database, sql: str) -> str needs { std.sys.Fs } {
+    if (try db.exec(sql)) is .Ok { return "no error" }
+    db.session.pager.err_text.clone()
+}
+
+test "RAISE works in every place an expression can stand" {
+    provide { std.sys.MemFs } {
+        let db = Database.open_writer("/db", "")?
+        defer Database.close(move db)
+        let _ = db.exec("CREATE TABLE t(a,b); CREATE TABLE r(x); INSERT INTO r VALUES(1),(2);
+            CREATE TRIGGER t1 BEFORE INSERT ON t BEGIN
+                SELECT CASE WHEN NEW.b<0 THEN RAISE(ABORT,'negative') WHEN NEW.b>9 THEN RAISE(FAIL,'big '||NEW.b) END;
+                SELECT coalesce(NEW.a, RAISE(ABORT,'no a'));
+                SELECT RAISE(IGNORE) WHERE NEW.b=5;
+                DELETE FROM r WHERE x=NEW.a AND RAISE(ABORT,'row '||x);
+            END")?
+        assert trigger_message(mut db, "INSERT INTO t VALUES(7,-1)") == "negative"
+        assert db.session.pager.err_ext == EXT_CONSTRAINT_TRIGGER
+        assert trigger_message(mut db, "INSERT INTO t VALUES(7,10)") == "big 10"
+        assert trigger_message(mut db, "INSERT INTO t VALUES(NULL,1)") == "no a"
+        assert trigger_message(mut db, "INSERT INTO t VALUES(2,1)") == "row 2"
+        let _ = db.exec("INSERT INTO t VALUES(7,5),(7,6)")?
+        assert connection_int(mut db, "SELECT sum(b) FROM t")? == 6
+    }
+}
+
+test "trigger bodies run compound reads, WITH, UPSERT and writes with subqueries" {
+    provide { std.sys.MemFs } {
+        assert write_test_script("CREATE TABLE s(a,b); CREATE TABLE k(n UNIQUE,c DEFAULT 0); CREATE TABLE l(x);
+            CREATE TRIGGER s1 AFTER INSERT ON s WHEN EXISTS (SELECT 1 FROM s WHERE a=NEW.a) BEGIN
+                INSERT INTO k(n) VALUES(NEW.a) ON CONFLICT(n) DO UPDATE SET c=c+NEW.b;
+                INSERT INTO l WITH w(z) AS (SELECT NEW.a UNION ALL SELECT NEW.b) SELECT z FROM w;
+                UPDATE k SET c=c+(SELECT count(*) FROM s) WHERE n IN (SELECT a FROM s WHERE b=NEW.b);
+                DELETE FROM l WHERE x=(SELECT min(x) FROM l);
+            END;
+            INSERT INTO s VALUES(1,5),(1,6),(2,7);
+            SELECT n,c FROM k ORDER BY n; SELECT x FROM l ORDER BY x")? == "1\t9\n2\t3\n5\n6\n7\n"
+    }
+}
+
+test "writes to a view need an INSTEAD OF trigger and can read other tables" {
+    provide { std.sys.MemFs } {
+        let db = Database.open_writer("/db", "")?
+        defer Database.close(move db)
+        let _ = db.exec("CREATE TABLE t(a,b); INSERT INTO t VALUES(1,1),(2,2); CREATE VIEW v AS SELECT a,b FROM t")?
+        assert trigger_message(mut db, "DELETE FROM v") == "cannot modify v because it is a view"
+        assert trigger_message(mut db, "CREATE TRIGGER x AFTER INSERT ON v BEGIN SELECT 1; END") == "cannot create AFTER trigger on view: v"
+        assert trigger_message(mut db, "CREATE TRIGGER x INSTEAD OF INSERT ON t BEGIN SELECT 1; END") == "cannot create INSTEAD OF trigger on table: t"
+        let _ = db.exec("CREATE TRIGGER v1 INSTEAD OF UPDATE OF b ON v BEGIN UPDATE t SET b=NEW.b WHERE a=OLD.a; END;
+            UPDATE v SET b=(SELECT max(a) FROM t)+v.a WHERE a IN (SELECT a FROM t WHERE t.b=v.b AND t.a=2)")?
+        assert connection_int(mut db, "SELECT sum(b) FROM t")? == 5
+        assert trigger_message(mut db, "CREATE TRIGGER v1 INSTEAD OF INSERT ON v BEGIN SELECT 1; END") == "trigger v1 already exists"
+        let _ = db.exec("DROP VIEW v")?
+        assert connection_int(mut db, "SELECT count(*) FROM sqlite_schema WHERE type='trigger'")? == 0
+    }
+}

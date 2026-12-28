@@ -286,8 +286,9 @@ priv fn parse_primary(mut p: Parser, mut q: Query) -> ExprId fails { Error } {
         p.expect_punct('(')?
         return parse_nested(mut p, mut q, .Exists)?
     }
-    if p.syntax != .Direct { stored_reference(b, t, p.punct('('))? }
-    let name: str = span_text(b, t)
+    if (p.punct('.') || p.punct('(')) && trigger_word(mut p, mut q, t)? is .Some(id) { return id }
+    if p.syntax != .Direct { stored_reference(p.b, t, p.punct('('))? }
+    let name: str = span_text(p.b, t)
     if p.punct('.') {
         p.pos += 1
         let second_tok: Token = p.peek()
