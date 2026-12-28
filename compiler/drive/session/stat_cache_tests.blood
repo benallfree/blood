@@ -181,11 +181,12 @@ test "stat v3: an equal or coarse timestamp is never a hit" {
 
 test "stat v3: a round-tripped frame preserves the embed flag" {
     let key = blood.ingest.source_digest("tree-embed")
+    let boot = stat_test_boot(1)?
     let st: blood.drive_core.ProbeStat = sv_stat(11u64, 22u64, 33u64)
     let d = blood.ingest.source_digest("embed source")
     let files: Vec<StatFileV3> = [StatFileV3 { observed: st, digest: d, has_embed: true }]
-    let raw: Vec<u8> = stat_v3_encode(sv_cache(["src/e.blood"], files, []), key)
-    let .Some(back) = stat_v3_decode(raw.view_of(), key) else { assert false; return }
+    let raw: Vec<u8> = stat_v3_encode(sv_cache(["src/e.blood"], files, []), key, boot)
+    let .Some(back) = stat_v3_decode(raw.view_of(), key, boot) else { assert false; return }
     let .Some(row) = back.sources.lookup_str("src/e.blood") else { assert false; return }
     assert row.has_embed && row.digest.eq(d) && row.observed.eq(st)
 }
