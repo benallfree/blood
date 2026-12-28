@@ -51,9 +51,9 @@ priv fn toolchain_assert_missing_hint(message: str, ver: str) {
     if std.os.target() is .Windows {
         assert message.contains("tools/install/install.ps1 -InstallRoot")
         assert message.contains(ver)
-        assert !message.contains("blood toolchain install")
+        assert !message.contains("plasma toolchain install")
     } else {
-        assert message.contains("blood toolchain install $ver")
+        assert message.contains("plasma toolchain install $ver")
     }
 }
 
@@ -393,12 +393,12 @@ test "toolchain_auto_install_notice names the pin source and skip switches" {
         tc_expect(
             "manifest_notice",
             toolchain_auto_install_notice("0.0.99", ToolchainPinSource.Manifest { path: "/repo/workspace.blood" }),
-            "blood: toolchain 0.0.99 pinned by /repo/workspace.blood; auto-installing (set BLOOD_TOOLCHAIN_AUTO=0 or BLOOD_TOOLCHAIN=local to skip)\n",
+            "plasma: toolchain 0.0.99 pinned by /repo/workspace.blood; auto-installing (set BLOOD_TOOLCHAIN_AUTO=0 or BLOOD_TOOLCHAIN=local to skip)\n",
         )
         tc_expect(
             "env_notice",
             toolchain_auto_install_notice("0.0.88", ToolchainPinSource.Env),
-            "blood: toolchain 0.0.88 requested by BLOOD_TOOLCHAIN; auto-installing (set BLOOD_TOOLCHAIN_AUTO=0 or BLOOD_TOOLCHAIN=local to skip)\n",
+            "plasma: toolchain 0.0.88 requested by BLOOD_TOOLCHAIN; auto-installing (set BLOOD_TOOLCHAIN_AUTO=0 or BLOOD_TOOLCHAIN=local to skip)\n",
         )
     }
 }
@@ -963,16 +963,16 @@ test "toolchain missing hints name install.ps1 on Windows and toolchain install 
         assert win_msg.contains("tools/install/install.ps1 -InstallRoot")
         assert win_msg.contains("v9.9.9")
         assert win_msg.contains("BLOOD_TOOLCHAIN=local")
-        assert !win_msg.contains("blood toolchain install")
+        assert !win_msg.contains("plasma toolchain install")
         assert !win_msg.contains("BLOOD_TOOLCHAIN_AUTO=1")
     }
     let posix_prompt = toolchain_missing_message_for(.Linux, "9.9.9", .Prompt)
-    assert posix_prompt.contains("blood toolchain install 9.9.9")
+    assert posix_prompt.contains("plasma toolchain install 9.9.9")
     assert posix_prompt.contains("BLOOD_TOOLCHAIN_AUTO=1")
     let win_lsp = toolchain_lsp_missing_notice_for(.Windows, "9.9.9", "0.0.22")
     assert win_lsp.contains("tools/install/install.ps1 -InstallRoot")
     assert win_lsp.contains("0.0.22")
-    assert !win_lsp.contains("blood toolchain install")
+    assert !win_lsp.contains("plasma toolchain install")
     let posix_lsp = toolchain_lsp_missing_notice_for(.Linux, "9.9.9", "0.0.22")
-    assert posix_lsp.contains("blood toolchain install 9.9.9")
+    assert posix_lsp.contains("plasma toolchain install 9.9.9")
 }

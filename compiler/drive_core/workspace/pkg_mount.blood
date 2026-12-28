@@ -178,7 +178,7 @@ priv fn pkg_url_ok(url: str, allow_local: bool) -> bool {
 }
 
 /// Official first-party Blood package catalog repository.
-pub const PKG_OFFICIAL_REPO_URL: str = "https://github.com/benallfree/blood.git"
+pub const PKG_OFFICIAL_REPO_URL: str = "https://github.com/bloodhq/plasma.git"
 
 /// Whether `url` is exactly [[PKG_OFFICIAL_REPO_URL]]. Use this instead of `==`: on x86-64-v3 a
 /// compare with the whole constant leaves its first 32 bytes in the constant pool beside unrelated

@@ -847,22 +847,22 @@ test "scalpel drive: toolchain and update builders attach HumanDoc without alter
     let tc_bad_row = render_command_output("toolchain", "  0.0.22 extra\n", 0, true, .Tty)
     assert tc_bad_row.doc is .Some(.Report { title: "toolchain", badge: "", tone: .Neutral, rule: .Some(.Thin), .. })
 
-    let tc_usage = render_command_output("toolchain", "usage: blood toolchain install <ver>\n", 2, false, .Tty)
+    let tc_usage = render_command_output("toolchain", "usage: plasma toolchain install <ver>\n", 2, false, .Tty)
     assert tc_usage.doc is .Some(.Report { tone: .Warning, .. })
 
-    let tc_err = render_command_output("toolchain", "blood: boom\n", 2, false, .Compact)
+    let tc_err = render_command_output("toolchain", "plasma: boom\n", 2, false, .Compact)
     assert tc_err.doc is .Some(.Report { tone: .Error, .. })
 
     let tc_cmp_ok = render_command_output("toolchain", "no toolchains installed\n", 0, true, .Compact)
     assert tc_cmp_ok.doc is .None
 
-    let up_cur = render_command_output("update", "blood 0.0.22 is up to date\n", 0, true, .Tty)
-    assert up_cur.doc is .Some(.Clean { verb: "current", subject: "blood", .. })
+    let up_cur = render_command_output("update", "plasma 0.0.22 is up to date\n", 0, true, .Tty)
+    assert up_cur.doc is .Some(.Clean { verb: "current", subject: "plasma", .. })
 
-    let up_avail = render_command_output("update", "blood 0.0.21 -> 0.0.22\nNotes: https://example.com\n", 1, true, .Tty)
+    let up_avail = render_command_output("update", "plasma 0.0.21 -> 0.0.22\nNotes: https://example.com\n", 1, true, .Tty)
     assert up_avail.doc is .Some(.Report { subtitle: "0.0.21 -> 0.0.22", badge: "available", tone: .Warning, .. })
 
-    let up_done = render_command_output("update", "blood 0.0.21 -> 0.0.22\nNotes: https://example.com\n", 0, true, .Tty)
+    let up_done = render_command_output("update", "plasma 0.0.21 -> 0.0.22\nNotes: https://example.com\n", 0, true, .Tty)
     assert up_done.doc is .Some(.Report { subtitle: "0.0.21 -> 0.0.22", badge: "installed", tone: .Ok, .. })
 
     let sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -871,7 +871,7 @@ test "scalpel drive: toolchain and update builders attach HumanDoc without alter
     let cmd_iwr = "  Invoke-WebRequest -Uri '$url' -OutFile $$installer"
     let cmd_pwsh = "  pwsh -NoProfile -File $$installer -Version '0.0.22' -Repo 'anomalyco/blood' -ExpectedSha256 '$sha' -InstallRoot 'C:\\blood' -NoPathUpdate"
     let cmd_env = "  $$env:BLOOD_TOOLCHAIN = '0.0.22'"
-    let win_text = "blood 0.0.21 -> 0.0.22\nRun in PowerShell 7 (pwsh) to download, inspect, and install on Windows:\n$cmd_inst\n$cmd_iwr\n  # Inspect $$installer before running:\x1b[31m\n$cmd_pwsh\n  Remove-Item -LiteralPath $$installer -ErrorAction SilentlyContinue\nThen activate it in PowerShell 7 with:\n$cmd_env\n(Or pin a project with: blood toolchain use 0.0.22)\n"
+    let win_text = "plasma 0.0.21 -> 0.0.22\nRun in PowerShell 7 (pwsh) to download, inspect, and install on Windows:\n$cmd_inst\n$cmd_iwr\n  # Inspect $$installer before running:\x1b[31m\n$cmd_pwsh\n  Remove-Item -LiteralPath $$installer -ErrorAction SilentlyContinue\nThen activate it in PowerShell 7 with:\n$cmd_env\n(Or pin a project with: blood toolchain use 0.0.22)\n"
     let up_win = render_command_output("update", win_text, 0, true, .Tty)
     assert up_win.text == win_text
     let .Some(up_win_doc) = up_win.doc else { assert false; return }
@@ -886,7 +886,7 @@ test "scalpel drive: toolchain and update builders attach HumanDoc without alter
     assert win_lines.contains(cmd_pwsh)
     assert win_lines.contains(cmd_env)
 
-    let unix_pwsh_path = "blood 0.0.21 -> 0.0.22\ninstalled to /opt/Run in PowerShell 7/bin/blood\n"
+    let unix_pwsh_path = "plasma 0.0.21 -> 0.0.22\ninstalled to /opt/Run in PowerShell 7/bin/blood\n"
     let up_unix_path = render_command_output("update", unix_pwsh_path, 0, true, .Tty)
     let .Some(up_unix_path_doc) = up_unix_path.doc else { assert false; return }
     assert up_unix_path_doc is .Report { subtitle: "0.0.21 -> 0.0.22", badge: "installed", tone: .Ok, .. }
@@ -895,17 +895,17 @@ test "scalpel drive: toolchain and update builders attach HumanDoc without alter
     assert !up_unix_path_mono.contains("action needed")
 
     let rollout_line = "update to 0.0.22 is rolling out (10%); this install is not in the active cohort yet (use install.ps1 -Version '0.0.22' -ExpectedSha256 '$sha' to install now)"
-    let up_rollout = render_command_output("update", "blood: $rollout_line\nThen activate it in PowerShell 7 with:\n$cmd_env\n", 0, true, .Tty)
+    let up_rollout = render_command_output("update", "plasma: $rollout_line\nThen activate it in PowerShell 7 with:\n$cmd_env\n", 0, true, .Tty)
     let .Some(up_rollout_doc) = up_rollout.doc else { assert false; return }
     let up_rollout_mono = render_mono(up_rollout_doc, 60)
     let rollout_lines = up_rollout_mono.split("\n")
     assert rollout_lines.contains(rollout_line)
     assert rollout_lines.contains(cmd_env)
 
-    let up_paused = render_command_output("update", "blood: update to 0.0.22 is currently paused (rollout 0%)\n", 0, true, .Tty)
+    let up_paused = render_command_output("update", "plasma: update to 0.0.22 is currently paused (rollout 0%)\n", 0, true, .Tty)
     assert up_paused.doc is .Some(.Report { tone: .Neutral, .. })
 
-    let up_err = render_command_output("update", "blood: offline\n", 2, false, .Tty)
+    let up_err = render_command_output("update", "plasma: offline\n", 2, false, .Tty)
     assert up_err.doc is .Some(.Report { tone: .Error, .. })
 }
 

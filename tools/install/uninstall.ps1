@@ -9,11 +9,11 @@
     Blood bin entry from HKCU\Environment\Path while preserving REG_EXPAND_SZ
     and broadcasting WM_SETTINGCHANGE("Environment").
 
-    Preserves %LOCALAPPDATA%\blood (caches, toolchain probes, keys) unless
+    Preserves %LOCALAPPDATA%\plasma (caches, toolchain probes, keys) unless
     -PurgeCache is explicitly passed.
 
 .EXAMPLE
-    pwsh -File "%LOCALAPPDATA%\Programs\Blood\uninstall.ps1"
+    pwsh -File "%LOCALAPPDATA%\Programs\Plasma\uninstall.ps1"
 
 .EXAMPLE
     pwsh -File tools/install/uninstall.ps1 -InstallRoot C:\tmp\blood-test -NoPathUpdate
@@ -737,7 +737,7 @@ function Test-BloodUninstallBloodBinaryTombstoneRelPath {
     .SYNOPSIS
         Returns $true when an install-root-relative path identifies an
         installer/uninstaller tombstone for a Blood compiler executable
-        (bin\.blood[...].old-<utc>[-<hex6>].exe).
+        (bin\.plasma[...].old-<utc>[-<hex6>].exe).
     #>
     param([AllowNull()][AllowEmptyString()][string]$RelativePath)
 
@@ -746,15 +746,15 @@ function Test-BloodUninstallBloodBinaryTombstoneRelPath {
     if (-not $rel.StartsWith("bin\", [System.StringComparison]::OrdinalIgnoreCase)) { return $false }
     $leaf = $rel.Substring(4)
     if ($leaf.Contains('\')) { return $false }
-    return ($leaf -imatch ('^\.blood(?:-[^\\/:*?"<>|]+)?\.old-' + $script:BloodTombstoneStampPattern + '\.exe$'))
+    return ($leaf -imatch ('^\.plasma(?:-(?!dev\.)[^\\/:*?"<>|]+)?\.old-' + $script:BloodTombstoneStampPattern + '\.exe$'))
 }
 
 function Test-BloodUninstallBloodBinaryRelPath {
     <#
     .SYNOPSIS
         Returns $true when an install-root-relative path identifies a Blood compiler
-        executable (bin\blood.exe or bin\blood-<suffix>.exe) or its installer/uninstaller
-        tombstone (bin\.blood[...].old-<utc>[-<hex6>].exe) that may still read std-store.
+        executable (bin\plasma.exe or bin\plasma-<suffix>.exe, but not plasma-dev.exe) or its installer/uninstaller
+        tombstone (bin\.plasma[...].old-<utc>[-<hex6>].exe) that may still read std-store.
     #>
     param([AllowNull()][AllowEmptyString()][string]$RelativePath)
 
@@ -763,7 +763,7 @@ function Test-BloodUninstallBloodBinaryRelPath {
     if (-not $rel.StartsWith("bin\", [System.StringComparison]::OrdinalIgnoreCase)) { return $false }
     $leaf = $rel.Substring(4)
     if ($leaf.Contains('\')) { return $false }
-    if ($leaf -imatch '^blood(?:-[^\\/:*?"<>|]+)?\.exe$') { return $true }
+    if ($leaf -imatch '^plasma(?:-(?!dev\.)[^\\/:*?"<>|]+)?\.exe$') { return $true }
     return (Test-BloodUninstallBloodBinaryTombstoneRelPath -RelativePath $rel)
 }
 
@@ -1222,7 +1222,7 @@ function New-BloodUninstallPlan {
     $protectedTargets = New-Object System.Collections.Generic.List[string]
     foreach ($s in $slots) { $protectedTargets.Add($s.RelNorm) }
     $protectedTargets.Add($currentPtrRel)
-    $protectedTargets.Add("bin\blood.exe")
+    $protectedTargets.Add("bin\plasma.exe")
     $protectedTargets.Add($manifestRel)
     if ($null -ne $ownedUninstall) { $protectedTargets.Add($selfRel) }
     foreach ($f in $rawFiles) {
@@ -1427,9 +1427,9 @@ function Invoke-BloodUninstall {
     )
 
     $defaultRoot = if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
-        Join-Path $env:LOCALAPPDATA "Programs\Blood"
+        Join-Path $env:LOCALAPPDATA "Programs\Plasma"
     } else {
-        Join-Path ([System.Environment]::GetFolderPath("LocalApplicationData")) "Programs\Blood"
+        Join-Path ([System.Environment]::GetFolderPath("LocalApplicationData")) "Programs\Plasma"
     }
 
     $defaultRootFull = $null
@@ -1438,8 +1438,8 @@ function Invoke-BloodUninstall {
         $resolvedRoot = Resolve-BloodUninstallFileSystemPath -Path $InstallRoot -ParameterName "InstallRoot"
     } elseif ($PSScriptRoot -and (Test-Path -LiteralPath (Join-Path $PSScriptRoot ".blood-install-manifest.json"))) {
         $resolvedRoot = [System.IO.Path]::GetFullPath($PSScriptRoot)
-    } elseif ($PSScriptRoot -and (Test-Path -LiteralPath (Join-Path $PSScriptRoot "bin\blood.exe"))) {
-        throw "Refusing to uninstall: '$PSScriptRoot' looks like an unpacked portable archive (contains bin\blood.exe without .blood-install-manifest.json). Delete the portable folder manually, or pass -InstallRoot explicitly to target an installed Blood root."
+    } elseif ($PSScriptRoot -and (Test-Path -LiteralPath (Join-Path $PSScriptRoot "bin\plasma.exe"))) {
+        throw "Refusing to uninstall: '$PSScriptRoot' looks like an unpacked portable archive (contains bin\plasma.exe without .blood-install-manifest.json). Delete the portable folder manually, or pass -InstallRoot explicitly to target an installed Blood root."
     } else {
         $resolvedRoot = Resolve-BloodUninstallFileSystemPath -Path $defaultRoot -ParameterName "InstallRoot"
         $defaultRootFull = Remove-BloodTrailingSeparators -Path $resolvedRoot
@@ -1480,7 +1480,7 @@ function Invoke-BloodUninstall {
     $productProp = $manifest.PSObject.Properties['product']
     $productVal = $null
     if ($null -ne $productProp) { $productVal = $productProp.Value }
-    if ($productVal -isnot [string] -or $productVal -ne "blood") {
+    if ($productVal -isnot [string] -or $productVal -ne "plasma") {
         throw "Refusing to uninstall: unexpected manifest product '$productVal'."
     }
 
@@ -1504,7 +1504,7 @@ function Invoke-BloodUninstall {
     }
     $pathCandidates.Add($binDir)
     if ($null -ne $defaultRootFull -and $resolvedRoot.Equals($defaultRootFull, [System.StringComparison]::OrdinalIgnoreCase)) {
-        $pathCandidates.Add("%LOCALAPPDATA%\Programs\Blood\bin")
+        $pathCandidates.Add("%LOCALAPPDATA%\Programs\Plasma\bin")
     }
 
     $pathChanged = $false
@@ -1553,7 +1553,7 @@ function Invoke-BloodUninstall {
     }
 
     # 3. Clean up unlocked installer-owned bin\ tombstones BEFORE touching std-store.current
-    #    or std-store slots, so a rerun while a previously renamed bin\.blood.old-*.exe is
+    #    or std-store slots, so a rerun while a previously renamed bin\.plasma.old-*.exe is
     #    still running preserves the active std-store until that process exits.
     if (Invoke-BloodTombstoneSweep `
         -Root $resolvedRoot `
@@ -1746,11 +1746,11 @@ function Invoke-BloodUninstall {
     [void](Remove-BloodDirIfEmpty (Join-Path $resolvedRoot "share"))
     $rootRemoved = Remove-BloodDirIfEmpty $resolvedRoot
 
-    # 7. User cache/data preservation (%LOCALAPPDATA%\blood kept unless -PurgeCache)
+    # 7. User cache/data preservation (%LOCALAPPDATA%\plasma kept unless -PurgeCache)
     $cacheDir = if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
-        Join-Path $env:LOCALAPPDATA "blood"
+        Join-Path $env:LOCALAPPDATA "plasma"
     } else {
-        Join-Path ([System.Environment]::GetFolderPath("LocalApplicationData")) "blood"
+        Join-Path ([System.Environment]::GetFolderPath("LocalApplicationData")) "plasma"
     }
     $cachePurged = $false
     if ($PurgeCache) {
@@ -1766,11 +1766,11 @@ function Invoke-BloodUninstall {
     }
 
     if ($rootRemoved) {
-        Write-Host "Blood uninstalled cleanly from: $resolvedRoot"
+        Write-Host "Plasma uninstalled cleanly from: $resolvedRoot"
     } elseif ($manifestBackupLeft) {
-        Write-Host "Partially uninstalled Blood from: $resolvedRoot (removed uninstall.ps1, but could not remove manifest backup '$($manifestBackup.DisplayPath)'; remove it manually once unlocked)."
+        Write-Host "Partially uninstalled Plasma from: $resolvedRoot (removed uninstall.ps1, but could not remove manifest backup '$($manifestBackup.DisplayPath)'; remove it manually once unlocked)."
     } elseif ($deferredFiles.Count -gt 0) {
-        Write-Host "Partially uninstalled Blood from: $resolvedRoot ($($deferredFiles.Count) locked item(s) deferred; kept uninstall.ps1 and .blood-install-manifest.json; close running blood processes and re-run uninstall.ps1 to finish cleanup)."
+        Write-Host "Partially uninstalled Plasma from: $resolvedRoot ($($deferredFiles.Count) locked item(s) deferred; kept uninstall.ps1 and .blood-install-manifest.json; close running blood processes and re-run uninstall.ps1 to finish cleanup)."
     } else {
         $remainingEntries = @(Get-ChildItem -LiteralPath $resolvedRoot -Force -ErrorAction SilentlyContinue)
         if ($remainingEntries.Count -gt 0) {

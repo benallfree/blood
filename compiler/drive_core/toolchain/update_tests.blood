@@ -1,4 +1,4 @@
-/// Unit and mock-release tests for the blood update engine.
+/// Unit and mock-release tests for the plasma update engine.
 namespace blood.drive_core;
 
 priv fn upd_write(path: str, text: str) needs { std.os.Libc } fails { std.sys.IoError } {
@@ -328,21 +328,21 @@ test "update_handle_body skips missing host archive when current or newer than s
                 .None,
             )
             assert s_code == 0
-            assert s_out == "blood 0.0.22 is up to date\n"
+            assert s_out == "plasma 0.0.22 is up to date\n"
 
             let (n_out, n_code) = update_handle_body(
                 check_only, "0.0.22", exe, root, url, ".", .Windows, "windows-x64", same_none,
                 .None,
             )
             assert n_code == 0
-            assert n_out == "blood 0.0.22 is up to date\n"
+            assert n_out == "plasma 0.0.22 is up to date\n"
 
             let (o_out, o_code) = update_handle_body(
                 check_only, "0.0.22", exe, root, url, ".", .Windows, "windows-x64", older_other,
                 .None,
             )
             assert o_code == 0
-            assert o_out.contains("blood 0.0.22 is newer than stable (0.0.21)")
+            assert o_out.contains("plasma 0.0.22 is newer than stable (0.0.21)")
             assert !o_out.contains("-ExpectedSha256")
         }
 
@@ -512,7 +512,7 @@ test "toolchain_update_exec_with handles offline, 404, 304, paused rollout, and 
         upd_set_ctrl(ctrl.clone(), "404", "", "")?
         let (missing_out, missing_code) = toolchain_update_exec_with(false, false, "0.1.0", self_exe, tc_root, project, std.os.Os.Linux, std.os.CpuArch.X86_64)
         assert missing_code == 2u8 && missing_out.contains("no stable release is published yet")
-        assert upd_read("$ctrl/curl.log")?.contains("https://release.invalid/blood/cli/stable.json")
+        assert upd_read("$ctrl/curl.log")?.contains("https://release.invalid/plasma/cli/stable.json")
 
         let (check_missing_out, check_missing_code) = toolchain_update_exec_with(true, false, "0.1.0", self_exe, tc_root, project, std.os.Os.Linux, std.os.CpuArch.X86_64)
         assert check_missing_code == 2u8 && check_missing_out.contains("no stable release is published yet")
@@ -528,7 +528,7 @@ test "toolchain_update_exec_with handles offline, 404, 304, paused rollout, and 
         upd_write("$tc_root/update-stable.etag", "0.1.0 https://release.invalid \"etag-a\"\n")?
         upd_set_ctrl(ctrl.clone(), "304", "", "ETag: \"etag-a\"\r\n")?
         let (cached_out, cached_code) = toolchain_update_exec_with(false, false, "0.1.0", self_exe, tc_root, project, std.os.Os.Linux, std.os.CpuArch.X86_64)
-        assert cached_code == 0u8 && cached_out.contains("blood 0.1.0 is up to date")
+        assert cached_code == 0u8 && cached_out.contains("plasma 0.1.0 is up to date")
         let cached_log = upd_read("$ctrl/curl.log")?
         assert cached_log.contains("If-None-Match: \"etag-a\"")
         assert cached_log.contains("blood/stable/0.1.0")
@@ -545,27 +545,27 @@ test "toolchain_update_exec_with handles offline, 404, 304, paused rollout, and 
         upd_set_ctrl(ctrl.clone(), "200", manifest.clone(), "")?
         let (check_out, check_code) = toolchain_update_exec_with(true, false, "0.1.0", self_exe, tc_root, project, std.os.Os.Linux, std.os.CpuArch.X86_64)
         assert check_code == 1u8
-        assert check_out.contains("blood 0.1.0 -> 0.1.2\n")
+        assert check_out.contains("plasma 0.1.0 -> 0.1.2\n")
         assert check_out.contains("Notes: https://notes.invalid/release\n")
         let check_log = upd_read("$ctrl/curl.log")?
         assert !check_log.contains("releases/download")
         assert !check_log.contains("SHA256SUMS.txt")
 
-        // `blood update --check` creates a missing tc_root, saves its ETag, and sends If-None-Match next.
+        // `plasma update --check` creates a missing tc_root, saves its ETag, and sends If-None-Match next.
         let fresh_tc = "$root/fresh/Blood"
         let current_manifest = upd_manifest("0.1.0", 100, h1, h2, h2, h2, "")
         upd_set_ctrl(ctrl, "200", current_manifest, "ETag: \"t1\"\r\n")?
         let (out1, code1) = toolchain_update_exec_with(
             true, false, "0.1.0", self_exe, fresh_tc, project, .Linux, .X86_64,
         )
-        assert code1 == 0 && out1.contains("blood 0.1.0 is up to date")
+        assert code1 == 0 && out1.contains("plasma 0.1.0 is up to date")
         assert update_read_cached_etag(fresh_tc, "0.1.0", "https://release.invalid") == .Some("\"t1\"")
 
         upd_set_ctrl(ctrl, "304", "", "ETag: \"t1\"\r\n")?
         let (out2, code2) = toolchain_update_exec_with(
             true, false, "0.1.0", self_exe, fresh_tc, project, .Linux, .X86_64,
         )
-        assert code2 == 0 && out2.contains("blood 0.1.0 is up to date")
+        assert code2 == 0 && out2.contains("plasma 0.1.0 is up to date")
         assert upd_read("$ctrl/curl.log")?.contains("If-None-Match: \"t1\"")
     }
 }
@@ -702,7 +702,7 @@ test "toolchain_update_exec_with gates partial rollout cohorts locally without t
         upd_set_ctrl(ctrl.clone(), "200", manifest25.clone(), "ETag: \"etag-partial\"\r\n")?
         let (low_check_out, low_check_code) = toolchain_update_exec_with(true, false, "0.1.0", self_exe, root_low.clone(), project, std.os.Os.Linux, std.os.CpuArch.X86_64)
         assert low_check_code == 1u8
-        assert low_check_out.contains("blood 0.1.0 -> 0.1.2\n")
+        assert low_check_out.contains("plasma 0.1.0 -> 0.1.2\n")
         upd_set_ctrl(ctrl.clone(), "200", manifest25.clone(), "ETag: \"etag-partial\"\r\n")?
         let (low_win_out, low_win_code) = toolchain_update_exec_with(false, false, "0.1.0", self_exe, root_low, project, std.os.Os.Windows, std.os.CpuArch.X86_64)
         assert low_win_code == 0u8
@@ -719,7 +719,7 @@ test "toolchain_update_exec_with gates partial rollout cohorts locally without t
         let (mid_unix_out, mid_unix_code) = toolchain_update_exec_with(false, false, "0.1.0", self_exe, root_mid.clone(), project, std.os.Os.Linux, std.os.CpuArch.X86_64)
         assert mid_unix_code == 0u8
         assert mid_unix_out.contains("rolling out (25%)")
-        assert mid_unix_out.contains("'blood toolchain install 0.1.2' and 'blood toolchain default 0.1.2'")
+        assert mid_unix_out.contains("'plasma toolchain install 0.1.2' and 'plasma toolchain default 0.1.2'")
         let mid_log = upd_read("$ctrl/curl.log")?
         assert !mid_log.contains(".tar.gz")
         assert !mid_log.contains("SHA256SUMS.txt")
@@ -741,7 +741,7 @@ test "toolchain_update_exec_with gates partial rollout cohorts locally without t
         upd_set_ctrl(ctrl.clone(), "200", manifest50.clone(), "ETag: \"etag-partial\"\r\n")?
         let (mid50_check_out, mid50_check_code) = toolchain_update_exec_with(true, false, "0.1.0", self_exe, root_mid, project, std.os.Os.Linux, std.os.CpuArch.X86_64)
         assert mid50_check_code == 1u8
-        assert mid50_check_out.contains("blood 0.1.0 -> 0.1.2\n")
+        assert mid50_check_out.contains("plasma 0.1.0 -> 0.1.2\n")
 
         // High cohort: rejected at 50% with platform-specific manual install guidance.
         upd_set_ctrl(ctrl.clone(), "200", manifest50.clone(), "ETag: \"etag-partial\"\r\n")?
@@ -752,7 +752,7 @@ test "toolchain_update_exec_with gates partial rollout cohorts locally without t
         let (high_unix_out, high_unix_code) = toolchain_update_exec_with(false, false, "0.1.0", self_exe, root_high.clone(), project, std.os.Os.Linux, std.os.CpuArch.X86_64)
         assert high_unix_code == 0u8
         assert high_unix_out.contains("rolling out (50%)")
-        assert high_unix_out.contains("'blood toolchain install 0.1.2' and 'blood toolchain default 0.1.2'")
+        assert high_unix_out.contains("'plasma toolchain install 0.1.2' and 'plasma toolchain default 0.1.2'")
         upd_set_ctrl(ctrl.clone(), "200", manifest50.clone(), "ETag: \"etag-partial\"\r\n")?
         let (high_win_out, high_win_code) = toolchain_update_exec_with(false, false, "0.1.0", self_exe, root_high.clone(), project, std.os.Os.Windows, std.os.CpuArch.X86_64)
         assert high_win_code == 0u8
@@ -768,13 +768,13 @@ test "toolchain_update_exec_with gates partial rollout cohorts locally without t
         assert !high_log.contains("root_")
         assert provide { std.sys.SystemFs } { (try std.sys.Fs.lstat("$root_high/update-stable.etag")).ok() is Option.None }
         let win_dispatch_tc_root = "C:\\Users\\dev\\AppData\\Local\\Blood\\"
-        let win_dispatch_exe = "c:\\users\\dev\\appdata\\local\\blood\\toolchains\\v0.1.0\\bin\\blood.exe"
+        let win_dispatch_exe = "c:\\users\\dev\\appdata\\local\\plasma\\toolchains\\v0.1.0\\bin\\blood.exe"
         upd_set_ctrl(ctrl.clone(), "200", manifest25.clone(), "ETag: \"etag-partial\"\r\n")?
         let (dispatch_hint_out, dispatch_hint_code) = toolchain_update_exec_with(false, false, "0.1.0", win_dispatch_exe, win_dispatch_tc_root, project, std.os.Os.Windows, std.os.CpuArch.X86_64)
         assert dispatch_hint_code == 0u8
         assert dispatch_hint_out.contains("rolling out (25%)")
         assert dispatch_hint_out.contains("install.ps1 -Version '0.1.2' -Repo 'anomalyco/blood' -ExpectedSha256 '$h_win' -InstallRoot 'C:\\Users\\dev\\AppData\\Local\\Blood\\toolchains\\v0.1.2' -NoPathUpdate")
-        assert dispatch_hint_out.contains("Then activate it in PowerShell 7 with:\n  $$env:BLOOD_TOOLCHAIN = '0.1.2'\n(Or pin a project with: blood toolchain use 0.1.2)\n")
+        assert dispatch_hint_out.contains("Then activate it in PowerShell 7 with:\n  $$env:BLOOD_TOOLCHAIN = '0.1.2'\n(Or pin a project with: plasma toolchain use 0.1.2)\n")
         assert !dispatch_hint_out.ends_with("\n\n")
         host_setenv(TOOLCHAIN_REPO_ENV, "acme/blood-fork")
         upd_set_ctrl(ctrl.clone(), "200", manifest25.clone(), "ETag: \"etag-partial\"\r\n")?
@@ -835,13 +835,13 @@ test "toolchain_update_exec_with refuses unmanaged installs and prints Windows i
         upd_set_ctrl(ctrl.clone(), "200", manifest.clone(), "")?
         let (win_check_out, win_check_code) = toolchain_update_exec_with(true, false, "0.1.0", "/usr/local/bin/blood", tc_root, project, std.os.Os.Windows, std.os.CpuArch.X86_64)
         assert win_check_code == 1u8
-        assert win_check_out.contains("blood 0.1.0 -> 0.1.2\n")
+        assert win_check_out.contains("plasma 0.1.0 -> 0.1.2\n")
         assert !win_check_out.contains("install.ps1")
 
         upd_set_ctrl(ctrl.clone(), "200", manifest.clone(), "")?
         let (win_out, win_code) = toolchain_update_exec_with(false, false, "0.1.0", "/usr/local/bin/blood", tc_root, project, std.os.Os.Windows, std.os.CpuArch.X86_64)
         assert win_code == 0u8
-        assert win_out.contains("blood 0.1.0 -> 0.1.2\n")
+        assert win_out.contains("plasma 0.1.0 -> 0.1.2\n")
         assert win_out.contains("PowerShell 7 (pwsh)")
         assert win_out.contains("pwsh -NoProfile -File")
         assert win_out.contains("https://raw.githubusercontent.com/anomalyco/blood/v0.1.2/tools/install/install.ps1")
@@ -879,15 +879,15 @@ test "toolchain_update_exec_with refuses unmanaged installs and prints Windows i
         assert ordinary_code == 0u8
         assert ordinary_out.contains("-InstallRoot 'C:\\Users\\O''Brien\\AppData\\Local\\Programs\\Blood'")
         assert !ordinary_out.contains("-NoPathUpdate")
-        assert !ordinary_out.contains("blood toolchain default")
+        assert !ordinary_out.contains("plasma toolchain default")
 
         let win_tc_root = "C:\\Users\\dev\\AppData\\Local\\Blood\\"
         upd_set_ctrl(ctrl.clone(), "200", manifest.clone(), "")?
-        let (dispatch_out, dispatch_code) = toolchain_update_exec_with(false, false, "0.1.0", "c:\\users\\dev\\appdata\\local\\blood\\toolchains\\v0.1.0\\bin\\blood.exe", win_tc_root, project, std.os.Os.Windows, std.os.CpuArch.X86_64)
+        let (dispatch_out, dispatch_code) = toolchain_update_exec_with(false, false, "0.1.0", "c:\\users\\dev\\appdata\\local\\plasma\\toolchains\\v0.1.0\\bin\\blood.exe", win_tc_root, project, std.os.Os.Windows, std.os.CpuArch.X86_64)
         assert dispatch_code == 0u8
         assert dispatch_out.contains("-Version '0.1.2' -Repo 'anomalyco/blood' -ExpectedSha256 '$h_win' -InstallRoot 'C:\\Users\\dev\\AppData\\Local\\Blood\\toolchains\\v0.1.2' -NoPathUpdate")
-        assert dispatch_out.contains("Then activate it in PowerShell 7 with:\n  $$env:BLOOD_TOOLCHAIN = '0.1.2'\n(Or pin a project with: blood toolchain use 0.1.2)\n")
-        assert !dispatch_out.contains("blood toolchain default")
+        assert dispatch_out.contains("Then activate it in PowerShell 7 with:\n  $$env:BLOOD_TOOLCHAIN = '0.1.2'\n(Or pin a project with: plasma toolchain use 0.1.2)\n")
+        assert !dispatch_out.contains("plasma toolchain default")
 
         upd_set_ctrl(ctrl.clone(), "200", manifest.clone(), "")?
         let (drive_root_out, drive_root_code) = toolchain_update_exec_with(false, false, "0.1.0", "C:\\bin\\blood.exe", tc_root, project, std.os.Os.Windows, std.os.CpuArch.X86_64)
@@ -998,13 +998,13 @@ test "toolchain_update_exec_with rejects SHA-256 mismatch and installs a verifie
         upd_set_ctrl(ctrl.clone(), "200", manifest.clone(), "HTTP/1.1 200 OK\r\nETag: \"etag-success\"\r\n")?
         let (ok_out, ok_code) = toolchain_update_exec_with(false, false, "0.1.0", self_exe, tc_root, project, host_os, host_cpu)
         assert ok_code == 0u8
-        assert ok_out.contains("blood 0.1.0 -> 0.1.2\n")
+        assert ok_out.contains("plasma 0.1.0 -> 0.1.2\n")
         assert ok_out.contains("Notes: https://example.invalid/notes\n")
         assert ok_out.contains("This project pins 0.1.0 in $project/workspace.blood and will keep using it.\n")
-        assert ok_out.contains("To move it: blood toolchain use 0.1.2\n")
+        assert ok_out.contains("To move it: plasma toolchain use 0.1.2\n")
         assert ok_out.contains("Older release notes: https://github.com/")
-        assert ok_out.contains("Migrate: preview changes with 'blood rewrite --pass <name>'")
-        assert ok_out.contains("Note: to update project dependencies, run 'blood pkg update'.\n")
+        assert ok_out.contains("Migrate: preview changes with 'plasma rewrite --pass <name>'")
+        assert ok_out.contains("Note: to update project dependencies, run 'plasma pkg update'.\n")
         assert tc_install_complete(tc_root, "0.1.2")
         provide { std.sys.SystemFs } {
             assert std.sys.Fs.read_link("$tc_root/default")? == "toolchains/v0.1.2"
@@ -1013,7 +1013,7 @@ test "toolchain_update_exec_with rejects SHA-256 mismatch and installs a verifie
         assert upd_read("$project/workspace.blood")? == ws_before
         let ok_log = upd_read("$ctrl/curl.log")?
         assert ok_log.contains("blood/stable/0.1.0")
-        assert ok_log.contains("https://release.invalid/blood/cli/stable.json")
+        assert ok_log.contains("https://release.invalid/plasma/cli/stable.json")
         assert !ok_log.contains("rollout_bucket")
         assert !ok_log.contains("?")
         assert ok_log.contains(archive_name)
@@ -1055,7 +1055,7 @@ test "toolchain_update_exec_with prevents downgrade and handles already-on-pause
         let (downgrade_check_out, downgrade_check_code) = toolchain_update_exec_with(true, false, "0.1.5", self_exe, tc_root, project, std.os.Os.Linux, std.os.CpuArch.X86_64)
         assert downgrade_check_code == 0u8
         assert downgrade_check_out.contains("newer than stable")
-        assert downgrade_check_out.contains("'blood toolchain install 0.1.2' and 'blood toolchain default 0.1.2'")
+        assert downgrade_check_out.contains("'plasma toolchain install 0.1.2' and 'plasma toolchain default 0.1.2'")
         let downgrade_check_log = upd_read("$ctrl/curl.log")?
         assert !downgrade_check_log.contains("releases/download")
         assert !downgrade_check_log.contains(".tar.gz")
@@ -1064,7 +1064,7 @@ test "toolchain_update_exec_with prevents downgrade and handles already-on-pause
         let (downgrade_out, downgrade_code) = toolchain_update_exec_with(false, false, "0.1.5", self_exe, tc_root, project, std.os.Os.Linux, std.os.CpuArch.X86_64)
         assert downgrade_code == 0u8
         assert downgrade_out.contains("newer than stable")
-        assert downgrade_out.contains("'blood toolchain install 0.1.2' and 'blood toolchain default 0.1.2'")
+        assert downgrade_out.contains("'plasma toolchain install 0.1.2' and 'plasma toolchain default 0.1.2'")
         let downgrade_log = upd_read("$ctrl/curl.log")?
         assert !downgrade_log.contains("releases/download")
         assert !downgrade_log.contains(".tar.gz")
@@ -1074,7 +1074,7 @@ test "toolchain_update_exec_with prevents downgrade and handles already-on-pause
         upd_set_ctrl(ctrl.clone(), "200", same_paused, "")?
         let (same_out, same_code) = toolchain_update_exec_with(false, false, "0.1.2", self_exe, tc_root, project, std.os.Os.Linux, std.os.CpuArch.X86_64)
         assert same_code == 0u8
-        assert same_out == "blood 0.1.2 is up to date\n"
+        assert same_out == "plasma 0.1.2 is up to date\n"
     }
 }
 
@@ -1142,7 +1142,7 @@ test "toolchain_update_exec_with rejects existing toolchain with missing or mism
         upd_set_ctrl(ctrl.clone(), "200", manifest, "")?
         let (ok_out, ok_code) = toolchain_update_exec_with(false, false, "0.1.0", self_exe, tc_root, project, std.os.Os.Linux, std.os.CpuArch.X86_64)
         assert ok_code == 0u8
-        assert ok_out.contains("blood 0.1.0 -> 0.1.2")
+        assert ok_out.contains("plasma 0.1.0 -> 0.1.2")
         provide { std.sys.SystemFs } {
             assert std.sys.Fs.read_link("$tc_root/default")? == "toolchains/v0.1.2"
         }
@@ -1195,7 +1195,7 @@ test "toolchain_update_exec_with allows symlinked HOME ancestor for managed inst
         let (out, code) = toolchain_update_exec_with(false, false, "0.1.0", self_exe, link_tc, project, std.os.Os.Linux, std.os.CpuArch.X86_64)
         assert code == 0u8
         assert !out.contains("not a managed install")
-        assert out.contains("blood 0.1.0 -> 0.1.2\n")
+        assert out.contains("plasma 0.1.0 -> 0.1.2\n")
         provide { std.sys.SystemFs } {
             assert std.sys.Fs.read_link("$real_tc/default")? == "toolchains/v0.1.2"
         }
@@ -1313,7 +1313,7 @@ test "driveUpdateC64C67" {
         assert hint_out.contains("rolling out (25%)")
         assert hint_out.contains("-NoPathUpdate")
         assert hint_out.contains("$$env:BLOOD_TOOLCHAIN = '0.1.2'")
-        assert hint_out.contains("blood toolchain use 0.1.2")
+        assert hint_out.contains("plasma toolchain use 0.1.2")
         assert !hint_out.contains("\n\n")
 
         // Non-dispatcher Windows and POSIX partial-rollout hints omit activation guidance.
@@ -1339,7 +1339,7 @@ test "driveUpdateC64C67" {
         let (posix_hint_out, posix_hint_code) = update_handle_body(false, "0.1.0", "/home/dev/.blood/bin/blood", posix_root, "https://release.invalid", ".", std.os.Os.Linux, "linux-x64", partial_manifest, Option<str>.None)
         assert posix_hint_code == 0u8
         assert posix_hint_out.contains("rolling out (25%)")
-        assert posix_hint_out.contains("'blood toolchain install 0.1.2'")
+        assert posix_hint_out.contains("'plasma toolchain install 0.1.2'")
         assert !posix_hint_out.contains("Then activate it")
         assert !posix_hint_out.contains("\n\n")
 
@@ -1465,10 +1465,10 @@ test "update upgrade guidance: skipped-release notes, nofollow release docs, and
     assert !update_skips_release("dev", "0.0.22")
     assert !update_skips_release("0.0.01", "0.0.22")
     assert !update_skips_release("0.0.20-rc.1", "0.0.22")
-    assert update_migrate_hint_for(.Linux).contains("blood rewrite --pass <name>")
-    assert update_migrate_hint_for(.Linux).contains("blood rewrite --list")
-    assert !update_migrate_hint_for(.Windows).contains("blood rewrite")
-    assert update_migrate_hint_for(.Windows).contains("blood lint --fix")
+    assert update_migrate_hint_for(.Linux).contains("plasma rewrite --pass <name>")
+    assert update_migrate_hint_for(.Linux).contains("plasma rewrite --list")
+    assert !update_migrate_hint_for(.Windows).contains("plasma rewrite")
+    assert update_migrate_hint_for(.Windows).contains("plasma lint --fix")
     assert update_skipped_notes_line("0.0.20", "0.0.21", "anomalyco/blood") == ""
     assert update_skipped_notes_line("0.0.20", "0.0.22", "anomalyco/blood")
         == "Older release notes: https://github.com/anomalyco/blood/releases (notes above cover only v0.0.22)\n"
@@ -1591,12 +1591,12 @@ test "update_handle_body downgrade hint names install.ps1 on Windows" {
             assert out.contains("-ExpectedSha256 '$h_win'")
             assert out.contains("-InstallRoot '$tc_root\\toolchains\\v9.9.7' -NoPathUpdate")
             assert out.contains("BLOOD_TOOLCHAIN = '9.9.7'")
-            assert out.contains("blood toolchain use 9.9.7")
-            assert !out.contains("blood toolchain install")
-            assert !out.contains("blood toolchain default")
+            assert out.contains("plasma toolchain use 9.9.7")
+            assert !out.contains("plasma toolchain install")
+            assert !out.contains("plasma toolchain default")
         }
 
-        // Versions below OLDEST_CHECKOUT_PIN omit `blood toolchain use`; paused manifests omit
+        // Versions below OLDEST_CHECKOUT_PIN omit `plasma toolchain use`; paused manifests omit
         // `-ExpectedSha256` (even when a target digest is present) while preserving `-Repo`.
         let old_paused = upd_manifest("0.0.17", 0, h_win, h_win, h_win, h_win, "")
         let (old_out, old_code) = update_handle_body(
@@ -1607,7 +1607,7 @@ test "update_handle_body downgrade hint names install.ps1 on Windows" {
         assert old_out.contains("install.ps1 -Version '0.0.17' -Repo 'acme/blood-fork'")
         assert !old_out.contains("-ExpectedSha256")
         assert old_out.contains("BLOOD_TOOLCHAIN = '0.0.17'")
-        assert !old_out.contains("blood toolchain use")
+        assert !old_out.contains("plasma toolchain use")
     }
 }
 

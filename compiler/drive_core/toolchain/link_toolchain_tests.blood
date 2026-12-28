@@ -19,13 +19,13 @@ test "the host Target uses the host OS and canonical LLVM architecture spelling"
 test "the emitter and host agree on probe cache layout for each path style" {
     let win_dir = (blood.host.CacheEnv { flavor: .Windows, local_app_data: "C:\\Local", user_profile: "C:\\Profile", home: "/home" }).subdir("toolchain")
     let unix_dir = (blood.host.CacheEnv { flavor: .Posix, local_app_data: "C:\\Local", user_profile: "C:\\Profile", home: "/home" }).subdir("toolchain")
-    assert win_dir is .Some("C:\\Local\\blood\\cache\\toolchain")
-    assert unix_dir is .Some("/home/.cache/blood/toolchain")
-    assert (blood.host.CacheEnv { flavor: .Windows, user_profile: "C:\\Profile\\", home: "/home" }).subdir("toolchain") is .Some("C:\\Profile\\.cache\\blood\\toolchain")
-    assert (blood.host.CacheEnv { flavor: .Windows, home: "C:\\Profile" }).subdir("toolchain") is .Some("C:\\Profile\\.cache\\blood\\toolchain")
+    assert win_dir is .Some("C:\\Local\\plasma\\cache\\toolchain")
+    assert unix_dir is .Some("/home/.cache/plasma/toolchain")
+    assert (blood.host.CacheEnv { flavor: .Windows, user_profile: "C:\\Profile\\", home: "/home" }).subdir("toolchain") is .Some("C:\\Profile\\.cache\\plasma\\toolchain")
+    assert (blood.host.CacheEnv { flavor: .Windows, home: "C:\\Profile" }).subdir("toolchain") is .Some("C:\\Profile\\.cache\\plasma\\toolchain")
     assert (blood.host.CacheEnv { flavor: .Windows }).subdir("toolchain") is .None
     assert (blood.host.CacheEnv { flavor: .Windows, home: "rel\\home" }).subdir("toolchain") is .None
-    assert (blood.host.CacheEnv { flavor: .Posix, xdg_cache_home: "/xdg", home: "/home" }).subdir("toolchain") is .Some("/xdg/blood/toolchain")
+    assert (blood.host.CacheEnv { flavor: .Posix, xdg_cache_home: "/xdg", home: "/home" }).subdir("toolchain") is .Some("/xdg/plasma/toolchain")
     assert (blood.host.CacheEnv { flavor: .Posix, cache_dir: "/custom/blood", xdg_cache_home: "/xdg", home: "/home" }).subdir("toolchain") is .Some("/custom/blood/toolchain")
     assert (blood.host.CacheEnv { flavor: .Posix, home: "rel/home" }).subdir("toolchain") is .None
 }

@@ -4,26 +4,26 @@
     Packages built Windows Blood binaries and sealed std-store into a portable release archive.
 
 .DESCRIPTION
-    Builds the unified blood-<ver>-windows-<arch>.zip archive and upserts SHA256SUMS.txt:
+    Builds the unified plasma-<ver>-windows-<arch>.zip archive and upserts SHA256SUMS.txt:
       LICENSE
       UNICODE-LICENSE.txt
       THIRD-PARTY-NOTICES.md
       README.md
-      bin/bdev.exe
-      bin/blood.exe
+      bin/plasma-dev.exe
+      bin/plasma.exe
       share/blood/std-store/...
       share/blood/skill/...
       share/blood/migrations/...
       uninstall.ps1
 
-    Matches compiler/drive/cli/resolve.blood's `..\share\blood\std-store` probe so `blood.exe`
+    Matches compiler/drive/cli/resolve.blood's `..\share\blood\std-store` probe so `plasma.exe`
     works immediately outside a repository checkout without setting BLOOD_STD_STORE.
 
 .EXAMPLE
     pwsh -File tools/install/package-windows.ps1 `
         -Version 0.0.3 `
-        -BloodExe .\blood.exe `
-        -BdevExe .\bdev.exe `
+        -BloodExe .\plasma.exe `
+        -BdevExe .\plasma-dev.exe `
         -StdStoreDir .\std-store `
         -OutDir .\dist
 #>
@@ -292,8 +292,8 @@ $readmeFull = [System.IO.Path]::GetFullPath($ReadmePath)
 $uninstallFull = [System.IO.Path]::GetFullPath($UninstallScriptPath)
 $outDirFull = [System.IO.Path]::GetFullPath($OutDir)
 
-Assert-BloodPe64Executable -Path $bloodFull -Label "blood.exe" -ExpectedMachine $expectedMachine -CanonArch $canonArch
-Assert-BloodPe64Executable -Path $bdevFull -Label "bdev.exe" -ExpectedMachine $expectedMachine -CanonArch $canonArch
+Assert-BloodPe64Executable -Path $bloodFull -Label "plasma.exe" -ExpectedMachine $expectedMachine -CanonArch $canonArch
+Assert-BloodPe64Executable -Path $bdevFull -Label "plasma-dev.exe" -ExpectedMachine $expectedMachine -CanonArch $canonArch
 Assert-BloodExeVersionMatches -BloodExePath $bloodFull -ExpectedVersion $cleanVersion -CanonArch $canonArch
 
 # A K2 sysroot (`blood build --std-store`): the `sysroot.k2` manifest, written last, names the
@@ -329,7 +329,7 @@ if (-not (Test-Path -LiteralPath $uninstallFull)) {
 
 New-Item -ItemType Directory -Force -Path $outDirFull | Out-Null
 
-$archiveName = "blood-$cleanVersion-windows-$canonArch.zip"
+$archiveName = "plasma-$cleanVersion-windows-$canonArch.zip"
 $archivePath = Join-Path $outDirFull $archiveName
 $tempArchive = "$archivePath.tmp-$([guid]::NewGuid().ToString('N'))"
 
@@ -341,8 +341,8 @@ $entryMap["LICENSE"] = $licenseFull
 $entryMap["UNICODE-LICENSE.txt"] = Join-Path $repoRoot "UNICODE-LICENSE.txt"
 $entryMap["THIRD-PARTY-NOTICES.md"] = $thirdPartyFull
 $entryMap["README.md"] = $readmeFull
-$entryMap["bin/bdev.exe"] = $bdevFull
-$entryMap["bin/blood.exe"] = $bloodFull
+$entryMap["bin/plasma-dev.exe"] = $bdevFull
+$entryMap["bin/plasma.exe"] = $bloodFull
 $entryMap["uninstall.ps1"] = $uninstallFull
 
 $stdFileCount = 0

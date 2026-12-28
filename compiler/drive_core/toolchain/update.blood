@@ -1,9 +1,9 @@
-/// Core blood update engine: fetch the Anomaly Releases stable manifest, validate the
+/// Core plasma update engine: fetch the Anomaly Releases stable manifest, validate the
 /// target digest, and install the verified prebuilt toolchain.
 namespace blood.drive_core;
 
-/// `blood update` reads `<url>/blood/cli/stable.json`; the default is the file on the fork's `main`.
-pub const UPDATE_DEFAULT_RELEASE_URL: str = "https://raw.githubusercontent.com/benallfree/blood/main/releases/channel"
+/// `plasma update` reads `<url>/blood/cli/stable.json`; the default is the file on the fork's `main`.
+pub const UPDATE_DEFAULT_RELEASE_URL: str = "https://raw.githubusercontent.com/bloodhq/plasma/main/releases/channel"
 pub const UPDATE_RELEASE_URL_ENV: str = "BLOOD_RELEASE_URL"
 pub const UPDATE_CHANNEL: str = "stable"
 priv const UPDATE_MAX_MANIFEST_BYTES: u64 = 262_144u64
@@ -305,7 +305,7 @@ priv fn update_win_install_root(self_exe: str, tc_root: str, version: str) -> Op
             return Option.None
         }
         let norm_exe = if exe_parts.is_verbatim { self_exe } else { self_exe.replace("/", "\\") }
-        let suffix = "\\bin\\blood.exe"
+        let suffix = "\\bin\\plasma.exe"
         if update_ascii_lower(norm_exe).ends_with(suffix) && norm_exe.len() > suffix.len() {
             let prefix = norm_exe[0u64..(norm_exe.len() - suffix.len())].clone()
             let dir = update_trim_win_root(prefix)
@@ -341,7 +341,7 @@ priv enum UpdateWinPathUpdate {
 }
 
 /// Read `path_updated` from a Windows `.blood-install-manifest.json` document.
-/// Returns `.Skip` only when `product` is `"blood"` and `path_updated` is explicitly the JSON
+/// Returns `.Skip` only when `product` is `"plasma"` and `path_updated` is explicitly the JSON
 /// boolean `false`; missing, wrong-product, non-boolean, `true`, and malformed manifests return
 /// `.Default` (matching `install.ps1` and `uninstall.ps1`).
 priv fn update_parse_win_install_path_update(text: str) -> UpdateWinPathUpdate {
@@ -351,7 +351,7 @@ priv fn update_parse_win_install_path_update(text: str) -> UpdateWinPathUpdate {
         std.json.Bad => return .Default
     }
     let .Some(product) = update_json_get(root, "product") else { return .Default }
-    if product.as_str() != .Some("blood") { return .Default }
+    if product.as_str() != .Some("plasma") { return .Default }
     let .Some(field) = update_json_get(root, "path_updated") else { return .Default }
     if field.as_bool() == .Some(false) { .Skip } else { .Default }
 }
@@ -380,7 +380,7 @@ priv fn update_win_manifest_path_update(root: str) -> UpdateWinPathUpdate needs 
 
 /// Format validated PowerShell 7 `install.ps1` arguments for `install_root` and `path_update`.
 /// Omits `-ExpectedSha256` when `sha256` is `.None` (paused or missing-target downgrade manifest)
-/// and omits the `blood toolchain use` suggestion when `version` is below `OLDEST_CHECKOUT_PIN`.
+/// and omits the `plasma toolchain use` suggestion when `version` is below `OLDEST_CHECKOUT_PIN`.
 priv fn update_win_install_ps1_args_for_root(
     version: str,
     repo: str,
@@ -403,7 +403,7 @@ priv fn update_win_install_ps1_args_for_root(
             let l3 = if tc_pin_too_old(version) {
                 ""
             } else {
-                "(Or pin a project with: blood toolchain use $version)\n"
+                "(Or pin a project with: plasma toolchain use $version)\n"
             }
             activation = .Some("$l1$l2$l3")
         } else if path_update is .Skip {
@@ -462,7 +462,7 @@ priv fn update_win_install_instructions(
         Option.Some(a) => a,
         Option.None => "",
     }
-    Result.Ok("Run in PowerShell 7 (pwsh) to download, inspect, and install on Windows:\n  $$installer = Join-Path ([System.IO.Path]::GetTempPath()) \"blood-install-$version-$$([guid]::NewGuid().ToString('N')).ps1\"\n  Invoke-WebRequest -Uri '$url' -OutFile $$installer\n  # Inspect $$installer before running:\n  pwsh -NoProfile -File $$installer $args\n  Remove-Item -LiteralPath $$installer -ErrorAction SilentlyContinue\n$activation")
+    Result.Ok("Run in PowerShell 7 (pwsh) to download, inspect, and install on Windows:\n  $$installer = Join-Path ([System.IO.Path]::GetTempPath()) \"plasma-install-$version-$$([guid]::NewGuid().ToString('N')).ps1\"\n  Invoke-WebRequest -Uri '$url' -OutFile $$installer\n  # Inspect $$installer before running:\n  pwsh -NoProfile -File $$installer $args\n  Remove-Item -LiteralPath $$installer -ErrorAction SilentlyContinue\n$activation")
 }
 
 /// Whether normalized exe lives inside <norm_root><sep>toolchains<sep>v<ver><sep>.
@@ -565,12 +565,12 @@ priv fn update_manifest_paths_for(dir: str, style: PathStyle) -> (str, str) {
     (join_root_rel_for(dir, "headers.txt", style), join_root_rel_for(dir, "body.json", style))
 }
 
-priv const UPDATE_PKG_HINT: str = "Note: to update project dependencies, run 'blood pkg update'.\n"
+priv const UPDATE_PKG_HINT: str = "Note: to update project dependencies, run 'plasma pkg update'.\n"
 
-/// One-line migration hint for `os`; omits `blood rewrite` on Windows where it is unsupported.
+/// One-line migration hint for `os`; omits `plasma rewrite` on Windows where it is unsupported.
 priv fn update_migrate_hint_for(os: std.os.Os) -> str {
-    if os is .Windows { return "Migrate: run 'blood lint --fix'.\n" }
-    "Migrate: preview changes with 'blood rewrite --pass <name>' (see 'blood rewrite --list'; pass --apply to write) and run 'blood lint --fix'.\n"
+    if os is .Windows { return "Migrate: run 'plasma lint --fix'.\n" }
+    "Migrate: preview changes with 'plasma rewrite --pass <name>' (see 'plasma rewrite --list'; pass --apply to write) and run 'plasma lint --fix'.\n"
 }
 
 @derive(Copy, Eq)
@@ -882,7 +882,7 @@ priv enum UpdateFetch {
     NotPublished,
 }
 
-/// Fetch <base_url>/blood/cli/stable.json with optional If-None-Match.
+/// Fetch <base_url>/plasma/cli/stable.json with optional If-None-Match.
 priv fn update_fetch_manifest(
     base_url: str,
     current_ver: str,
@@ -896,8 +896,8 @@ priv fn update_fetch_manifest(
     defer tc_rm_tree_best_effort(dir.clone())
     tc_require_real_dir(dir.clone(), "release manifest directory")?
     let (hdr_path, body_path) = update_manifest_paths_for(dir, host_path_style())
-    let url = "$base_url/blood/cli/$UPDATE_CHANNEL.json"
-    let ua = "blood/$UPDATE_CHANNEL/$current_ver"
+    let url = "$base_url/plasma/cli/$UPDATE_CHANNEL.json"
+    let ua = "plasma/$UPDATE_CHANNEL/$current_ver"
     let cmd = std.sys.command("curl")
     let base_args = tc_curl_base_args(base_url.starts_with("http://"))
     for a in base_args {
@@ -966,7 +966,7 @@ priv fn update_pkg_root_exists(cwd: str) -> bool needs { std.os.Libc } {
 
 /// Project pin notice printed when the enclosing manifest pins a different toolchain.
 priv fn update_pin_notice(pin: str, pin_path: str, target_ver: str) -> str {
-    "This project pins $pin in $pin_path and will keep using it.\nTo move it: blood toolchain use $target_ver\n"
+    "This project pins $pin in $pin_path and will keep using it.\nTo move it: plasma toolchain use $target_ver\n"
 }
 
 /// Handle an HTTP 200 manifest response for toolchain_update_exec_with.
@@ -984,20 +984,20 @@ priv fn update_handle_body(
 ) -> (str, u8) needs { std.os.Libc } {
     let info = match update_parse_manifest(text, target_key, .Some(current_ver.clone())) {
         Result.Ok(v) => v,
-        Result.Err(msg) => return ("blood: $msg\n", 2u8),
+        Result.Err(msg) => return ("plasma: $msg\n", 2u8),
     }
     if info.version == current_ver {
         match etag.clone() {
             Option.Some(et) => update_write_cached_etag(tc_root, current_ver, base_url, et),
             Option.None => {}
         }
-        return ("blood $current_ver is up to date\n", 0u8)
+        return ("plasma $current_ver is up to date\n", 0u8)
     }
     if update_is_current_or_newer(current_ver, info.version) {
         let (guidance, activation_note) = if os is .Windows {
             let repo = match toolchain_release_repo(info.version) {
                 .Ok(r) => r
-                .Err(msg) => return ("blood: $msg\n", 2)
+                .Err(msg) => return ("plasma: $msg\n", 2)
             }
             let sha: Option<str> = if info.sha256 != "" {
                 .Some(info.sha256.clone())
@@ -1008,32 +1008,32 @@ priv fn update_handle_body(
                 info.version, repo, sha, self_exe, tc_root,
             ) {
                 .Ok(v) => v
-                .Err(msg) => return ("blood: $msg\n", 2)
+                .Err(msg) => return ("plasma: $msg\n", 2)
             }
             ("install.ps1 $args", activation ?? "")
         } else {
-            let inst = "'blood toolchain install ${info.version}'"
-            ("$inst and 'blood toolchain default ${info.version}'", "")
+            let inst = "'plasma toolchain install ${info.version}'"
+            ("$inst and 'plasma toolchain default ${info.version}'", "")
         }
-        let head = "blood $current_ver is newer than stable (${info.version})"
+        let head = "plasma $current_ver is newer than stable (${info.version})"
         return ("$head; use $guidance to downgrade\n$activation_note", 0)
     }
     match info.rollout {
         UpdateRollout.Paused => {
-            return ("blood: update to ${info.version} is currently paused (rollout 0%)\n", 0u8)
+            return ("plasma: update to ${info.version} is currently paused (rollout 0%)\n", 0u8)
         }
         UpdateRollout.Partial { percent } => {
             if update_rollout_bucket(tc_root, info.version) >= percent {
                 let (manual, activation_note) = if os is .Windows {
                     let repo = match toolchain_release_repo(info.version) {
                         Result.Ok(r) => r,
-                        Result.Err(msg) => return ("blood: $msg\n", 2u8),
+                        Result.Err(msg) => return ("plasma: $msg\n", 2u8),
                     }
                     let (args, activation) = match update_win_install_ps1_args(
                         info.version, repo, .Some(info.sha256.clone()), self_exe, tc_root,
                     ) {
                         Result.Ok(v) => v,
-                        Result.Err(msg) => return ("blood: $msg\n", 2u8),
+                        Result.Err(msg) => return ("plasma: $msg\n", 2u8),
                     }
                     let note: str = match activation {
                         Option.Some(act) => act,
@@ -1041,9 +1041,9 @@ priv fn update_handle_body(
                     }
                     ("install.ps1 $args", note)
                 } else {
-                    ("'blood toolchain install ${info.version}' and 'blood toolchain default ${info.version}'", "")
+                    ("'plasma toolchain install ${info.version}' and 'plasma toolchain default ${info.version}'", "")
                 }
-                return ("blood: update to ${info.version} is rolling out ($percent%); this install is not in the active cohort yet (use $manual to install now)\n$activation_note", 0u8)
+                return ("plasma: update to ${info.version} is rolling out ($percent%); this install is not in the active cohort yet (use $manual to install now)\n$activation_note", 0u8)
             }
         }
         UpdateRollout.Full => {}
@@ -1058,7 +1058,7 @@ priv fn update_handle_body(
             Result.Err(_) => TOOLCHAIN_DEFAULT_REPO,
         }
         let skipped = update_skipped_notes_line(current_ver, info.version, notes_repo)
-        let out = "blood $current_ver -> ${info.version}\nNotes: $notes\n$skipped"
+        let out = "plasma $current_ver -> ${info.version}\nNotes: $notes\n$skipped"
         match update_read_manifest_pin(cwd) {
             Result.Ok(Option.Some(pair)) => {
                 let (pin, pin_path) = pair
@@ -1074,51 +1074,51 @@ priv fn update_handle_body(
     if os is .Windows {
         let repo = match toolchain_release_repo(info.version) {
             Result.Ok(r) => r,
-            Result.Err(msg) => return ("blood: $msg\n", 2u8),
+            Result.Err(msg) => return ("plasma: $msg\n", 2u8),
         }
         let guidance = match update_win_install_instructions(info.version, repo, info.sha256, self_exe, tc_root) {
             Result.Ok(g) => g,
-            Result.Err(msg) => return ("blood: $msg\n", 2u8),
+            Result.Err(msg) => return ("plasma: $msg\n", 2u8),
         }
         let skipped = update_skipped_notes_line(current_ver, info.version, repo)
-        return ("blood $current_ver -> ${info.version}\nNotes: $notes\n$skipped$guidance", 0u8)
+        return ("plasma $current_ver -> ${info.version}\nNotes: $notes\n$skipped$guidance", 0u8)
     }
     if tc_root == "" {
-        return ("blood: cannot determine toolchain directory (HOME/LOCALAPPDATA is unset)\n", 2u8)
+        return ("plasma: cannot determine toolchain directory (HOME/LOCALAPPDATA is unset)\n", 2u8)
     }
     let clean_root = match tc_normalize_root_path(tc_root) {
         Result.Ok(r) => r,
-        Result.Err(msg) => return ("blood: $msg\n", 2u8),
+        Result.Err(msg) => return ("plasma: $msg\n", 2u8),
     }
     match tc_check_root_not_symlink(clean_root) {
         Result.Ok(()) => {}
-        Result.Err(msg) => return ("blood: $msg\n", 2u8),
+        Result.Err(msg) => return ("plasma: $msg\n", 2u8),
     }
     let resolved_opt = provide { std.sys.SystemFs } { (try std.sys.Fs.resolve(clean_root)).ok() }
     let Option.Some(resolved_root) = resolved_opt else {
-        return ("blood: refusing to update '$self_exe' because toolchain root '$tc_root' cannot be resolved\n", 2u8)
+        return ("plasma: refusing to update '$self_exe' because toolchain root '$tc_root' cannot be resolved\n", 2u8)
     }
     if !update_is_managed_install_for(PathStyle.Posix, self_exe, resolved_root) {
-        return ("blood: refusing to update '$self_exe' because it is not a managed install under '$tc_root/toolchains/' (update via your package manager or rebuild from source)\n", 2u8)
+        return ("plasma: refusing to update '$self_exe' because it is not a managed install under '$tc_root/toolchains/' (update via your package manager or rebuild from source)\n", 2u8)
     }
     let repo = match toolchain_release_repo(info.version) {
         Result.Ok(r) => r,
-        Result.Err(msg) => return ("blood: $msg\n", 2u8),
+        Result.Err(msg) => return ("plasma: $msg\n", 2u8),
     }
     match toolchain_install_verified(clean_root, info.version, repo, Option<str>.Some(info.sha256.clone()), false) {
         Result.Ok(_) => {}
-        Result.Err(msg) => return ("blood: $msg\n", 2u8),
+        Result.Err(msg) => return ("plasma: $msg\n", 2u8),
     }
     match toolchain_set_default(clean_root, info.version) {
         Result.Ok(()) => {}
-        Result.Err(msg) => return ("blood: $msg\n", 2u8),
+        Result.Err(msg) => return ("plasma: $msg\n", 2u8),
     }
     match etag {
         Option.Some(et) => update_write_cached_etag(clean_root, info.version, base_url, et),
         Option.None => {}
     }
     let skipped = update_skipped_notes_line(current_ver, info.version, repo)
-    let out = "blood $current_ver -> ${info.version}\nNotes: $notes\n$skipped"
+    let out = "plasma $current_ver -> ${info.version}\nNotes: $notes\n$skipped"
     out.push(update_release_docs_lines(clean_root, info.version, host_path_style()))
     match update_read_manifest_pin(cwd) {
         Result.Ok(Option.Some(pair)) => {
@@ -1142,7 +1142,7 @@ priv fn update_handle_body(
     (out, 0u8)
 }
 
-/// Execute blood update [--check] [--offline] for the running compiler process.
+/// Execute plasma update [--check] [--offline] for the running compiler process.
 pub fn toolchain_update_exec(check_only: bool, offline: bool) -> (str, u8) needs { std.os.Libc } {
     let os = std.os.target()
     let cpu = if os is .Windows { Option.Some(windows_host_cpu()) } else { std.os.host_arch_raw() }
@@ -1178,24 +1178,24 @@ priv fn toolchain_update_exec_with_cpu(
     cpu: Option<std.os.CpuArch>,
 ) -> (str, u8) needs { std.os.Libc } {
     if offline || env_switch_on(env_text(TOOLCHAIN_OFFLINE_ENV)) {
-        return ("blood: cannot check for updates while offline (--offline or BLOOD_OFFLINE=1)\n", 2u8)
+        return ("plasma: cannot check for updates while offline (--offline or BLOOD_OFFLINE=1)\n", 2u8)
     }
     let target_key = match update_target_key_for(os, cpu) {
         Option.Some(k) => k,
-        Option.None => return ("blood: no prebuilt Blood release for this host platform\n", 2u8),
+        Option.None => return ("plasma: no prebuilt Blood release for this host platform\n", 2u8),
     }
     let base_url = match update_release_base_url(env_text(UPDATE_RELEASE_URL_ENV)) {
         Result.Ok(u) => u,
-        Result.Err(msg) => return ("blood: $msg\n", 2u8),
+        Result.Err(msg) => return ("plasma: $msg\n", 2u8),
     }
     let cached_etag = update_read_cached_etag(tc_root, current_ver, base_url)
     let fetched = match update_fetch_manifest(base_url, current_ver, cached_etag) {
         Result.Ok(f) => f,
-        Result.Err(msg) => return ("blood: $msg\n", 2u8),
+        Result.Err(msg) => return ("plasma: $msg\n", 2u8),
     }
     match fetched {
-        UpdateFetch.NotModified => ("blood $current_ver is up to date\n", 0u8),
-        UpdateFetch.NotPublished => ("blood: no stable release is published yet\n", 2u8),
+        UpdateFetch.NotModified => ("plasma $current_ver is up to date\n", 0u8),
+        UpdateFetch.NotPublished => ("plasma: no stable release is published yet\n", 2u8),
         UpdateFetch.Body { text, etag } => update_handle_body(check_only, current_ver, self_exe, tc_root, base_url, cwd, os, target_key, text, etag),
     }
 }

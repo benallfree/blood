@@ -36,7 +36,7 @@ test "rewrite CLI parses valid flags, hints, and rejects invalid combinations" {
     assert help.contains("explicit-visibility") && help.contains("reserved") && help.contains("one-shot")
     assert help.contains("relative directory inside the workspace")
     assert unknown_verb_hint("migrate") is .Some(h) && h.contains("(--to VERSION | --pass NAME | RULES.blood)")
-    assert unknown_verb_hint("upgrade") is .Some(h) && h.contains("blood update") && h.contains("blood rewrite --to VERSION")
+    assert unknown_verb_hint("upgrade") is .Some(h) && h.contains("plasma update") && h.contains("plasma rewrite --to VERSION")
     assert unknown_verb_hint("fix") is .Some(h) && h.contains("blood lint --fix")
     let old_fix = blood.diag_fix(blood.Diag { code: .OldSyntax, site: .Whole, args: [] })
     assert old_fix.contains("blood rewrite --list") && old_fix.contains("blood guide upgrading")

@@ -88,7 +88,7 @@ test "pkg_locked_symbols_cache rejects relative cache roots and stripped env use
         let stage = blood.digest("blood.test.pkg-stage", "stage")
         // POSIX: only `/...` is accepted.
         assert pkg_locked_symbols_cache_for(std.path.PathFlavor.Posix, "", stage, false) is Option.None
-        assert pkg_locked_symbols_cache_for(std.path.PathFlavor.Posix, "./.cache/blood/pkgs", stage, false) is Option.None
+        assert pkg_locked_symbols_cache_for(std.path.PathFlavor.Posix, "./.cache/plasma/pkgs", stage, false) is Option.None
         assert pkg_locked_symbols_cache_for(std.path.PathFlavor.Posix, "rel/cache", stage, false) is Option.None
         assert pkg_locked_symbols_cache_for(std.path.PathFlavor.Posix, "\\\\srv\\share\\pkgs", stage, false) is Option.None
         assert pkg_locked_symbols_cache_for(std.path.PathFlavor.Posix, "\\cache", stage, false) is Option.None
@@ -102,7 +102,7 @@ test "pkg_locked_symbols_cache rejects relative cache roots and stripped env use
 
         // Windows: drive-absolute and UNC roots are accepted; bare-rooted and relative roots are rejected.
         assert pkg_locked_symbols_cache_for(std.path.PathFlavor.Windows, "", stage, false) is Option.None
-        assert pkg_locked_symbols_cache_for(std.path.PathFlavor.Windows, "./.cache/blood/pkgs", stage, false) is Option.None
+        assert pkg_locked_symbols_cache_for(std.path.PathFlavor.Windows, "./.cache/plasma/pkgs", stage, false) is Option.None
         assert pkg_locked_symbols_cache_for(std.path.PathFlavor.Windows, "C:rel", stage, false) is Option.None
         assert pkg_locked_symbols_cache_for(std.path.PathFlavor.Windows, "\\cache", stage, false) is Option.None
         assert pkg_locked_symbols_cache_for(std.path.PathFlavor.Windows, "/cache", stage, false) is Option.None

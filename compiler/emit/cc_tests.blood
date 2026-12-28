@@ -877,9 +877,9 @@ test "emit_host_obj_cache_select honors opt-outs, explicit paths, and cache-root
     assert emit_host_obj_cache_select("/var/cache/blood/objs", home_env) is .Override("/var/cache/blood/objs")
     assert emit_host_obj_cache_select("/var/cache/blood/objs/", home_env) is .Override("/var/cache/blood/objs")
     assert emit_host_obj_cache_select(" /var/cache/blood/objs/ ", home_env) is .Invalid
-    assert emit_host_obj_cache_select("", home_env) is .Default { dir: "/home/user/.cache/blood/objs", .. }
-    assert emit_host_obj_cache_select("", blood.host.CacheEnv { home: "/home/user/" }) is .Default { dir: "/home/user/.cache/blood/objs", .. }
-    assert emit_host_obj_cache_select("", blood.host.CacheEnv { xdg_cache_home: "/xdg", home: "/home/user" }) is .Default { dir: "/xdg/blood/objs", .. }
+    assert emit_host_obj_cache_select("", home_env) is .Default { dir: "/home/user/.cache/plasma/objs", .. }
+    assert emit_host_obj_cache_select("", blood.host.CacheEnv { home: "/home/user/" }) is .Default { dir: "/home/user/.cache/plasma/objs", .. }
+    assert emit_host_obj_cache_select("", blood.host.CacheEnv { xdg_cache_home: "/xdg", home: "/home/user" }) is .Default { dir: "/xdg/plasma/objs", .. }
     assert emit_host_obj_cache_select("", blood.host.CacheEnv { cache_dir: "/custom/blood", xdg_cache_home: "/xdg", home: "/home/user" }) is .Default { dir: "/custom/blood/objs", .. }
     assert emit_host_obj_cache_select("", blood.host.CacheEnv { home: "rel/home" }) is .Disabled
     assert emit_host_obj_cache_select("", blood.host.CacheEnv {}) is .Disabled
@@ -1808,15 +1808,15 @@ test "Windows x86-64 defaults to -march=x86-64-v3 + -fms-runtime-lib=dll, honors
     assert win_rel[0] == "-O3" && win_rel.contains("-flto=thin") && win_rel.contains("-march=x86-64-v3") && win_rel.contains("-fms-runtime-lib=dll") && !win_rel.contains("-fPIC")
     assert win_rel[win_rel.len() - 1] == "--target=x86_64-pc-windows-msvc"
 
-    assert emit_host_obj_cache_select("", blood.host.CacheEnv { flavor: .Windows, local_app_data: "C:\\Users\\dev\\AppData\\Local\\", user_profile: "C:\\Users\\dev", home: "/home/dev" }) is .Default { dir: "C:\\Users\\dev\\AppData\\Local\\blood\\cache\\objs", .. }
-    assert emit_host_obj_cache_select("", blood.host.CacheEnv { flavor: .Windows, user_profile: "C:\\Users\\dev\\", home: "/home/dev" }) is .Default { dir: "C:\\Users\\dev\\.cache\\blood\\objs", .. }
+    assert emit_host_obj_cache_select("", blood.host.CacheEnv { flavor: .Windows, local_app_data: "C:\\Users\\dev\\AppData\\Local\\", user_profile: "C:\\Users\\dev", home: "/home/dev" }) is .Default { dir: "C:\\Users\\dev\\AppData\\Local\\plasma\\cache\\objs", .. }
+    assert emit_host_obj_cache_select("", blood.host.CacheEnv { flavor: .Windows, user_profile: "C:\\Users\\dev\\", home: "/home/dev" }) is .Default { dir: "C:\\Users\\dev\\.cache\\plasma\\objs", .. }
     assert emit_host_obj_cache_select("", blood.host.CacheEnv { flavor: .Windows, home: "/home/dev" }) is .Disabled
-    assert emit_host_obj_cache_select("", blood.host.CacheEnv { flavor: .Windows, home: "C:\\Users\\dev" }) is .Default { dir: "C:\\Users\\dev\\.cache\\blood\\objs", .. }
+    assert emit_host_obj_cache_select("", blood.host.CacheEnv { flavor: .Windows, home: "C:\\Users\\dev" }) is .Default { dir: "C:\\Users\\dev\\.cache\\plasma\\objs", .. }
     assert emit_host_obj_cache_select("0", blood.host.CacheEnv { flavor: .Windows, local_app_data: "C:\\Users\\dev\\AppData\\Local", user_profile: "C:\\Users\\dev", home: "/home/dev" }) is .Disabled
     assert emit_host_obj_cache_select("off", blood.host.CacheEnv { flavor: .Windows, local_app_data: "C:\\Users\\dev\\AppData\\Local", user_profile: "C:\\Users\\dev", home: "/home/dev" }) is .Disabled
     assert emit_host_obj_cache_select(" none ", blood.host.CacheEnv { flavor: .Windows, local_app_data: "C:\\Users\\dev\\AppData\\Local", user_profile: "C:\\Users\\dev", home: "/home/dev" }) is .Disabled
     assert emit_host_obj_cache_select("C:\\cache\\objs\\", blood.host.CacheEnv { flavor: .Windows, local_app_data: "C:\\LA" }) is .Override("C:\\cache\\objs")
-    assert emit_host_obj_cache_select("", blood.host.CacheEnv { flavor: .Posix, local_app_data: "C:\\LA", user_profile: "C:\\UP", home: "/home/dev" }) is .Default { dir: "/home/dev/.cache/blood/objs", .. }
+    assert emit_host_obj_cache_select("", blood.host.CacheEnv { flavor: .Posix, local_app_data: "C:\\LA", user_profile: "C:\\UP", home: "/home/dev" }) is .Default { dir: "/home/dev/.cache/plasma/objs", .. }
 
     provide { std.os.Libc } {
         let dir = blood.drive_core.scratch_work_dir("cc-win-resolve")?
@@ -7281,7 +7281,7 @@ test "emit_thinlto_cache_dir names the shared partition and link_plan_for resets
 }
 
 test "emit_thinlto_hc_valid accepts absolute managed roots and rejects roots, traversal, .blood, and Windows non-drive-abs forms" {
-    assert emit_thinlto_hc_valid(std.path.PathFlavor.Posix, "/home/user/.cache/blood/objs")
+    assert emit_thinlto_hc_valid(std.path.PathFlavor.Posix, "/home/user/.cache/plasma/objs")
     assert !emit_thinlto_hc_valid(std.path.PathFlavor.Posix, "")
     assert !emit_thinlto_hc_valid(std.path.PathFlavor.Posix, "   ")
     assert !emit_thinlto_hc_valid(std.path.PathFlavor.Posix, "relative/dir")
@@ -7298,7 +7298,7 @@ test "emit_thinlto_hc_valid accepts absolute managed roots and rejects roots, tr
     assert !emit_thinlto_hc_valid(std.path.PathFlavor.Posix, "/a/./b")
     assert !emit_thinlto_hc_valid(std.path.PathFlavor.Posix, "/a\0b")
     let w = std.path.PathFlavor.Windows
-    assert emit_thinlto_hc_valid(w, "C:\\Users\\u\\AppData\\Local\\blood\\cache\\objs")
+    assert emit_thinlto_hc_valid(w, "C:\\Users\\u\\AppData\\Local\\plasma\\cache\\objs")
     assert !emit_thinlto_hc_valid(w, "C:\\")
     assert !emit_thinlto_hc_valid(w, "C:rel")
     assert !emit_thinlto_hc_valid(w, "C:")
@@ -7314,7 +7314,7 @@ test "emit_thinlto_hc_valid accepts absolute managed roots and rejects roots, tr
     assert !emit_thinlto_hc_valid(w, "C:\\a\\...\\b")
     assert emit_thinlto_is_forbidden_root_for(std.path.PathFlavor.Posix, false, "/tmp", [])
     assert emit_thinlto_is_forbidden_root_for(std.path.PathFlavor.Posix, false, "/Users/alice", ["/Users/alice"])
-    assert !emit_thinlto_is_forbidden_root_for(std.path.PathFlavor.Posix, false, "/Users/alice/.cache/blood/objs", ["/Users/alice"])
+    assert !emit_thinlto_is_forbidden_root_for(std.path.PathFlavor.Posix, false, "/Users/alice/.cache/plasma/objs", ["/Users/alice"])
     assert emit_thinlto_is_forbidden_root_for(std.path.PathFlavor.Posix, true, "/TMP", [])
     if std.os.macos() {
         assert !emit_thinlto_hc_valid(std.path.PathFlavor.Posix, "/TMP")

@@ -1,4 +1,4 @@
-/// Unit tests for `blood toolchain` install, SHA-256 verification, list, default, use, and auto-install policy.
+/// Unit tests for `plasma toolchain` install, SHA-256 verification, list, default, use, and auto-install policy.
 namespace blood.drive_core;
 
 priv fn tcm_write(path: str, text: str) needs { std.os.Libc } fails { std.sys.IoError } {
@@ -77,7 +77,7 @@ test "toolchain_repo_slug_ok and release repo precedence" {
         host_unsetenv(TOOLCHAIN_REPO_ENV)
         host_unsetenv(TOOLCHAIN_RELEASE_REPO_ALIAS_ENV)
         assert toolchain_release_repo("0.0.25") == Result.Ok("anomalyco/blood")
-        assert toolchain_release_repo("0.0.25-plasma.1") == Result.Ok("benallfree/blood")
+        assert toolchain_release_repo("0.0.25-plasma.1") == Result.Ok("bloodhq/plasma")
         assert toolchain_release_repo(blood.BLOOD_VERSION) == Result.Ok(TOOLCHAIN_DEFAULT_REPO)
 
         host_setenv(TOOLCHAIN_RELEASE_REPO_ALIAS_ENV, "org/alias-repo")
@@ -97,6 +97,15 @@ test "toolchain_bin_path joins roots without doubling a leading separator" {
     assert toolchain_bin_path("/opt/tc/", "0.0.99") == "/opt/tc/toolchains/v0.0.99/$suffix"
     assert toolchain_bin_path("/opt/tc", "0.0.99") == "/opt/tc/toolchains/v0.0.99/$suffix"
     assert toolchain_bin_path("", "0.0.99") == "toolchains/v0.0.99/$suffix"
+}
+
+test "a Plasma toolchain's program and archive are named plasma, a Blood release's blood" {
+    assert toolchain_program("0.0.25") == "blood"
+    assert toolchain_program("0.0.25-plasma.1") == "plasma"
+    assert toolchain_archive_name("0.0.25", "macos-arm64") == "blood-0.0.25-macos-arm64.tar.gz"
+    assert toolchain_archive_name("0.0.25-plasma.1", "macos-arm64") == "plasma-0.0.25-plasma.1-macos-arm64.tar.gz"
+    let suffix = if std.os.target() is .Windows { "bin/plasma.exe" } else { "plasma" }
+    assert toolchain_bin_path("/opt/tc", "0.0.25-plasma.1") == "/opt/tc/toolchains/v0.0.25-plasma.1/$suffix"
 }
 
 test "toolchain directory joins preserve Windows verbatim roots and POSIX paths" {
@@ -349,6 +358,8 @@ test "toolchain_install_policy honors install mode, BLOOD_TOOLCHAIN_AUTO, and BL
         assert toolchain_exec(["install"]).1 == 2u8
         assert toolchain_exec(["list", "extra"]).1 == 2u8
         assert toolchain_exec(["default"]).1 == 2u8
+        let (stock_text, stock_code) = toolchain_exec(["default", "0.0.25"])
+        assert stock_code == 2u8 && stock_text.contains("0.0.25 is a Blood release")
         assert toolchain_exec(["use"]).1 == 2u8
     }
 }
@@ -3746,7 +3757,7 @@ test "toolchain_use_with rejects old pins and uninstalled Windows versions" {
             }
             assert msg.contains("tools/install/install.ps1 -InstallRoot")
             assert msg.contains(missing_ver)
-            assert !msg.contains("blood toolchain install")
+            assert !msg.contains("plasma toolchain install")
             assert tcm_read("$pkg_dir/package.blood")? == orig
         }
 

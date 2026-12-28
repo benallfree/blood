@@ -4158,7 +4158,7 @@ test "K2 frozen test host object cache reuses db k2-objects or ambient cache rea
             kf_make_symlink(real_target.clone(), "$probe_db/k2-objects")?
             assert k2_test_host_obj_cache(base_h, false) is .None
             std.os.remove_all("$probe_db/k2-objects")?
-            blood.drive_core.ensure_cache_dir("$fake_home/.cache/blood")?
+            blood.drive_core.ensure_cache_dir("$fake_home/.cache/plasma")?
             kf_make_symlink(real_target, ambient.clone())?
             assert k2_test_host_obj_cache(base_h, false) is .None
             std.os.remove_all(ambient.clone())?
@@ -4292,7 +4292,7 @@ test "k2_test_host_obj_cache allows symlinked ancestors above cache root and rej
         std.os.mkdir_all(fake_home)?
         blood.drive_core.host_setenv("HOME", fake_home)
         let Option.Some(ambient) = blood.emit.emit_host_obj_cache_dir() else { assert false; return }
-        assert ambient == "$fake_home/.cache/blood/objs"
+        assert ambient == "$fake_home/.cache/plasma/objs"
         let base_h = K2TestHost { db: "", frozen: true, ..kp_host()? }
 
         // $db/k2-objects still checks only its leaf, so a database under .blood works.
@@ -4332,9 +4332,9 @@ test "k2_test_host_obj_cache allows symlinked ancestors above cache root and rej
         assert k2_test_host_obj_cache(base_h, false) == .Some(ambient.clone())
 
         // A .blood segment in HOME's ambient cache root is rejected even when real.
-        blood.drive_core.ensure_cache_dir("$hidden_db/.cache/blood/objs")?
+        blood.drive_core.ensure_cache_dir("$hidden_db/.cache/plasma/objs")?
         blood.drive_core.host_setenv("HOME", hidden_db)
-        assert blood.emit.emit_host_obj_cache_dir() == .Some("$hidden_db/.cache/blood/objs")
+        assert blood.emit.emit_host_obj_cache_dir() == .Some("$hidden_db/.cache/plasma/objs")
         assert k2_test_host_obj_cache(base_h, false) is .None
         blood.drive_core.host_setenv("HOME", fake_home)
 
@@ -4350,7 +4350,7 @@ test "k2_test_host_obj_cache allows symlinked ancestors above cache root and rej
         blood.drive_core.ensure_cache_dir("$fake_home/.cache")?
         let real_blood = "$dir/real-blood"
         blood.drive_core.ensure_cache_dir("$real_blood/objs")?
-        kf_make_symlink(real_blood, "$fake_home/.cache/blood")?
+        kf_make_symlink(real_blood, "$fake_home/.cache/plasma")?
         assert k2_test_host_obj_cache(base_h, false) is .None
         assert !k2_valid_ambient_host_obj_cache(ambient)
     }
@@ -4381,7 +4381,7 @@ test "k2_test_checkout_with_replays attaches std proofs" {
         let want_cache_root = if std.path.host_flavor() is .Windows {
             std.path.join_in(.Windows, std.path.join_in(.Windows, cache_home, "blood"), "cache")
         } else {
-            "$cache_home/blood"
+            "$cache_home/plasma"
         }
         let cache_root = cli_user_cache_dir()
         assert cache_root == want_cache_root

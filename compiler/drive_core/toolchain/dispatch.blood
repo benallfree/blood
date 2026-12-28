@@ -3,7 +3,7 @@
 /// Runs at the top of `blood.drive.main()` immediately after the internal worker and daemon fast paths,
 /// before opening any store. Resolves the desired `X.Y.Z` compiler version from
 /// `BLOOD_TOOLCHAIN` or the enclosing root `workspace.blood` (else standalone `package.blood`),
-/// locates `~/.blood/toolchains/v<ver>/blood` (or `%LOCALAPPDATA%/Blood/toolchains/v<ver>/bin/blood.exe`),
+/// locates `~/.plasma/toolchains/v<ver>/plasma` (or `%LOCALAPPDATA%/Plasma/toolchains/v<ver>/bin/plasma.exe`),
 /// sets `BLOOD_TOOLCHAIN_ACTIVE=1` (which descendant `blood` processes inherit so they stay on the
 /// dispatched toolchain and never recurse), unsets any inherited path-valued `BLOOD_STD_STORE`
 /// (preserving blank and `env_value_disabled` values `0`/`off`/`none`), and execs the target binary.
@@ -20,12 +20,12 @@
 /// non-blank `BLOOD_TOOLCHAIN_AUTO` value, `BLOOD_OFFLINE=1`, `--offline`, or `--frozen` always
 /// fails closed.
 ///
-/// `blood --version` and `blood -V` (in pre-verb position) still exec a complete local install of
+/// `plasma --version` and `plasma -V` (in pre-verb position) still exec a complete local install of
 /// the selected toolchain when present, never prompt or download, and run in place silently when
 /// a manifest pin is missing, incomplete, below `OLDEST_CHECKOUT_PIN`, or has no valid toolchain
-/// root directory. `blood lsp` follows the same rule, printing a notice on stderr instead of
+/// root directory. `plasma lsp` follows the same rule, printing a notice on stderr instead of
 /// prompting or downloading so stdout stays clean. Invalid or duplicate manifest pins and missing
-/// explicit `BLOOD_TOOLCHAIN` overrides still fail closed for both. `blood rewrite --to` runs in
+/// explicit `BLOOD_TOOLCHAIN` overrides still fail closed for both. `plasma rewrite --to` runs in
 /// place on the invoked binary for manifest pins at or above `OLDEST_CHECKOUT_PIN` that are
 /// strictly older than the invoked binary (so upgrades do not exec an older pinned compiler);
 /// newer manifest pins, pins below `OLDEST_CHECKOUT_PIN`, and explicit `BLOOD_TOOLCHAIN`
@@ -92,13 +92,13 @@ priv enum ToolchainDispatchPlan {
 priv fn toolchain_root_dir_for(flavor: std.path.PathFlavor, raw: str) -> str {
     let .Some(clean) = blood.host.cache_override_dir(flavor, raw) else { return "" }
     let leaf = match flavor {
-        .Windows => "Blood"
-        .Posix => ".blood"
+        .Windows => "Plasma"
+        .Posix => ".plasma"
     }
     std.path.join_in(flavor, clean, leaf)
 }
 
-/// Root directory holding installed Blood toolchains (`~/.blood` on POSIX, `%LOCALAPPDATA%\Blood`
+/// Root directory holding installed Blood toolchains (`~/.plasma` on POSIX, `%LOCALAPPDATA%\Plasma`
 /// on Windows). Returns `""` when the platform home variable is unset, empty, or invalid.
 pub fn toolchain_root_dir() -> str needs { std.os.Libc } {
     if std.os.target() is .Windows {
@@ -116,9 +116,9 @@ priv fn toolchain_bin_path_for(style: PathStyle, root: str, ver: str) -> str {
     }
     let version_dir = tc_version_dir_for(style, clean, ver)
     if style is PathStyle.Windows {
-        join_root_rel_for(version_dir, "bin/blood.exe", style)
+        join_root_rel_for(version_dir, "bin/${toolchain_program(ver)}.exe", style)
     } else {
-        join_root_rel_for(version_dir, "blood", style)
+        join_root_rel_for(version_dir, toolchain_program(ver), style)
     }
 }
 
@@ -288,7 +288,7 @@ priv fn toolchain_missing_message_for(
         .Prompt => "$TOOLCHAIN_AUTO_ENV=1 or $TOOLCHAIN_ENV=local"
         .Deny | .Auto => "$TOOLCHAIN_ENV=local"
     }
-    let head = "toolchain $version is not installed; run `blood toolchain install $version`"
+    let head = "toolchain $version is not installed; run `plasma toolchain install $version`"
     "$head (or set $override_hint)"
 }
 
@@ -297,7 +297,7 @@ priv fn toolchain_missing_message(version: str, policy: ToolchainInstallPolicy) 
     toolchain_missing_message_for(std.os.target(), version, policy)
 }
 
-/// Run-in-place notice for `blood lsp` when a manifest-pinned toolchain is not installed on `os`.
+/// Run-in-place notice for `plasma lsp` when a manifest-pinned toolchain is not installed on `os`.
 priv fn toolchain_lsp_missing_notice_for(
     os: std.os.Os,
     version: str,
@@ -308,7 +308,7 @@ priv fn toolchain_lsp_missing_notice_for(
         let cmd = tc_win_install_command(version)
         return "$head (install it with `$cmd`)"
     }
-    "$head (run `blood toolchain install $version` to install it)"
+    "$head (run `plasma toolchain install $version` to install it)"
 }
 
 @derive(Copy)
@@ -450,7 +450,7 @@ priv fn toolchain_run_exec(bin: str, args: Vec<str>, unset_std_store: bool) -> O
     let child_env = match (try toolchain_dispatch_env(move base, unset_std_store)) {
         Result.Ok(env) => env
         Result.Err(_) => {
-            let _ = try std.os.eprint("blood: failed to construct toolchain dispatch environment\n")
+            let _ = try std.os.eprint("plasma: failed to construct toolchain dispatch environment\n")
             return Option<u8>.Some(2u8)
         }
     }
@@ -467,7 +467,7 @@ priv fn toolchain_auto_install_notice(version: str, source: ToolchainPinSource) 
         .Env => "requested by $TOOLCHAIN_ENV"
         .Manifest { path } => "pinned by ${toolchain_display_path(path)}"
     }
-    "blood: toolchain $version $why; auto-installing (set $TOOLCHAIN_AUTO_ENV=0 or $TOOLCHAIN_ENV=local to skip)\n"
+    "plasma: toolchain $version $why; auto-installing (set $TOOLCHAIN_AUTO_ENV=0 or $TOOLCHAIN_ENV=local to skip)\n"
 }
 
 /// Format the stderr prompt asking whether to download and run `version`.
@@ -524,7 +524,7 @@ priv fn toolchain_confirm_install(prompt_text: str) -> bool needs { std.sys.Stdi
 }
 
 priv fn toolchain_fail(message: str) -> Option<u8> {
-    provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln("blood: $message") }
+    provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln("plasma: $message") }
     .Some(2)
 }
 
@@ -559,7 +559,7 @@ pub fn toolchain_maybe_dispatch(args: Vec<str>, install: ToolchainInstallMode = 
     match toolchain_plan_dispatch(mut disk, ".", args, env_tc, env_active, env_std, tc_root, blood.BLOOD_VERSION, policy) {
         .RunInPlace { notice } => {
             if notice is .Some(message) {
-                provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln("blood: $message") }
+                provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln("plasma: $message") }
             }
             .None
         }

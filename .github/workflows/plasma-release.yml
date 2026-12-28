@@ -1,11 +1,13 @@
-name: Release this fork
+name: Release Plasma
 
-# Builds this fork's archives for macOS, Linux and Windows on GitHub's standard runners. Blood's own
-# release workflow (compiler-release.yml) uses paid runners and publishes to Blood's release service.
+# Builds the archives of Plasma, this fork of Blood, for macOS, Linux and Windows on GitHub's
+# standard runners. Blood's own release workflow (compiler-release.yml) uses paid runners and
+# publishes to Blood's release service.
 #
 # With `publish` on, it also tags the commit v<BLOOD_VERSION> and creates the GitHub release. It
 # refuses to publish from any branch except main, or over an existing tag. Afterwards, commit the
-# release's stable.json to releases/channel/blood/cli/ on main, and blood-plasma.rb to the tap.
+# release's stable.json to releases/channel/plasma/cli/ on main, plasma.rb to
+# bloodhq/homebrew-tap and plasma.json to bloodhq/scoop-bucket.
 
 on:
   workflow_dispatch:
@@ -53,7 +55,7 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "prev_tag=$(jq -er .tag .github/release/seed.json)" >> "$GITHUB_OUTPUT"
-          echo "Blood $version" >> "$GITHUB_STEP_SUMMARY"
+          echo "Plasma $version" >> "$GITHUB_STEP_SUMMARY"
 
   macos:
     needs: plan
@@ -78,7 +80,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: archive-macos
-          path: ${{ runner.temp }}/dist/blood-*.tar.gz
+          path: ${{ runner.temp }}/dist/plasma-*.tar.gz
           compression-level: 0
           if-no-files-found: error
 
@@ -120,13 +122,13 @@ jobs:
       - name: Run the archive on the oldest supported glibc
         run: |
           set -euo pipefail
-          archive=$(basename "$RUNNER_TEMP"/scratch/dist/blood-*-linux-x86_64.tar.gz)
+          archive=$(basename "$RUNNER_TEMP"/scratch/dist/plasma-*-linux-x86_64.tar.gz)
           docker run --rm --network none -v "$RUNNER_TEMP/scratch/dist:/dist:ro" -v "$GITHUB_WORKSPACE:/workspace:ro" \
             "$OLDEST_IMAGE" sh /workspace/tools/smoke-linux-compiler-release.sh "/dist/$archive" "${{ needs.plan.outputs.version }}"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: archive-linux
-          path: ${{ runner.temp }}/scratch/dist/blood-*.tar.gz
+          path: ${{ runner.temp }}/scratch/dist/plasma-*.tar.gz
           compression-level: 0
           if-no-files-found: error
 
@@ -193,7 +195,11 @@ jobs:
           $dir = Join-Path $env:RUNNER_TEMP "seed-download"
           gh release download $env:SEED_TAG --repo $env:UPSTREAM --pattern $zip --pattern SHA256SUMS.txt --dir $dir
           if ($LASTEXITCODE -ne 0) { throw "seed download failed" }
-          pwsh -NoProfile -File tools/install/install.ps1 -ArchivePath (Join-Path $dir $zip) -ChecksumsPath (Join-Path $dir "SHA256SUMS.txt") `
+          # The seed is a Blood release, so Blood's own installer unpacks it.
+          $installer = Join-Path $dir "install.ps1"
+          curl.exe -fsSL --retry 3 -o $installer "https://raw.githubusercontent.com/$($env:UPSTREAM)/$($env:SEED_TAG)/tools/install/install.ps1"
+          if ($LASTEXITCODE -ne 0) { throw "seed installer download failed" }
+          pwsh -NoProfile -File $installer -ArchivePath (Join-Path $dir $zip) -ChecksumsPath (Join-Path $dir "SHA256SUMS.txt") `
             -InstallRoot (Join-Path $env:RUNNER_TEMP "seed") -NoPathUpdate -SkipDoctor
           if ($LASTEXITCODE -ne 0) { throw "seed install failed" }
       - name: Stage the sources and the previous signatures
@@ -212,7 +218,7 @@ jobs:
           sh tools/stage-compiler-share.sh --fetch-prev --tag "${{ needs.plan.outputs.prev_tag }}" \
             --repo "$GITHUB_WORKSPACE" --gh-repo "$UPSTREAM" --out "$temp/prev-sigs" --allow-missing
       # The seed builds the compiler, that compiler builds itself, and the second one ships.
-      - name: Build the compiler, its standard library and blood-dev
+      - name: Build the compiler, its standard library and plasma-dev
         env:
           BLOOD_STD_STORE: "0"
         run: |
@@ -226,51 +232,51 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "$Label failed ($LASTEXITCODE)" }
           }
           Build "stage 1" "ws" "db1" (Join-Path $t "seed\bin\blood.exe") @("blood.drive.main", "-o", (Join-Path $t "blood1.exe"))
-          Build "stage 2" "ws" "db2" (Join-Path $t "blood1.exe") @("blood.drive.main", "-o", (Join-Path $t "blood.exe"))
-          Build "standard library" "ws" "db2" (Join-Path $t "blood.exe") @("--std-store", (Join-Path $t "std-store"))
-          Build "blood-dev" "bdev" "db3" (Join-Path $t "blood.exe") @("bdev.main", "-o", (Join-Path $t "blood-dev.exe"))
+          Build "stage 2" "ws" "db2" (Join-Path $t "blood1.exe") @("blood.drive.main", "-o", (Join-Path $t "plasma.exe"))
+          Build "standard library" "ws" "db2" (Join-Path $t "plasma.exe") @("--std-store", (Join-Path $t "std-store"))
+          Build "plasma-dev" "bdev" "db3" (Join-Path $t "plasma.exe") @("bdev.main", "-o", (Join-Path $t "plasma-dev.exe"))
       - name: Stage the shipped docs
         shell: bash
         run: |
           set -euo pipefail
           temp=$(cygpath -u "$RUNNER_TEMP")
-          sh tools/stage-compiler-share.sh --stage --root "$GITHUB_WORKSPACE" --version "${VERSION%%-*}" --bdev "$temp/blood-dev.exe" \
+          sh tools/stage-compiler-share.sh --stage --root "$GITHUB_WORKSPACE" --version "${VERSION%%-*}" --bdev "$temp/plasma-dev.exe" \
             --share-out "$temp/share" --readme-out "$temp/README.md" --prev-dir "$temp/prev-sigs"
       - name: Package, install and run
         run: |
           $ErrorActionPreference = 'Stop'
           $t = $env:RUNNER_TEMP
           $dist = Join-Path $t "dist"
-          pwsh -NoProfile -File tools/install/package-windows.ps1 -Version $env:VERSION -BloodExe (Join-Path $t "blood.exe") `
-            -BdevExe (Join-Path $t "blood-dev.exe") -StdStoreDir (Join-Path $t "std-store") -ReadmePath (Join-Path $t "README.md") `
+          pwsh -NoProfile -File tools/install/package-windows.ps1 -Version $env:VERSION -BloodExe (Join-Path $t "plasma.exe") `
+            -BdevExe (Join-Path $t "plasma-dev.exe") -StdStoreDir (Join-Path $t "std-store") -ReadmePath (Join-Path $t "README.md") `
             -ShareDir (Join-Path $t "share") -OutDir $dist
           if ($LASTEXITCODE -ne 0) { throw "packaging failed" }
           $root = Join-Path $t "installed"
-          pwsh -NoProfile -File tools/install/install.ps1 -ArchivePath (Join-Path $dist "blood-$($env:VERSION)-windows-x86_64.zip") `
+          pwsh -NoProfile -File tools/install/install.ps1 -ArchivePath (Join-Path $dist "plasma-$($env:VERSION)-windows-x86_64.zip") `
             -ChecksumsPath (Join-Path $dist "SHA256SUMS.txt") -InstallRoot $root -NoPathUpdate -SkipDoctor
           if ($LASTEXITCODE -ne 0) { throw "install.ps1 failed" }
           Remove-Item Env:BLOOD_CPU
-          $blood = Join-Path $root "bin\blood.exe"
-          $banner = (& $blood --version | Out-String).Trim()
-          if (-not $banner.StartsWith("blood $($env:VERSION) ")) { throw "installed compiler reports '$banner'" }
+          $plasma = Join-Path $root "bin\plasma.exe"
+          $banner = (& $plasma --version | Out-String).Trim()
+          if (-not $banner.StartsWith("plasma $($env:VERSION) ")) { throw "installed compiler reports '$banner'" }
           Set-Location (New-Item -ItemType Directory -Path (Join-Path $t "smoke"))
-          & $blood new hello
-          if ($LASTEXITCODE -ne 0) { throw "blood new failed" }
+          & $plasma new hello
+          if ($LASTEXITCODE -ne 0) { throw "plasma new failed" }
           Set-Location hello
-          & $blood test
-          if ($LASTEXITCODE -ne 0) { throw "blood test failed" }
-          & $blood build hello.main -o hello.exe
-          if ($LASTEXITCODE -ne 0) { throw "blood build failed" }
+          & $plasma test
+          if ($LASTEXITCODE -ne 0) { throw "plasma test failed" }
+          & $plasma build hello.main -o hello.exe
+          if ($LASTEXITCODE -ne 0) { throw "plasma build failed" }
           if ((& .\hello.exe | Out-String).Trim() -ne "hello from hello") { throw "the hello program printed something else" }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: archive-windows
-          path: ${{ runner.temp }}/dist/blood-*.zip
+          path: ${{ runner.temp }}/dist/plasma-*.zip
           compression-level: 0
           if-no-files-found: error
 
   files:
-    name: Checksums, formula and update file
+    name: Checksums, formula, Scoop manifest and update file
     needs: [plan, macos, linux, windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -285,7 +291,7 @@ jobs:
           merge-multiple: true
       - run: |
           set -euo pipefail
-          (cd dist && sha256sum blood-* > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          (cd dist && sha256sum plasma-* > SHA256SUMS.txt && cat SHA256SUMS.txt)
           sh tools/fork-release-files.sh dist/SHA256SUMS.txt dist
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -320,4 +326,4 @@ jobs:
           notes="releases/plasma/v$VERSION.md"
           [ -s "$notes" ] || die "Write $notes first."
           gh release create "v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "Blood $VERSION" --notes-file "$notes"
+            --title "Plasma $VERSION" --notes-file "$notes"

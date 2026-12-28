@@ -17,13 +17,13 @@
 #   - build the sealed std-store with the new compiler (blood build --std-store);
 #   - build Release bdev.main (blood-dev) with the new compiler in a minimal workspace and separate
 #     store using the same AlmaLinux 8 sysroot wrapper, and strip it;
-#   - package the flat layout blood + blood-dev + std-store/ + share/ (0755 directories, 0644 files) +
-#     LICENSE + README.md + THIRD-PARTY-NOTICES.md + UNICODE-LICENSE.txt into blood-<version>-<target>.tar.gz (sorted members, 0/0 owners,
+#   - package the flat layout plasma + plasma-dev + std-store/ + share/ (0755 directories, 0644 files) +
+#     LICENSE + README.md + THIRD-PARTY-NOTICES.md + UNICODE-LICENSE.txt into plasma-<version>-<target>.tar.gz (sorted members, 0/0 owners,
 #     pax timestamps, gzip -n);
 #   - gate the archive with tools/check-release-tarball.sh --strict --max-glibc 2.27 (plus --aarch64-sysroot on linux-arm64), the single
 #     source for the numeric GLIBC ceiling, DT_RELR/GLIBC_ABI_DT_RELR rejection and fail-closed
 #     dynamic-ELF version checks on both blood and blood-dev;
-#   - write SHA256SUMS.txt and smoke-run the extracted blood and blood-dev.
+#   - write SHA256SUMS.txt and smoke-run the extracted plasma and plasma-dev.
 #
 # Environment:
 #   BLOOD_CLANG        clang to use (default: clang); needs ld.bfd for native non-LTO (or ld.lld for ThinLTO or linux-arm64 cross builds).
@@ -329,7 +329,7 @@ esac
 seed_version=$("$seed" --version 2>&1 | head -n 1) ||
     die "the seed compiler cannot run on this host"
 case $seed_version in
-    'blood '*) ;;
+    'blood '* | 'plasma '*) ;;
     *) die "the seed compiler --version did not start with 'blood ': $seed_version" ;;
 esac
 
@@ -399,8 +399,8 @@ if [ "$cross" = 1 ]; then
         hb_raw=$("$host_blood" --version 2>&1) || die "BLOOD_HOST_BLOOD --version failed"
         hb_ver=$(printf '%s\n' "$hb_raw" | head -n 1)
         case $hb_ver in
-            "blood $version "* | "blood $version") ;;
-            *) die "BLOOD_HOST_BLOOD printed '$hb_ver', expected blood $version ..." ;;
+            "plasma $version "* | "plasma $version") ;;
+            *) die "BLOOD_HOST_BLOOD printed '$hb_ver', expected plasma $version ..." ;;
         esac
     fi
     host_bdev=${BLOOD_HOST_BDEV:-}
@@ -692,7 +692,7 @@ run_target_clean() {
     fi
 }
 
-printf 'build-linux-compiler-release: blood %s %s\n' "$version" "$target"
+printf 'build-linux-compiler-release: plasma %s %s\n' "$version" "$target"
 printf '  seed       %s (%s, sha256 %s)\n' "$seed" "$seed_version" "$(sha256_file "$seed")"
 printf '  clang      %s (%s)\n' "$clang" "$clang_version"
 if [ "$use_lld" = 1 ]; then
@@ -897,7 +897,7 @@ if [ "$release_pgo" = 1 ]; then
         [ -e "$work/logs/cc-flags/lto-thin" ] || die "BLOOD_LTO=thin did not reach the compiler wrapper"
     fi
     chmod -R u+rwX "$work/train-db" "$work/profraw" 2>/dev/null || :
-    rm -rf "$work/bin/blood-pgo-gen" "$work/train-db" "$work/profraw" "$work/blood.profdata" "$work/home/.cache/blood/toolchain/pgo"
+    rm -rf "$work/bin/blood-pgo-gen" "$work/train-db" "$work/profraw" "$work/blood.profdata" "$work/home/.cache/blood/toolchain/pgo" "$work/home/.cache/plasma/toolchain/pgo"
 else
     printf '%s\n' '  build      seed builds Release blood.drive.main'
     if ! run_seed_build "$work/logs/compiler-build.log" "$work/bin/blood" off ""; then
@@ -914,26 +914,26 @@ built_version=$(run_target "$work/bin/blood" --version 2>&1) || die "built blood
 built_first=$(printf '%s\n' "$built_version" | head -n 1)
 printf '%s\n' "$built_version" > "$work/logs/compiler-version.log"
 case $built_first in
-    "blood $version "* | "blood $version") ;;
-    *) die "built compiler --version printed '$built_first', expected blood $version ..." ;;
+    "plasma $version "* | "plasma $version") ;;
+    *) die "built compiler --version printed '$built_first', expected plasma $version ..." ;;
 esac
 printf '  compiler   %s\n' "$built_first"
 
 stage=$work/stage
 mkdir -p "$stage" || die "cannot create staging directory"
-cp "$work/bin/blood" "$stage/blood" || die "cannot stage blood"
-chmod 0755 "$stage/blood"
-readelf -sW "$stage/blood" > "$work/tmp/blood.syms" 2>/dev/null || die "readelf -sW failed on staged blood"
-readelf -SW "$stage/blood" > "$work/tmp/blood.sects" 2>/dev/null || die "readelf -SW failed on staged blood"
+cp "$work/bin/blood" "$stage/plasma" || die "cannot stage blood"
+chmod 0755 "$stage/plasma"
+readelf -sW "$stage/plasma" > "$work/tmp/blood.syms" 2>/dev/null || die "readelf -sW failed on staged blood"
+readelf -SW "$stage/plasma" > "$work/tmp/blood.sects" 2>/dev/null || die "readelf -SW failed on staged blood"
 if grep -q '__llvm_profile_' "$work/tmp/blood.syms" || grep -q '__llvm_prf_' "$work/tmp/blood.sects"; then
     die "staged blood contains LLVM profile instrumentation"
 fi
 rm -f "$work/tmp/blood.syms" "$work/tmp/blood.sects"
-if ! "$strip_cmd" --strip-all "$stage/blood" > "$work/logs/strip.log" 2>&1; then
+if ! "$strip_cmd" --strip-all "$stage/plasma" > "$work/logs/strip.log" 2>&1; then
     cat "$work/logs/strip.log" >&2
     die "strip failed on the built compiler"
 fi
-if ! readelf -n "$stage/blood" > "$work/logs/blood-notes.log" 2>&1; then
+if ! readelf -n "$stage/plasma" > "$work/logs/blood-notes.log" 2>&1; then
     cat "$work/logs/blood-notes.log" >&2
     die "readelf -n failed on stripped compiler"
 fi
@@ -942,8 +942,8 @@ build_id_count=$(awk '/Build ID:/ { n++ } END { print n + 0 }' "$work/logs/blood
 build_id=$(awk '/Build ID:/ { print $3; exit }' "$work/logs/blood-notes.log")
 [ -n "$build_id" ] || die "stripped compiler is missing NT_GNU_BUILD_ID"
 printf '  build-id   %s\n' "$build_id"
-blood_bytes=$(wc -c < "$stage/blood" | tr -d ' ')
-readelf -SW "$stage/blood" > "$work/tmp/blood.sects" 2>/dev/null || :
+blood_bytes=$(wc -c < "$stage/plasma" | tr -d ' ')
+readelf -SW "$stage/plasma" > "$work/tmp/blood.sects" 2>/dev/null || :
 blood_text_hex=$(awk '{ for (i = 1; i <= NF; i++) if ($i == ".text") { print $(i + 4); exit } }' "$work/tmp/blood.sects")
 if [ -n "$blood_text_hex" ]; then
     blood_text_bytes=$(printf '%d' "0x$blood_text_hex" 2>/dev/null || printf '%s' "0x$blood_text_hex")
@@ -953,17 +953,17 @@ else
 fi
 printf '  size       blood %s\n' "$blood_size"
 rm -f "$work/tmp/blood.sects"
-stripped_version=$(run_target_clean "$stage/blood" --version 2>&1) ||
+stripped_version=$(run_target_clean "$stage/plasma" --version 2>&1) ||
     die "stripped blood --version failed"
 stripped_first=$(printf '%s\n' "$stripped_version" | head -n 1)
 case $stripped_first in
-    "blood $version "* | "blood $version") ;;
-    *) die "stripped compiler --version printed '$stripped_first', expected blood $version ..." ;;
+    "plasma $version "* | "plasma $version") ;;
+    *) die "stripped compiler --version printed '$stripped_first', expected plasma $version ..." ;;
 esac
 
 # The K2 seal binds the image. Strip first, then seal with the bytes in the archive.
 printf '%s\n' '  std-store  new compiler builds the sealed standard-library store'
-if ! run_target "$stage/blood" build --std-store "$stage/std-store" > "$work/logs/std-store.log" 2>&1; then
+if ! run_target "$stage/plasma" build --std-store "$stage/std-store" > "$work/logs/std-store.log" 2>&1; then
     tail -n 40 "$work/logs/std-store.log" >&2
     die "blood build --std-store failed (log: $work/logs/std-store.log)"
 fi
@@ -989,17 +989,17 @@ if [ "$cross" = 1 ] && [ -n "$host_blood" ]; then
         tail -n 40 "$work/logs/bdev-build.log" >&2
         die "blood-dev cross-build failed (log: $work/logs/bdev-build.log)"
     fi
-elif ! (cd "$bdev_src" && run_target "$stage/blood" --db "$work/bdev-db" build bdev.main -o "$work/bin/blood-dev") > "$work/logs/bdev-build.log" 2>&1; then
+elif ! (cd "$bdev_src" && run_target "$stage/plasma" --db "$work/bdev-db" build bdev.main -o "$work/bin/blood-dev") > "$work/logs/bdev-build.log" 2>&1; then
     tail -n 40 "$work/logs/bdev-build.log" >&2
     die "blood-dev build failed (log: $work/logs/bdev-build.log)"
 fi
-cp "$work/bin/blood-dev" "$stage/blood-dev" || die "cannot stage blood-dev"
-chmod 0755 "$stage/blood-dev"
-if ! "$strip_cmd" --strip-all "$stage/blood-dev" > "$work/logs/strip-bdev.log" 2>&1; then
+cp "$work/bin/blood-dev" "$stage/plasma-dev" || die "cannot stage blood-dev"
+chmod 0755 "$stage/plasma-dev"
+if ! "$strip_cmd" --strip-all "$stage/plasma-dev" > "$work/logs/strip-bdev.log" 2>&1; then
     cat "$work/logs/strip-bdev.log" >&2
     die "strip failed on the built blood-dev"
 fi
-bdev_version=$(run_target_clean "$stage/blood-dev" --version 2>&1) ||
+bdev_version=$(run_target_clean "$stage/plasma-dev" --version 2>&1) ||
     die "stripped blood-dev --version failed"
 bdev_first=$(printf '%s\n' "$bdev_version" | head -n 1)
 case $bdev_first in
@@ -1012,7 +1012,7 @@ printf '  blood-dev  %s\n' "$bdev_first"
 cp "$root/LICENSE" "$root/UNICODE-LICENSE.txt" "$root/THIRD-PARTY-NOTICES.md" "$stage/" || die "cannot stage release docs"
 chmod 0644 "$stage/LICENSE" "$stage/UNICODE-LICENSE.txt" "$stage/THIRD-PARTY-NOTICES.md"
 
-share_bdev=$stage/blood-dev
+share_bdev=$stage/plasma-dev
 if [ "$cross" = 1 ]; then
     if [ -n "$host_bdev" ]; then
         share_bdev=$host_bdev
@@ -1049,33 +1049,33 @@ if [ -n "$meta_out" ]; then
 fi
 printf '%s\n' '  share      tools/stage-compiler-share.sh --stage'
 if ! BLOOD_RELEASE_QEMU="$qemu_arm" BLOOD_RELEASE_RUN_SYSROOT="$run_sysroot" \
-    BLOOD_RELEASE_STAGE_BDEV="$stage/blood-dev" \
+    BLOOD_RELEASE_STAGE_BDEV="$stage/plasma-dev" \
     sh "$root/tools/stage-compiler-share.sh" "$@" > "$work/logs/share.log" 2>&1; then
     tail -n 40 "$work/logs/share.log" >&2
     die "stage-compiler-share failed (log: $work/logs/share.log)"
 fi
 
-archive_name="blood-$version-$target.tar.gz"
+archive_name="plasma-$version-$target.tar.gz"
 archive_tmp=$work/$archive_name
 find "$stage" -exec touch -h -d "@$epoch" {} + ||
     die "cannot normalize archive timestamps"
 tar -C "$stage" --sort=name --owner=0 --group=0 --numeric-owner --format=posix \
     --pax-option='exthdr.name=%d/PaxHeaders/%f,delete=atime,delete=ctime' \
-    -cf "$work/archive.tar" blood blood-dev std-store share LICENSE README.md THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt ||
+    -cf "$work/archive.tar" plasma plasma-dev std-store share LICENSE README.md THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt ||
     die "cannot create the release tar"
 gzip -n -9 -c "$work/archive.tar" > "$archive_tmp" || die "gzip failed on the release tar"
 rm -f "$work/archive.tar"
 
 if [ "$cross" = 1 ]; then
     printf '%s\n' "  gate       tools/check-release-tarball.sh --strict --max-glibc $max_glibc --aarch64-sysroot $run_sysroot"
-    if ! sh "$root/tools/check-release-tarball.sh" --strict --name blood --target "$target" \
+    if ! sh "$root/tools/check-release-tarball.sh" --strict --name plasma --target "$target" \
         --max-glibc "$max_glibc" --aarch64-sysroot "$run_sysroot" "$archive_tmp" > "$work/logs/gate.log" 2>&1; then
         cat "$work/logs/gate.log"
         die "the release gate rejected $archive_name (log: $work/logs/gate.log)"
     fi
 else
     printf '%s\n' "  gate       tools/check-release-tarball.sh --strict --max-glibc $max_glibc"
-    if ! sh "$root/tools/check-release-tarball.sh" --strict --name blood --target "$target" \
+    if ! sh "$root/tools/check-release-tarball.sh" --strict --name plasma --target "$target" \
         --max-glibc "$max_glibc" "$archive_tmp" > "$work/logs/gate.log" 2>&1; then
         cat "$work/logs/gate.log"
         die "the release gate rejected $archive_name (log: $work/logs/gate.log)"
@@ -1096,12 +1096,12 @@ archive_sha=$(sha256_file "$out/$archive_name")
 printf '%s  %s\n' "$archive_sha" "$archive_name" > "$out/SHA256SUMS.txt.tmp" &&
     mv "$out/SHA256SUMS.txt.tmp" "$out/SHA256SUMS.txt" || die "cannot write $out/SHA256SUMS.txt"
 
-printf '%s\n' '  smoke      extracted archive blood and blood-dev'
+printf '%s\n' '  smoke      extracted archive plasma and plasma-dev'
 if [ "$cross" = 1 ]; then
     smoke_dir=$work/smoke
     mkdir -p "$smoke_dir" || die "cannot create cross smoke directory"
     tar -xzf "$out/$archive_name" -C "$smoke_dir" || die "cannot extract $archive_name for smoke"
-    for req in blood blood-dev; do
+    for req in plasma plasma-dev; do
         [ -f "$smoke_dir/$req" ] && [ -x "$smoke_dir/$req" ] || die "archive missing executable $req"
     done
     [ -s "$smoke_dir/std-store/sysroot.k2" ] || die "archive missing std-store/sysroot.k2"
@@ -1110,22 +1110,22 @@ if [ "$cross" = 1 ]; then
     done
     (
         _sv=$(env -i PATH=/usr/bin:/bin HOME="$work/home" TMPDIR="$work/tmp" \
-            "$qemu_arm" -L "$run_sysroot" "$smoke_dir/blood" --version) || exit 1
+            "$qemu_arm" -L "$run_sysroot" "$smoke_dir/plasma" --version) || exit 1
         _sv1=$(printf '%s\n' "$_sv" | head -n 1)
-        case $_sv1 in "blood $version "* | "blood $version") ;; *) printf 'unexpected runtime blood --version: %s\n' "$_sv1"; exit 1 ;; esac
+        case $_sv1 in "plasma $version "* | "plasma $version") ;; *) printf 'unexpected runtime blood --version: %s\n' "$_sv1"; exit 1 ;; esac
         printf 'smoke (runtime): %s\n' "$_sv1"
         _sa=$(env -i PATH=/usr/bin:/bin HOME="$work/home" TMPDIR="$work/tmp" \
-            "$qemu_arm" -L "$sysroot" "$smoke_dir/blood" --version) || exit 1
+            "$qemu_arm" -L "$sysroot" "$smoke_dir/plasma" --version) || exit 1
         _sa1=$(printf '%s\n' "$_sa" | head -n 1)
-        case $_sa1 in "blood $version "* | "blood $version") ;; *) printf 'unexpected almalinux8 blood --version: %s\n' "$_sa1"; exit 1 ;; esac
+        case $_sa1 in "plasma $version "* | "plasma $version") ;; *) printf 'unexpected almalinux8 blood --version: %s\n' "$_sa1"; exit 1 ;; esac
         printf 'smoke (almalinux8): %s\n' "$_sa1"
         _sd=$(env -i PATH=/usr/bin:/bin HOME="$work/home" TMPDIR="$work/tmp" \
-            "$qemu_arm" -L "$run_sysroot" "$smoke_dir/blood-dev" --version) || exit 1
+            "$qemu_arm" -L "$run_sysroot" "$smoke_dir/plasma-dev" --version) || exit 1
         _sd1=$(printf '%s\n' "$_sd" | head -n 1)
         case $_sd1 in 'bdev '* | 'blood-dev '*) ;; *) printf 'unexpected blood-dev --version: %s\n' "$_sd1"; exit 1 ;; esac
         printf 'smoke (blood-dev): %s\n' "$_sd1"
         env -i PATH=/usr/bin:/bin HOME="$work/home" TMPDIR="$work/tmp" \
-            "$qemu_arm" -L "$run_sysroot" "$smoke_dir/blood-dev" --help >/dev/null || exit 1
+            "$qemu_arm" -L "$run_sysroot" "$smoke_dir/plasma-dev" --help >/dev/null || exit 1
     ) > "$work/logs/package-smoke.log" 2>&1 || {
         cat "$work/logs/package-smoke.log"
         die "packaged archive cross-smoke failed (log: $work/logs/package-smoke.log)"
@@ -1138,7 +1138,7 @@ else
     cat "$work/logs/package-smoke.log"
 fi
 
-printf '\nbuild-linux-compiler-release: blood %s %s is ready\n' "$version" "$target"
+printf '\nbuild-linux-compiler-release: plasma %s %s is ready\n' "$version" "$target"
 printf '  archive    %s\n' "$out/$archive_name"
 printf '  sha256     %s\n' "$archive_sha"
 printf '  glibc      %s\n' "$glibc_check"

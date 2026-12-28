@@ -1,20 +1,31 @@
-/// Toolchain installation, listing, default switching, and manifest pinning (`blood toolchain`).
+/// Toolchain installation, listing, default switching, and manifest pinning (`plasma toolchain`).
 ///
-/// Layout under `~/.blood` (POSIX) or `%LOCALAPPDATA%/Blood` (Windows):
+/// Layout under `~/.plasma` (POSIX) or `%LOCALAPPDATA%/Plasma` (Windows):
 ///   default -> toolchains/v<ver>
-///   bin/blood -> ../default/blood
-///   bin/blood-dev -> ../default/blood-dev
-///   toolchains/v<ver>/{blood, blood-dev, std-store/, ...}
+///   bin/plasma -> ../default/plasma
+///   bin/plasma-dev -> ../default/plasma-dev
+///   toolchains/v<ver>/{plasma, plasma-dev, std-store/, ...}
+///
+/// A plain Blood release (`X.Y.Z`) installed for a project that pins it keeps its own program
+/// names, `blood` and `blood-dev`, and can't be the default ([[toolchain_program]]).
 ///
 /// Downloads use `curl` first with `gh release download` fallback (matching `.github/release/seed.sh`
 /// so unaudited `pkg/tls` stays out of `tools/bootstrap-members.txt`). Archives are verified against
 /// `SHA256SUMS.txt` fail-closed via `std.crypto.sha256` before unpacking into a same-volume staging
-/// directory and atomically renaming into `toolchains/v<ver>`. Never modifies `~/.local/bin/blood`.
+/// directory and atomically renaming into `toolchains/v<ver>`. Never writes
+/// to `~/.blood`, where Blood installs itself, or to `~/.local/bin`.
 namespace blood.drive_core;
 
-pub const TOOLCHAIN_DEFAULT_REPO: str = "benallfree/blood"
+pub const TOOLCHAIN_DEFAULT_REPO: str = "bloodhq/plasma"
 /// Repository that publishes plain Blood releases (`X.Y.Z`).
 pub const TOOLCHAIN_UPSTREAM_REPO: str = "anomalyco/blood"
+
+/// Name of the compiler program in toolchain `ver`: this fork's builds ship `plasma`, and Blood's
+/// own releases ship `blood`. The archive and the `-dev` helper use the same name.
+pub fn toolchain_program(ver: str) -> str {
+    if toolchain_version_split(ver).1 == "0" { "blood" } else { "plasma" }
+}
+
 pub const TOOLCHAIN_REPO_ENV: str = "BLOOD_TOOLCHAIN_REPO"
 pub const TOOLCHAIN_RELEASE_REPO_ALIAS_ENV: str = "BLOOD_RELEASE_REPO"
 pub const TOOLCHAIN_AUTO_ENV: str = "BLOOD_TOOLCHAIN_AUTO"
@@ -92,16 +103,18 @@ priv fn toolchain_host_platform_for(os: std.os.Os, cpu: Option<std.os.CpuArch>) 
 
 /// Manual PowerShell command that installs `ver` into the Windows toolchain slot.
 priv fn tc_win_install_command(ver: str) -> str {
-    let slot = "$$env:LOCALAPPDATA\\Blood\\toolchains\\v$ver"
-    "tools/install/install.ps1 -InstallRoot \"$slot\" -Version $ver -NoPathUpdate"
+    let slot = "$$env:LOCALAPPDATA\\Plasma\\toolchains\\v$ver"
+    let from = if toolchain_program(ver) == "blood" { "$TOOLCHAIN_UPSTREAM_REPO/v$ver/" } else { "" }
+    "${from}tools/install/install.ps1 -InstallRoot \"$slot\" -Version $ver -NoPathUpdate"
 }
 
 /// Release asset filename for version `ver` (`X.Y.Z`) and `platform`.
 pub fn toolchain_archive_name(ver: str, platform: str) -> str {
+    let program = toolchain_program(ver)
     if platform.starts_with("windows-") {
-        "blood-$ver-$platform.zip"
+        "$program-$ver-$platform.zip"
     } else {
-        "blood-$ver-$platform.tar.gz"
+        "$program-$ver-$platform.tar.gz"
     }
 }
 
@@ -866,7 +879,7 @@ priv fn tc_open_existing_real_dir_fd(path: str, label: str) -> Result<Option<std
 priv fn tc_open_existing_root_fd(clean: str, ver: str) -> Result<std.os.DirFd, str> needs { std.os.Libc } {
     match tc_open_existing_real_dir_fd(clean, "toolchain root") {
         Result.Ok(Option.Some(fd)) => Result.Ok(fd)
-        Result.Ok(Option.None) => Result.Err("toolchain $ver is not installed; run `blood toolchain install $ver`")
+        Result.Ok(Option.None) => Result.Err("toolchain $ver is not installed; run `plasma toolchain install $ver`")
         Result.Err(msg) => Result.Err(msg)
     }
 }
@@ -1493,19 +1506,19 @@ priv fn tc_install_complete_for(
     if os is .Windows {
         let win_bin_dir = tc_bin_dir_for(style, target_dir)
         if !tc_is_dir_nofollow(win_bin_dir) { return false }
-        if !tc_is_nonempty_file_nofollow(join_root_rel_for(win_bin_dir, "blood.exe", style)) {
+        if !tc_is_nonempty_file_nofollow(join_root_rel_for(win_bin_dir, "${toolchain_program(ver)}.exe", style)) {
             return false
         }
         return tc_win_std_store_complete(target_dir, win_bin_dir, style)
     }
-    if !tc_is_regular_exec(join_root_rel_for(target_dir, "blood", style)) { return false }
+    if !tc_is_regular_exec(join_root_rel_for(target_dir, toolchain_program(ver), style)) { return false }
     let disk = system_disk()
     let store_dir = join_root_rel_for(target_dir, "std-store", style)
     probe_std_store_dir(mut disk, store_dir, .NoFollow, style, .None) is .Found
 }
 
-/// Whether `tc_root/toolchains/v<ver>` holds a non-empty `blood` binary and a non-empty sealed
-/// `sysroot.k2` (`std-store/sysroot.k2` on POSIX; `bin/blood.exe` plus `{bin,share/blood}`
+/// Whether `tc_root/toolchains/v<ver>` holds a non-empty compiler binary and a non-empty sealed
+/// `sysroot.k2` (`std-store/sysroot.k2` on POSIX; `bin/blood.exe` or `bin/plasma.exe` plus `{bin,share/blood}`
 /// `std-store.current` or `std-store` on Windows), verified without following symlinks.
 priv fn tc_install_complete(tc_root: str, ver: str) -> bool needs { std.os.Libc } {
     tc_install_complete_for(std.os.target(), host_path_style(), tc_root, ver)
@@ -2009,9 +2022,10 @@ pub fn toolchain_install_from_local(
     if !tc_run_ok(extract_argv) {
         return Result.Err("failed to extract '$archive_name'")
     }
-    let stage_blood = join_root_rel(stage, "blood")
+    let program = toolchain_program(ver)
+    let stage_blood = join_root_rel(stage, program)
     if !tc_is_regular_file_nofollow(stage_blood) {
-        return Result.Err("'$archive_name' did not unpack a regular blood executable")
+        return Result.Err("'$archive_name' did not unpack a regular $program executable")
     }
     let stage_sysroot = join_root_rel(join_root_rel(stage, "std-store"), "sysroot.k2")
     if !tc_is_regular_file_nofollow(stage_sysroot) {
@@ -2021,7 +2035,7 @@ pub fn toolchain_install_from_local(
         if !tc_run_ok(["chmod", "--", "+x", "$stage_blood"]) {
             return Result.Err("failed to mark '$stage_blood' executable")
         }
-        let stage_dev = join_root_rel(stage, "blood-dev")
+        let stage_dev = join_root_rel(stage, "$program-dev")
         if tc_is_regular_file_nofollow(stage_dev) {
             if !tc_run_ok(["chmod", "--", "+x", "$stage_dev"]) {
                 return Result.Err("failed to mark '$stage_dev' executable")
@@ -2142,7 +2156,7 @@ priv fn toolchain_install_inner(
     let archive_name = toolchain_archive_name(ver, platform)
     let tag = "v$ver"
     if !quiet {
-        let _ = try std.os.eprint("blood: downloading toolchain $ver ($platform) from $repo...\n")
+        let _ = try std.os.eprint("plasma: downloading toolchain $ver ($platform) from $repo...\n")
     }
     let dl_dir = try {
         std.os.temp_dir(host_temp_dir(), "blood-tc-dl")?
@@ -2305,8 +2319,8 @@ priv fn tc_restore_or_unlink_symlink_at(dir: std.os.BorrowedDirFd, name: str, ha
     }
 }
 
-/// Atomically point `<tc_root>/default` at `toolchains/v<ver>` and ensure `<tc_root>/bin/blood`
-/// (and `blood-dev` when present) symlink through `../default/`. Never touches `~/.local/bin/blood`.
+/// Atomically point `<tc_root>/default` at `toolchains/v<ver>` and ensure `<tc_root>/bin/plasma`
+/// (and `plasma-dev` when present) symlink through `../default/`.
 pub fn toolchain_set_default(tc_root: str, ver: str) -> Result<(), str> needs { std.os.Libc } {
     toolchain_set_default_with(tc_root, ver, std.os.target())
 }
@@ -2322,7 +2336,7 @@ priv fn toolchain_set_default_with(
     }
     if os is .Windows | .Wasm {
         let hint = "use $TOOLCHAIN_ENV=$ver or tools/install/install.ps1"
-        return .Err("blood toolchain default is not yet supported on this platform; $hint")
+        return .Err("plasma toolchain default is not yet supported on this platform; $hint")
     }
     if tc_root == "" {
         return .Err("cannot determine toolchain directory (HOME/LOCALAPPDATA is unset or invalid)")
@@ -2330,7 +2344,7 @@ priv fn toolchain_set_default_with(
     let clean = tc_normalize_root_path(tc_root)?
     tc_check_root_not_symlink(clean)?
     if !tc_install_complete(clean, ver) {
-        return Result.Err("toolchain $ver is not installed; run `blood toolchain install $ver`")
+        return Result.Err("toolchain $ver is not installed; run `plasma toolchain install $ver`")
     }
     let style = host_path_style()
     let bin_dir = tc_bin_dir_for(style, clean)
@@ -2368,7 +2382,7 @@ priv fn toolchain_set_default_with(
                     Result.Err(_) => {}
                 }
             }
-            return Result.Err("toolchain $ver is not installed; run `blood toolchain install $ver`")
+            return Result.Err("toolchain $ver is not installed; run `plasma toolchain install $ver`")
         }
     }
     defer std.os.DirFd.close_quiet(move toolchains_fd)
@@ -2380,12 +2394,14 @@ priv fn toolchain_set_default_with(
     }
     let ver_fd = match ver_open {
         Result.Ok(fd) => fd
-        Result.Err(_) => return Result.Err("toolchain $ver is not installed; run `blood toolchain install $ver`")
+        Result.Err(_) => return Result.Err("toolchain $ver is not installed; run `plasma toolchain install $ver`")
     }
     defer std.os.DirFd.close_quiet(move ver_fd)
     let version_dir = tc_version_dir_for(style, clean, ver)
-    let blood_rel = join_root_rel(version_dir, "blood")
-    let blood_entry = tc_fstatat_entry(ver_fd.borrow_dir(), "blood", blood_rel)?
+    let program = toolchain_program(ver)
+    let dev_program = "$program-dev"
+    let blood_rel = join_root_rel(version_dir, program)
+    let blood_entry = tc_fstatat_entry(ver_fd.borrow_dir(), program, blood_rel)?
     let blood_ok: bool = match blood_entry {
         Option.Some(cst) => {
             let meta = std.sys.stat_meta(cst)
@@ -2394,7 +2410,7 @@ priv fn toolchain_set_default_with(
         Option.None => false
     }
     if !blood_ok {
-        return Result.Err("toolchain $ver is not installed; run `blood toolchain install $ver`")
+        return Result.Err("toolchain $ver is not installed; run `plasma toolchain install $ver`")
     }
     let store_open: Result<std.os.DirFd, std.os.Errno> = try {
         Result.Ok(ver_fd.open_dir_at_nofollow("std-store")?)
@@ -2403,7 +2419,7 @@ priv fn toolchain_set_default_with(
     }
     let store_fd = match store_open {
         Result.Ok(fd) => fd
-        Result.Err(_) => return Result.Err("toolchain $ver is not installed; run `blood toolchain install $ver`")
+        Result.Err(_) => return Result.Err("toolchain $ver is not installed; run `plasma toolchain install $ver`")
     }
     defer std.os.DirFd.close_quiet(move store_fd)
     let sysroot_rel = join_root_rel(join_root_rel(version_dir, "std-store"), "sysroot.k2")
@@ -2416,10 +2432,10 @@ priv fn toolchain_set_default_with(
         Option.None => false
     }
     if !sysroot_ok {
-        return Result.Err("toolchain $ver is not installed; run `blood toolchain install $ver`")
+        return Result.Err("toolchain $ver is not installed; run `plasma toolchain install $ver`")
     }
-    let dev_rel = join_root_rel(version_dir, "blood-dev")
-    let dev_entry = tc_fstatat_entry(ver_fd.borrow_dir(), "blood-dev", dev_rel)?
+    let dev_rel = join_root_rel(version_dir, dev_program)
+    let dev_entry = tc_fstatat_entry(ver_fd.borrow_dir(), dev_program, dev_rel)?
     let has_dev: bool = match dev_entry {
         Option.Some(cst) => {
             let meta = std.sys.stat_meta(cst)
@@ -2486,35 +2502,35 @@ priv fn toolchain_set_default_with(
         }
     }
     defer std.os.DirFd.close_quiet(move bin_fd)
-    let blood_link = join_root_rel(bin_dir, "blood")
-    let dev_link = join_root_rel(bin_dir, "blood-dev")
+    let blood_link = join_root_rel(bin_dir, program)
+    let dev_link = join_root_rel(bin_dir, dev_program)
     let default_link = join_root_rel(clean, "default")
     // Refuse any non-symlink swap target, then snapshot existing shims before mutating anything.
-    tc_require_absent_or_symlink_at(bin_fd.borrow_dir(), "blood", blood_link)?
+    tc_require_absent_or_symlink_at(bin_fd.borrow_dir(), program, blood_link)?
     if has_dev {
-        tc_require_absent_or_symlink_at(bin_fd.borrow_dir(), "blood-dev", dev_link)?
+        tc_require_absent_or_symlink_at(bin_fd.borrow_dir(), dev_program, dev_link)?
     }
     tc_require_absent_or_symlink_at(root_fd.borrow_dir(), "default", default_link)?
-    let blood_now = tc_fstatat_entry(bin_fd.borrow_dir(), "blood", blood_link)?
+    let blood_now = tc_fstatat_entry(bin_fd.borrow_dir(), program, blood_link)?
     let had_blood_link: bool = match blood_now {
         Option.Some(cst) => std.sys.stat_meta(cst).kind is std.sys.FileKind.Symlink
         Option.None => false
     }
     let prev_blood_target: Option<str> = if had_blood_link {
-        match tc_readlink_at_opt(bin_fd.borrow_dir(), "blood") {
+        match tc_readlink_at_opt(bin_fd.borrow_dir(), program) {
             Option.Some(target) => Option.Some(target)
             Option.None => return Result.Err("failed to read existing symlink target for '$blood_link' before updating")
         }
     } else {
         Option.None
     }
-    let dev_now = tc_fstatat_entry(bin_fd.borrow_dir(), "blood-dev", dev_link)?
+    let dev_now = tc_fstatat_entry(bin_fd.borrow_dir(), dev_program, dev_link)?
     let had_dev_link: bool = match dev_now {
         Option.Some(cst) => std.sys.stat_meta(cst).kind is std.sys.FileKind.Symlink
         Option.None => false
     }
     let prev_dev_target: Option<str> = if has_dev && had_dev_link {
-        match tc_readlink_at_opt(bin_fd.borrow_dir(), "blood-dev") {
+        match tc_readlink_at_opt(bin_fd.borrow_dir(), dev_program) {
             Option.Some(target) => Option.Some(target)
             Option.None => return Result.Err("failed to read existing symlink target for '$dev_link' before updating")
         }
@@ -2522,30 +2538,30 @@ priv fn toolchain_set_default_with(
         Option.None
     }
     // Prepare relative shims before atomically swapping `default` as the single commit point.
-    tc_swap_symlink_at(bin_fd.borrow_dir(), "blood", "../default/blood", blood_link)?
+    tc_swap_symlink_at(bin_fd.borrow_dir(), program, "../default/$program", blood_link)?
     if has_dev {
-        if tc_swap_symlink_at(bin_fd.borrow_dir(), "blood-dev", "../default/blood-dev", dev_link) is Result.Err(msg) {
-            tc_restore_or_unlink_symlink_at(bin_fd.borrow_dir(), "blood", had_blood_link, prev_blood_target)
+        if tc_swap_symlink_at(bin_fd.borrow_dir(), dev_program, "../default/$dev_program", dev_link) is Result.Err(msg) {
+            tc_restore_or_unlink_symlink_at(bin_fd.borrow_dir(), program, had_blood_link, prev_blood_target)
             return Result.Err(msg)
         }
     }
     if tc_swap_symlink_at(root_fd.borrow_dir(), "default", "toolchains/v$ver", default_link) is Result.Err(msg) {
         if has_dev {
-            tc_restore_or_unlink_symlink_at(bin_fd.borrow_dir(), "blood-dev", had_dev_link, prev_dev_target)
+            tc_restore_or_unlink_symlink_at(bin_fd.borrow_dir(), dev_program, had_dev_link, prev_dev_target)
         }
-        tc_restore_or_unlink_symlink_at(bin_fd.borrow_dir(), "blood", had_blood_link, prev_blood_target)
+        tc_restore_or_unlink_symlink_at(bin_fd.borrow_dir(), program, had_blood_link, prev_blood_target)
         return Result.Err(msg)
     }
-    // Remove stale blood-dev shim only after `default` has committed so a failed swap keeps the old one working.
+    // Remove stale `-dev` shim only after `default` has committed so a failed swap keeps the old one working.
     if !has_dev && had_dev_link {
-        let stale_now = tc_fstatat_entry(bin_fd.borrow_dir(), "blood-dev", dev_link)?
+        let stale_now = tc_fstatat_entry(bin_fd.borrow_dir(), dev_program, dev_link)?
         let stale_is_link: bool = match stale_now {
             Option.Some(cst) => std.sys.stat_meta(cst).kind is std.sys.FileKind.Symlink
             Option.None => false
         }
         if stale_is_link {
             let rm_res: Result<(), std.os.Errno> = try {
-                let _ = bin_fd.borrow_dir().unlink_at("blood-dev", 0)?
+                let _ = bin_fd.borrow_dir().unlink_at(dev_program, 0)?
                 Result.Ok(())
             } catch {
                 std.os.Errno { code } => Result.Err(std.os.Errno { code })
@@ -2760,30 +2776,30 @@ pub fn toolchain_format_list(entries: Vec<ToolchainEntry>) -> str {
     out
 }
 
-/// Execute `blood toolchain <subcommand> [args...]` (`StorePolicy.NoStore`).
+/// Execute `plasma toolchain <subcommand> [args...]` (`StorePolicy.NoStore`).
 /// Returns `(output, exit_code)`.
 pub fn toolchain_exec(args: Vec<str>) -> (str, u8) needs { std.os.Libc } {
     if args.len() == 0u64 {
-        return ("usage: blood toolchain install <ver> | list | default <ver> | use <ver>\n", 2u8)
+        return ("usage: plasma toolchain install <ver> | list | default <ver> | use <ver>\n", 2u8)
     }
     let sub = args[0u64]
     let tc_root = toolchain_root_dir()
     if sub == "list" {
         if args.len() != 1u64 {
-            return ("blood: `toolchain list` takes no arguments\n", 2u8)
+            return ("plasma: `toolchain list` takes no arguments\n", 2u8)
         }
         match toolchain_list(tc_root, blood.BLOOD_VERSION) {
             Result.Ok(entries) => (toolchain_format_list(entries), 0u8)
-            Result.Err(msg) => ("blood: $msg\n", 2u8)
+            Result.Err(msg) => ("plasma: $msg\n", 2u8)
         }
     } else if sub == "install" {
         if args.len() != 2u64 {
-            return ("usage: blood toolchain install <ver>\n", 2u8)
+            return ("usage: plasma toolchain install <ver>\n", 2u8)
         }
         let ver = args[1u64]
         let repo = match toolchain_release_repo(ver) {
             Result.Ok(r) => r
-            Result.Err(msg) => return ("blood: $msg\n", 2u8)
+            Result.Err(msg) => return ("plasma: $msg\n", 2u8)
         }
         match toolchain_install(tc_root, ver, repo, false) {
             Result.Ok(bin) => {
@@ -2793,20 +2809,23 @@ pub fn toolchain_exec(args: Vec<str>) -> (str, u8) needs { std.os.Libc } {
                 }
                 (out, 0u8)
             }
-            Result.Err(msg) => ("blood: $msg\n", 2u8)
+            Result.Err(msg) => ("plasma: $msg\n", 2u8)
         }
     } else if sub == "default" {
         if args.len() != 2u64 {
-            return ("usage: blood toolchain default <ver>\n", 2u8)
+            return ("usage: plasma toolchain default <ver>\n", 2u8)
         }
         let ver = args[1u64]
+        if pkg_release_version_ok(ver) {
+            return ("plasma: $ver is a Blood release, so it can't be Plasma's default; pin a project to it with `plasma toolchain use $ver`\n", 2)
+        }
         match toolchain_set_default(tc_root, ver) {
             Result.Ok(()) => ("default toolchain set to $ver\n", 0u8)
-            Result.Err(msg) => ("blood: $msg\n", 2u8)
+            Result.Err(msg) => ("plasma: $msg\n", 2u8)
         }
     } else if sub == "use" {
         if args.len() != 2u64 {
-            return ("usage: blood toolchain use <ver>\n", 2u8)
+            return ("usage: plasma toolchain use <ver>\n", 2u8)
         }
         let ver = args[1u64]
         match toolchain_use(".", ver) {
@@ -2820,9 +2839,9 @@ pub fn toolchain_exec(args: Vec<str>) -> (str, u8) needs { std.os.Libc } {
                 (out, 0u8)
             }
             Result.Ok((path, false)) => ("toolchain $ver already pinned in $path\n", 0u8)
-            Result.Err(msg) => ("blood: $msg\n", 2u8)
+            Result.Err(msg) => ("plasma: $msg\n", 2u8)
         }
     } else {
-        ("blood: unknown toolchain subcommand '$sub' (expected install, list, default, or use)\n", 2u8)
+        ("plasma: unknown toolchain subcommand '$sub' (expected install, list, default, or use)\n", 2u8)
     }
 }

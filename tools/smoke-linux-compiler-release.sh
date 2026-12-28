@@ -1,12 +1,12 @@
 #!/bin/sh
 # tools/smoke-linux-compiler-release.sh — extract a Linux Blood compiler release archive on the
-# current host or container and run the packaged blood from the archive root.
+# current host or container and run the packaged plasma from the archive root.
 #
 #   tools/smoke-linux-compiler-release.sh [--compile-run] <archive> [expected-version]
 #
-# The archive must unpack flat: blood, blood-dev, std-store/, LICENSE, README.md,
+# The archive must unpack flat: plasma, plasma-dev, std-store/, LICENSE, README.md,
 # THIRD-PARTY-NOTICES.md, UNICODE-LICENSE.txt. Both packaged binaries run with a clean environment (no BLOOD_STD_STORE
-# override), print their --version line (and blood-dev also runs --help), and the script fails
+# override), print their --version line (and plasma-dev also runs --help), and the script fails
 # closed when the layout, exit status or version is wrong.
 # --compile-run also requires Clang 16+ and ld.lld on PATH, tests and builds a scaffolded hello
 # project with the packaged compiler, and runs the resulting binary, checking its output.
@@ -47,17 +47,17 @@ archive=$(CDPATH='' cd "$(dirname "$archive")" && pwd)/$(basename "$archive") ||
 if [ -z "$want" ]; then
     base=$(basename "$archive")
     case $base in
-        blood-*-linux-x86_64.tar.gz)
-            want=${base#blood-}
+        plasma-*-linux-x86_64.tar.gz)
+            want=${base#plasma-}
             want=${want%-linux-x86_64.tar.gz}
             [ -n "$want" ] || die "cannot infer version from empty version in '$base'; pass [expected-version]"
             ;;
-        blood-*-linux-arm64.tar.gz)
-            want=${base#blood-}
+        plasma-*-linux-arm64.tar.gz)
+            want=${base#plasma-}
             want=${want%-linux-arm64.tar.gz}
             [ -n "$want" ] || die "cannot infer version from empty version in '$base'; pass [expected-version]"
             ;;
-        blood-*.tar.gz)
+        plasma-*.tar.gz)
             die "cannot infer version from unrecognized archive target '$base'; pass [expected-version]"
             ;;
     esac
@@ -100,10 +100,10 @@ work=$resolved_work
 mkdir -p "$work/home" "$work/tmp"
 
 tar -xzf "$archive" -C "$work" || die "cannot extract $archive"
-[ -f "$work/blood" ] || die "archive has no blood at its root"
-[ -x "$work/blood" ] || die "packaged blood is not executable"
-[ -f "$work/blood-dev" ] || die "archive has no blood-dev at its root"
-[ -x "$work/blood-dev" ] || die "packaged blood-dev is not executable"
+[ -f "$work/plasma" ] || die "archive has no plasma at its root"
+[ -x "$work/plasma" ] || die "packaged plasma is not executable"
+[ -f "$work/plasma-dev" ] || die "archive has no plasma-dev at its root"
+[ -x "$work/plasma-dev" ] || die "packaged plasma-dev is not executable"
 [ -s "$work/std-store/sysroot.k2" ] || die "archive has no K2 sysroot manifest"
 for doc in LICENSE README.md THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt; do
     [ -f "$work/$doc" ] || die "archive has no $doc at its root"
@@ -111,53 +111,53 @@ done
 
 libc=$(ldd --version 2>&1 | head -n 1 || true)
 set +e
-version_out=$(cd "$work" && env -i PATH=/usr/bin:/bin HOME="$work/home" TMPDIR="$work/tmp" ./blood --version 2>&1)
+version_out=$(cd "$work" && env -i PATH=/usr/bin:/bin HOME="$work/home" TMPDIR="$work/tmp" ./plasma --version 2>&1)
 rc=$?
 set -e
 [ "$rc" -eq 0 ] || {
     printf '%s\n' "$version_out" >&2
-    die "packaged blood --version exited $rc"
+    die "packaged plasma --version exited $rc"
 }
 first=$(printf '%s\n' "$version_out" | head -n 1)
 case $first in
-    'blood '*) ;;
-    *) die "packaged blood --version printed '$first', not a blood version line" ;;
+    'plasma '*) ;;
+    *) die "packaged plasma --version printed '$first', not a plasma version line" ;;
 esac
 if [ -n "$want" ]; then
     case $first in
-        "blood $want "* | "blood $want") ;;
-        *) die "packaged blood --version printed '$first', expected version $want" ;;
+        "plasma $want "* | "plasma $want") ;;
+        *) die "packaged plasma --version printed '$first', expected version $want" ;;
     esac
 fi
 
 set +e
-bdev_out=$(cd "$work" && env -i PATH=/usr/bin:/bin HOME="$work/home" TMPDIR="$work/tmp" ./blood-dev --version 2>&1)
+bdev_out=$(cd "$work" && env -i PATH=/usr/bin:/bin HOME="$work/home" TMPDIR="$work/tmp" ./plasma-dev --version 2>&1)
 bdev_rc=$?
 set -e
 [ "$bdev_rc" -eq 0 ] || {
     printf '%s\n' "$bdev_out" >&2
-    die "packaged blood-dev --version exited $bdev_rc"
+    die "packaged plasma-dev --version exited $bdev_rc"
 }
 bdev_first=$(printf '%s\n' "$bdev_out" | head -n 1)
 case $bdev_first in
     'bdev '* | 'blood-dev '*) ;;
-    *) die "packaged blood-dev --version printed '$bdev_first', expected bdev ... or blood-dev ..." ;;
+    *) die "packaged plasma-dev --version printed '$bdev_first', expected bdev ... or blood-dev ..." ;;
 esac
 set +e
-bdev_help_out=$(cd "$work" && env -i PATH=/usr/bin:/bin HOME="$work/home" TMPDIR="$work/tmp" ./blood-dev --help 2>&1)
+bdev_help_out=$(cd "$work" && env -i PATH=/usr/bin:/bin HOME="$work/home" TMPDIR="$work/tmp" ./plasma-dev --help 2>&1)
 bdev_help_rc=$?
 set -e
 [ "$bdev_help_rc" -eq 0 ] || {
     printf '%s\n' "$bdev_help_out" >&2
-    die "packaged blood-dev --help exited $bdev_help_rc"
+    die "packaged plasma-dev --help exited $bdev_help_rc"
 }
 
 printf 'smoke: archive %s sha256 %s\n' "$(basename "$archive")" "$sha"
 printf 'smoke: runtime %s\n' "$libc"
-printf 'smoke: packaged blood --version: %s\n' "$first"
-printf 'smoke: packaged blood-dev --version: %s\n' "$bdev_first"
+printf 'smoke: packaged plasma --version: %s\n' "$first"
+printf 'smoke: packaged plasma-dev --version: %s\n' "$bdev_first"
 
-sh "$(dirname "$0")/check-packaged-std.sh" "$work/blood" || die "packaged standard-library proof rejected"
+sh "$(dirname "$0")/check-packaged-std.sh" "$work/plasma" || die "packaged standard-library proof rejected"
 
 if [ "$compile_run" = 1 ]; then
     path=$PATH
@@ -186,19 +186,19 @@ if [ "$compile_run" = 1 ]; then
 
     mkdir -p "$work/project" || die "cannot create native smoke project"
     native_log=$work/native.log
-    if ! (cd "$work/project" && env -i PATH="$path" HOME="$work/home" TMPDIR="$work/tmp" "$work/blood" new hello) > "$native_log" 2>&1; then
+    if ! (cd "$work/project" && env -i PATH="$path" HOME="$work/home" TMPDIR="$work/tmp" "$work/plasma" new hello) > "$native_log" 2>&1; then
         cat "$native_log" >&2
-        die "packaged blood new hello failed"
+        die "packaged plasma new hello failed"
     fi
-    if ! (cd "$work/project/hello" && env -i PATH="$path" HOME="$work/home" TMPDIR="$work/tmp" "$work/blood" test) >> "$native_log" 2>&1; then
+    if ! (cd "$work/project/hello" && env -i PATH="$path" HOME="$work/home" TMPDIR="$work/tmp" "$work/plasma" test) >> "$native_log" 2>&1; then
         cat "$native_log" >&2
-        die "packaged blood test failed"
+        die "packaged plasma test failed"
     fi
-    if ! (cd "$work/project/hello" && env -i PATH="$path" HOME="$work/home" TMPDIR="$work/tmp" "$work/blood" build hello.main -o hello) >> "$native_log" 2>&1; then
+    if ! (cd "$work/project/hello" && env -i PATH="$path" HOME="$work/home" TMPDIR="$work/tmp" "$work/plasma" build hello.main -o hello) >> "$native_log" 2>&1; then
         cat "$native_log" >&2
-        die "packaged blood build hello.main failed"
+        die "packaged plasma build hello.main failed"
     fi
-    [ -x "$work/project/hello/hello" ] || die "packaged blood did not write an executable hello"
+    [ -x "$work/project/hello/hello" ] || die "packaged plasma did not write an executable hello"
     hello_out=$(cd "$work/project/hello" && env -i PATH=/usr/bin:/bin HOME="$work/home" TMPDIR="$work/tmp" ./hello) ||
         die "the built hello program failed"
     [ "$hello_out" = "hello from hello" ] || die "hello printed '$hello_out', expected 'hello from hello'"

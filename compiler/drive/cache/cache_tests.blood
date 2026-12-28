@@ -155,7 +155,7 @@ test "host_cache_validate_root_for and allowlists reject dangerous paths and str
         assert host_cache_validate_root_for(p, posix) is Option.None
     }
     assert host_cache_validate_root_for("/var/cache/blood-objs/", posix) is Option.Some("/var/cache/blood-objs")
-    assert host_cache_validate_root_for("/home/alice/.cache/blood/objs", posix) is Option.Some("/home/alice/.cache/blood/objs")
+    assert host_cache_validate_root_for("/home/alice/.cache/plasma/objs", posix) is Option.Some("/home/alice/.cache/plasma/objs")
     assert host_cache_validate_root_for("/home/alice/.blood/cache", posix) is .Some("/home/alice/.blood/cache")
     assert host_cache_validate_root_for("/home/alice/.blood/cache/objs", posix) is .Some("/home/alice/.blood/cache/objs")
     assert host_cache_validate_root_for("/home/alice/.blood", posix) is .None
@@ -184,7 +184,7 @@ test "host_cache_validate_root_for and allowlists reject dangerous paths and str
     for p in bad_win.view_of() {
         assert host_cache_validate_root_for(p, win) is Option.None
     }
-    assert host_cache_validate_root_for("C:\\Users\\alice\\AppData\\Local\\blood\\cache\\objs\\", win) is Option.Some { .. }
+    assert host_cache_validate_root_for("C:\\Users\\alice\\AppData\\Local\\plasma\\cache\\objs\\", win) is Option.Some { .. }
     assert host_cache_validate_root_for("C:/Users/alice/.blood/cache", win) is .Some("C:\\Users\\alice\\.blood\\cache")
     assert host_cache_validate_root_for("C:\\Users\\alice\\.blood", win) is .None
     assert host_cache_validate_root_for("C:\\Users\\alice\\.blood.\\cache", win) is .None
@@ -244,7 +244,7 @@ test "host_cache_roots_for_env: matches emit/xdg defaults, deduplicates, and iso
         xdg_cache_home: "/custom/xdg",
     }
     let def = host_cache_roots_for_env(xdg_env, .Explicit)
-    assert def == expected_host_roots("/", "/custom/xdg/blood", .Some("/custom/xdg/blood/objs"), .Some("/custom/xdg/blood/v1/pkgs"))
+    assert def == expected_host_roots("/", "/custom/xdg/plasma", .Some("/custom/xdg/plasma/objs"), .Some("/custom/xdg/plasma/v1/pkgs"))
 
     // External overrides are included under .Explicit and excluded under .Auto.
     let ov_env = HostCacheEnv {
@@ -253,26 +253,26 @@ test "host_cache_roots_for_env: matches emit/xdg defaults, deduplicates, and iso
         obj_cache: "/var/shared/",
     }
     let manual = host_cache_roots_for_env(ov_env, .Explicit)
-    assert manual == expected_host_roots("/", "/custom/xdg/blood", .Some("/var/shared"), .Some("/custom/xdg/blood/v1/pkgs"))
+    assert manual == expected_host_roots("/", "/custom/xdg/plasma", .Some("/var/shared"), .Some("/custom/xdg/plasma/v1/pkgs"))
     let auto = host_cache_roots_for_env(ov_env, .Auto)
-    assert auto == expected_auto_roots("/", "/custom/xdg/blood", .None)
+    assert auto == expected_auto_roots("/", "/custom/xdg/plasma", .None)
     let padded_ov = HostCacheEnv {
         home: "/home/alice",
         xdg_cache_home: "/custom/xdg",
         obj_cache: " /var/shared/ ",
     }
     assert hc_obj_host_cache_dir_for(padded_ov) is .None
-    assert host_cache_roots_for_env(padded_ov, .Explicit) == expected_host_roots("/", "/custom/xdg/blood", .None, .Some("/custom/xdg/blood/v1/pkgs"))
+    assert host_cache_roots_for_env(padded_ov, .Explicit) == expected_host_roots("/", "/custom/xdg/plasma", .None, .Some("/custom/xdg/plasma/v1/pkgs"))
     let alice_home = xdg_env.home.clone()
     let dup_env = HostCacheEnv {
         home: alice_home.clone(),
         xdg_cache_home: "/custom/xdg",
-        obj_cache: "/custom/xdg/blood/k2-std/",
+        obj_cache: "/custom/xdg/plasma/k2-std/",
     }
-    assert host_cache_roots_for_env(dup_env, .Explicit) == expected_objs_merged_k2_roots("/custom/xdg/blood", "/custom/xdg/blood/k2-std")
+    assert host_cache_roots_for_env(dup_env, .Explicit) == expected_objs_merged_k2_roots("/custom/xdg/plasma", "/custom/xdg/plasma/k2-std")
 
     // Opt-outs (trimmed exact lowercase 0/off/none) and dangerous override values are dropped cleanly.
-    let only_xdg = expected_host_roots("/", "/home/alice/.cache/blood", .None, .Some("/home/alice/.cache/blood/v1/pkgs"))
+    let only_xdg = expected_host_roots("/", "/home/alice/.cache/plasma", .None, .Some("/home/alice/.cache/plasma/v1/pkgs"))
     assert host_cache_roots_for_env(HostCacheEnv { home: alice_home.clone(), obj_cache: "0" }, .Explicit) == only_xdg
     assert host_cache_roots_for_env(HostCacheEnv { home: alice_home.clone(), obj_cache: "none" }, .Explicit) == only_xdg
     assert host_cache_roots_for_env(HostCacheEnv { home: alice_home.clone(), obj_cache: " off " }, .Explicit) == only_xdg
@@ -299,7 +299,7 @@ test "host_cache_roots_for_env: matches emit/xdg defaults, deduplicates, and iso
         flavor: std.path.PathFlavor.Windows,
         local_app_data: "C:\\Users\\alice\\AppData\\Local",
     }
-    let win_base = "C:\\Users\\alice\\AppData\\Local\\blood\\cache"
+    let win_base = "C:\\Users\\alice\\AppData\\Local\\plasma\\cache"
     let wroots = host_cache_roots_for_env(win_env, .Explicit)
     assert wroots == expected_host_roots("\\", win_base, .Some("${win_base}\\objs"), .Some("${win_base}\\v1\\pkgs"))
 }
@@ -697,28 +697,28 @@ test "cli cache prune: parsing, --frozen guard, XDG/HOME roots, BLOOD_RT_NOCACHE
         blood.drive_core.host_setenv("BLOOD_CACHE_MAX_GB", "1")
         blood.drive_core.host_setenv("BLOOD_RT_NOCACHE", "1")
         let cli_k2_key = hc_test_k2_key("cli-bundle")
-        std.sys.Fs.make_dir_all("$root/xdg/blood/objs")?
-        std.sys.Fs.make_dir_all("$root/xdg/blood/k2-std/${cli_k2_key}")?
-        let obj_file = "$root/xdg/blood/objs/o${HC_HEX_1}.o"
-        let k2_file = "$root/xdg/blood/k2-std/${cli_k2_key}/std.pack"
+        std.sys.Fs.make_dir_all("$root/xdg/plasma/objs")?
+        std.sys.Fs.make_dir_all("$root/xdg/plasma/k2-std/${cli_k2_key}")?
+        let obj_file = "$root/xdg/plasma/objs/o${HC_HEX_1}.o"
+        let k2_file = "$root/xdg/plasma/k2-std/${cli_k2_key}/std.pack"
         hc_test_write_sized(obj_file.clone(), 512u64, 7u8)?
         hc_test_write_sized(k2_file.clone(), 256u64, 8u8)?
 
         // BLOOD_RT_NOCACHE=1 skips auto-prune completely (no .prune.lock created).
-        host_cache_auto_prune_if_under("$root/xdg/blood/k2-std/${cli_k2_key}")
-        assert !(std.sys.Fs.exists("$root/xdg/blood/.prune.lock") ?? true)
-        assert !(std.sys.Fs.exists("$root/home/.cache/blood/.prune.lock") ?? true)
+        host_cache_auto_prune_if_under("$root/xdg/plasma/k2-std/${cli_k2_key}")
+        assert !(std.sys.Fs.exists("$root/xdg/plasma/.prune.lock") ?? true)
+        assert !(std.sys.Fs.exists("$root/home/.cache/plasma/.prune.lock") ?? true)
 
         // External override and non-k2-std sibling under XDG blood/ do not trigger host_cache_auto_prune_if_under.
         blood.drive_core.host_setenv("BLOOD_RT_NOCACHE", "")
         std.sys.Fs.make_dir_all("$root/ext-objs")?
         host_cache_auto_prune_if_under("$root/ext-objs")
-        host_cache_auto_prune_if_under("$root/xdg/blood/custom")
-        assert !(std.sys.Fs.exists("$root/xdg/blood/.prune.lock") ?? true)
+        host_cache_auto_prune_if_under("$root/xdg/plasma/custom")
+        assert !(std.sys.Fs.exists("$root/xdg/plasma/.prune.lock") ?? true)
 
         // Clearing BLOOD_RT_NOCACHE allows auto-prune on a canonical default root (stamps .prune.lock).
-        host_cache_auto_prune_if_under("$root/xdg/blood/k2-std/${cli_k2_key}")
-        assert std.sys.Fs.exists("$root/xdg/blood/.prune.lock")?
+        host_cache_auto_prune_if_under("$root/xdg/plasma/k2-std/${cli_k2_key}")
+        assert std.sys.Fs.exists("$root/xdg/plasma/.prune.lock")?
 
         // --frozen refuses mutation, allows --dry-run.
         let frz = exec_cache(CacheRequest.Prune { max_gb: Option.Some(0u64), dry_run: false }, true, blood.diag.RenderFormat.Compact)
@@ -800,13 +800,13 @@ test "cli cache prune: parsing, --frozen guard, XDG/HOME roots, BLOOD_RT_NOCACHE
         assert raw_sym.code == 2u8 && raw_sym.text.contains("symbolic link")
 
         // Auto-prune matches a resolved written path against an unresolved XDG_CACHE_HOME under /tmp.
-        std.sys.Fs.make_dir_all("$raw_tmp/xdg/blood/k2-std/${cli_k2_key}")?
-        let resolved_k2 = std.sys.Fs.resolve("$raw_tmp/xdg/blood/k2-std/${cli_k2_key}")?
+        std.sys.Fs.make_dir_all("$raw_tmp/xdg/plasma/k2-std/${cli_k2_key}")?
+        let resolved_k2 = std.sys.Fs.resolve("$raw_tmp/xdg/plasma/k2-std/${cli_k2_key}")?
         blood.drive_core.host_setenv("BLOOD_OBJ_CACHE", "")
         blood.drive_core.host_setenv("BLOOD_CACHE_MAX_GB", "1")
         blood.drive_core.host_setenv("XDG_CACHE_HOME", "$raw_tmp/xdg")
         host_cache_auto_prune_if_under(resolved_k2)
-        assert std.sys.Fs.exists("$raw_tmp/xdg/blood/.prune.lock")?
+        assert std.sys.Fs.exists("$raw_tmp/xdg/plasma/.prune.lock")?
 
         // Duplicate and alias-equivalent roots matching lock_dir must claim HC_FD_LOCK at most once
         // so later slots get fresh DirFds and all scan/evict cleanly (instead of reading at EOF).
@@ -863,8 +863,8 @@ test "cli cache prune: parsing, --frozen guard, XDG/HOME roots, BLOOD_RT_NOCACHE
 
         // Explicit hc_prune_configured rejects lexically forbidden overrides with EACCES (without pruning
         // sibling defaults), while auto-prune (.Auto) stays best-effort.
-        let forb_k2 = "$root/forb-xdg/blood/k2-std/${cli_k2_key}/std.pack"
-        std.sys.Fs.make_dir_all("$root/forb-xdg/blood/k2-std/${cli_k2_key}")?
+        let forb_k2 = "$root/forb-xdg/plasma/k2-std/${cli_k2_key}/std.pack"
+        std.sys.Fs.make_dir_all("$root/forb-xdg/plasma/k2-std/${cli_k2_key}")?
         hc_test_write_sized(forb_k2.clone(), 64u64, 6u8)?
         let forb_tmp_env = HostCacheEnv { home: "$root/no-home", xdg_cache_home: "$root/forb-xdg", obj_cache: "/tmp" }
         let forb_tmp_ctx = hc_ctx_new(move forb_tmp_env)
@@ -906,7 +906,7 @@ test "cli cache prune: parsing, --frozen guard, XDG/HOME roots, BLOOD_RT_NOCACHE
         let no_probe_ctx = hc_ctx_new(move no_probe_env)
         let _ = hc_resolve_roots_with_ctx(mut no_probe_ctx, .Auto)
         assert no_probe_ctx.alias_tmp == 0u8 && no_probe_ctx.alias_var == 0u8 && no_probe_ctx.alias_home == 0u8
-        let raw_match_env = HostCacheEnv { home: "/home/alice", obj_cache: "/home/alice/.cache/blood/objs" }
+        let raw_match_env = HostCacheEnv { home: "/home/alice", obj_cache: "/home/alice/.cache/plasma/objs" }
         let raw_match_ctx = hc_ctx_new(move raw_match_env)
         let _ = hc_resolve_roots_with_ctx(mut raw_match_ctx, .Auto)
         assert raw_match_ctx.alias_tmp == 0u8 && raw_match_ctx.alias_var == 0u8 && raw_match_ctx.alias_home == 0u8
@@ -925,7 +925,7 @@ test "host_cache: OS ancestor aliases, auto-prune match normalization, and path 
     let none = HcSystemAliases {}
     assert hc_apply_system_aliases(std.path.PathFlavor.Posix, "/tmp/x", all) == "/private/tmp/x"
     assert hc_apply_system_aliases(std.path.PathFlavor.Posix, "/var/folders/x", all) == "/private/var/folders/x"
-    assert hc_apply_system_aliases(std.path.PathFlavor.Posix, "/home/u/.cache/blood", all) == "/var/home/u/.cache/blood"
+    assert hc_apply_system_aliases(std.path.PathFlavor.Posix, "/home/u/.cache/plasma", all) == "/var/home/u/.cache/plasma"
     assert hc_apply_system_aliases(std.path.PathFlavor.Posix, "/tmp2/x", all) == "/tmp2/x"
     assert hc_apply_system_aliases(std.path.PathFlavor.Posix, "/var2/x", all) == "/var2/x"
     assert hc_apply_system_aliases(std.path.PathFlavor.Posix, "/home2/u", all) == "/home2/u"
@@ -947,38 +947,38 @@ test "host_cache: OS ancestor aliases, auto-prune match normalization, and path 
         xdg_cache_home: "/var/folders/xx/xdg",
         home: "/Users/Alice",
     }
-    assert !hc_dir_under_any_default("/private/var/folders/xx/xdg/blood/k2-std/00000000", mac_env, none)
-    assert hc_dir_under_any_default("/private/var/folders/xx/xdg/blood/k2-std/00000000", mac_env, HcSystemAliases { var_private: true })
-    assert !hc_dir_under_any_default("/private/var/folders/xx/xdg/blood/custom", mac_env, all)
+    assert !hc_dir_under_any_default("/private/var/folders/xx/xdg/plasma/k2-std/00000000", mac_env, none)
+    assert hc_dir_under_any_default("/private/var/folders/xx/xdg/plasma/k2-std/00000000", mac_env, HcSystemAliases { var_private: true })
+    assert !hc_dir_under_any_default("/private/var/folders/xx/xdg/plasma/custom", mac_env, all)
     let mac_res_env = HostCacheEnv {
         flavor: std.path.PathFlavor.Posix,
         xdg_cache_home: "/private/var/folders/xx/xdg",
     }
-    assert hc_dir_under_any_default("/var/folders/xx/xdg/blood/k2-std/00000000", mac_res_env, HcSystemAliases { var_private: true })
+    assert hc_dir_under_any_default("/var/folders/xx/xdg/plasma/k2-std/00000000", mac_res_env, HcSystemAliases { var_private: true })
     let ostree_env = HostCacheEnv {
         flavor: std.path.PathFlavor.Posix,
         home: "/home/alice",
     }
-    assert !hc_dir_under_any_default("/var/home/alice/.cache/blood/objs", ostree_env, none)
+    assert !hc_dir_under_any_default("/var/home/alice/.cache/plasma/objs", ostree_env, none)
     let home_alias = HcSystemAliases { home_var: true }
-    assert hc_dir_under_any_default("/var/home/alice/.cache/blood/objs", ostree_env, home_alias)
+    assert hc_dir_under_any_default("/var/home/alice/.cache/plasma/objs", ostree_env, home_alias)
 
     // Alias-equivalent overrides match defaults and merge allow flags consistently with hc_dir_under_any_default.
     let ostree_ov_env = HostCacheEnv {
         flavor: std.path.PathFlavor.Posix,
         home: "/home/alice",
-        obj_cache: "/var/home/alice/.cache/blood/objs",
+        obj_cache: "/var/home/alice/.cache/plasma/objs",
     }
     assert hc_roots_for_env_with_aliases(ostree_ov_env, .Auto, none)
-        == expected_auto_roots("/", "/home/alice/.cache/blood", .None)
+        == expected_auto_roots("/", "/home/alice/.cache/plasma", .None)
     assert hc_roots_for_env_with_aliases(ostree_ov_env, .Auto, home_alias)
-        == expected_auto_roots("/", "/home/alice/.cache/blood", .Some("/var/home/alice/.cache/blood/objs"))
+        == expected_auto_roots("/", "/home/alice/.cache/plasma", .Some("/var/home/alice/.cache/plasma/objs"))
     let var_alias = HcSystemAliases { var_private: true }
     let mac_ov_env = HostCacheEnv {
         flavor: std.path.PathFlavor.Posix,
         home: "/private/var/folders/xx/home",
         xdg_cache_home: "/private/var/folders/xx/xdg",
-        obj_cache: "/var/folders/xx/xdg/blood/objs",
+        obj_cache: "/var/folders/xx/xdg/plasma/objs",
     }
     assert hc_roots_for_env_with_aliases(mac_ov_env, .Auto, none).len() == 5u64
     let mac_ov_roots = hc_roots_for_env_with_aliases(mac_ov_env, .Auto, var_alias)
@@ -1311,37 +1311,37 @@ test "host_cache_pkg: entry allowlists, root resolution, Windows paths, and unsa
 
     // Default POSIX roots without and with XDG_CACHE_HOME.
     let home_only = host_cache_roots_for_env(HostCacheEnv { home: "/home/alice" }, .Explicit)
-    assert home_only == expected_host_roots("/", "/home/alice/.cache/blood", .Some("/home/alice/.cache/blood/objs"), .Some("/home/alice/.cache/blood/v1/pkgs"))
+    assert home_only == expected_host_roots("/", "/home/alice/.cache/plasma", .Some("/home/alice/.cache/plasma/objs"), .Some("/home/alice/.cache/plasma/v1/pkgs"))
     let xdg_only = host_cache_roots_for_env(HostCacheEnv { home: "/home/alice", xdg_cache_home: "/custom/xdg" }, .Explicit)
-    assert xdg_only[13] == HostCacheRoot { path: "/custom/xdg/blood/v1/pkgs", allow_pkgs: true }
-    assert xdg_only[14] == HostCacheRoot { path: "/custom/xdg/blood/v1/pkgs/git", allow_pkg_git: true }
+    assert xdg_only[13] == HostCacheRoot { path: "/custom/xdg/plasma/v1/pkgs", allow_pkgs: true }
+    assert xdg_only[14] == HostCacheRoot { path: "/custom/xdg/plasma/v1/pkgs/git", allow_pkg_git: true }
 
     // Explicit BLOOD_PKG_CACHE: included under .Explicit, excluded under .Auto.
     let ov_env = HostCacheEnv { home: "/home/alice", xdg_cache_home: "/custom/xdg", pkg_cache: "/var/shared-pkgs/" }
     let ov_manual = host_cache_roots_for_env(ov_env, .Explicit)
-    assert ov_manual == expected_host_roots("/", "/custom/xdg/blood", .Some("/custom/xdg/blood/objs"), .Some("/var/shared-pkgs"))
+    assert ov_manual == expected_host_roots("/", "/custom/xdg/plasma", .Some("/custom/xdg/plasma/objs"), .Some("/var/shared-pkgs"))
     let ov_auto = host_cache_roots_for_env(ov_env, .Auto)
-    assert ov_auto == expected_auto_roots("/", "/custom/xdg/blood", .Some("/custom/xdg/blood/objs"))
+    assert ov_auto == expected_auto_roots("/", "/custom/xdg/plasma", .Some("/custom/xdg/plasma/objs"))
 
     // Even default and alias-equivalent BLOOD_PKG_CACHE stay excluded from auto-prune; explicit
     // pruning still includes them.
     let home_alias = HcSystemAliases { home_var: true }
-    let alias_pkg = HostCacheEnv { home: "/home/alice", pkg_cache: "/var/home/alice/.cache/blood/v1/pkgs" }
+    let alias_pkg = HostCacheEnv { home: "/home/alice", pkg_cache: "/var/home/alice/.cache/plasma/v1/pkgs" }
     assert hc_roots_for_env_with_aliases(alias_pkg, .Auto, HcSystemAliases {}).len() == 8u64
     assert hc_roots_for_env_with_aliases(alias_pkg, .Auto, home_alias).len() == 8u64
     let alias_explicit = hc_roots_for_env_with_aliases(alias_pkg, .Explicit, home_alias)
     assert alias_explicit.len() == 15u64
-    assert alias_explicit[13] == HostCacheRoot { path: "/var/home/alice/.cache/blood/v1/pkgs", allow_pkgs: true }
-    assert alias_explicit[14] == HostCacheRoot { path: "/var/home/alice/.cache/blood/v1/pkgs/git", allow_pkg_git: true }
-    assert !hc_dir_under_any_default("/var/home/alice/.cache/blood/v1/pkgs/git", HostCacheEnv { home: "/home/alice" }, home_alias)
-    assert !hc_dir_under_any_default("/var/home/alice/.cache/blood/custom", HostCacheEnv { home: "/home/alice" }, home_alias)
+    assert alias_explicit[13] == HostCacheRoot { path: "/var/home/alice/.cache/plasma/v1/pkgs", allow_pkgs: true }
+    assert alias_explicit[14] == HostCacheRoot { path: "/var/home/alice/.cache/plasma/v1/pkgs/git", allow_pkg_git: true }
+    assert !hc_dir_under_any_default("/var/home/alice/.cache/plasma/v1/pkgs/git", HostCacheEnv { home: "/home/alice" }, home_alias)
+    assert !hc_dir_under_any_default("/var/home/alice/.cache/plasma/custom", HostCacheEnv { home: "/home/alice" }, home_alias)
 
     // BLOOD_PKG_CACHE overlapping k2-std merges allow flags cleanly and classifies k2-std first.
-    let merged_env = HostCacheEnv { home: "/home/alice", xdg_cache_home: "/custom/xdg", pkg_cache: "/custom/xdg/blood/k2-std" }
+    let merged_env = HostCacheEnv { home: "/home/alice", xdg_cache_home: "/custom/xdg", pkg_cache: "/custom/xdg/plasma/k2-std" }
     let merged = host_cache_roots_for_env(merged_env, .Explicit)
-    let want_merged = expected_host_roots("/", "/custom/xdg/blood", .Some("/custom/xdg/blood/objs"), .None)
+    let want_merged = expected_host_roots("/", "/custom/xdg/plasma", .Some("/custom/xdg/plasma/objs"), .None)
     want_merged[6u64].allow_pkgs = true
-    want_merged.push(HostCacheRoot { path: "/custom/xdg/blood/k2-std/git", allow_pkg_git: true })
+    want_merged.push(HostCacheRoot { path: "/custom/xdg/plasma/k2-std/git", allow_pkg_git: true })
     assert merged == want_merged
     let k2_key = hc_test_k2_key("merged-check")
     assert hc_classify_entry_name(merged[6u64], k2_key) is Option.Some(HostCacheEntryKind.K2Std)
@@ -1360,8 +1360,8 @@ test "host_cache_pkg: entry allowlists, root resolution, Windows paths, and unsa
         let ok = try { hc_validate_explicit_pkg_override(ok_raw, base_env)?; true } catch { HostCacheError { .. } => false }
         assert ok
     }
-    let no_pkgs = expected_host_roots("/", "/home/alice/.cache/blood", .Some("/home/alice/.cache/blood/objs"), .None)
-    let no_pkgs_auto = expected_auto_roots("/", "/home/alice/.cache/blood", .Some("/home/alice/.cache/blood/objs"))
+    let no_pkgs = expected_host_roots("/", "/home/alice/.cache/plasma", .Some("/home/alice/.cache/plasma/objs"), .None)
+    let no_pkgs_auto = expected_auto_roots("/", "/home/alice/.cache/plasma", .Some("/home/alice/.cache/plasma/objs"))
     for bad_raw in [
         "/", "//", "/tmp", "/home/alice", "/var/..", "rel/pkgs", "   ", " /var/pkgs ",
         "/var/pkgs /", "/var/pkgs ///", "/var/pkgs\t/", "/var/pkgs/ ", "/ /",
@@ -1402,8 +1402,8 @@ test "host_cache_pkg: entry allowlists, root resolution, Windows paths, and unsa
     // Windows USERPROFILE fallback and explicit BLOOD_PKG_CACHE override.
     let win_up = host_cache_roots_for_env(HostCacheEnv { flavor: .Windows, user_profile: "C:\\Users\\alice" }, .Explicit)
     assert win_up.len() == 15u64
-    assert win_up[13] == HostCacheRoot { path: "C:\\Users\\alice\\.cache\\blood\\v1\\pkgs", allow_pkgs: true }
-    assert win_up[14] == HostCacheRoot { path: "C:\\Users\\alice\\.cache\\blood\\v1\\pkgs\\git", allow_pkg_git: true }
+    assert win_up[13] == HostCacheRoot { path: "C:\\Users\\alice\\.cache\\plasma\\v1\\pkgs", allow_pkgs: true }
+    assert win_up[14] == HostCacheRoot { path: "C:\\Users\\alice\\.cache\\plasma\\v1\\pkgs\\git", allow_pkg_git: true }
     let win_ov = host_cache_roots_for_env(HostCacheEnv { flavor: .Windows, local_app_data: "C:\\Users\\alice\\AppData\\Local", pkg_cache: "D:\\blood-pkgs\\" }, .Explicit)
     assert win_ov[13u64] == HostCacheRoot { path: "D:\\blood-pkgs", allow_pkgs: true }
     assert win_ov[14u64] == HostCacheRoot { path: "D:\\blood-pkgs\\git", allow_pkg_git: true }
@@ -1432,8 +1432,8 @@ test "host_cache_pkg: entry allowlists, root resolution, Windows paths, and unsa
     let lead_xdg = host_cache_roots_for_env(HostCacheEnv { home: "/home/alice", xdg_cache_home: " /work/cache" }, .Explicit)
     assert lead_xdg == home_only
     let home_bs = host_cache_roots_for_env(HostCacheEnv { home: "/home/alice\\" }, .Explicit)
-    assert home_bs[6u64] == HostCacheRoot { path: "/home/alice\\/.cache/blood/k2-std", allow_k2_std: true }
-    assert home_bs[13] == HostCacheRoot { path: "/home/alice\\/.cache/blood/v1/pkgs", allow_pkgs: true }
+    assert home_bs[6u64] == HostCacheRoot { path: "/home/alice\\/.cache/plasma/k2-std", allow_k2_std: true }
+    assert home_bs[13] == HostCacheRoot { path: "/home/alice\\/.cache/plasma/v1/pkgs", allow_pkgs: true }
     assert hc_xdg_base_dir_for(HostCacheEnv { home: "/home/alice " }) is Option.None
     assert hc_xdg_base_dir_for(HostCacheEnv { home: "/home/alice /" }) is Option.None
     assert hc_xdg_base_dir_for(HostCacheEnv { home: " /home/alice" }) is Option.None
@@ -1458,12 +1458,12 @@ test "host_cache_pkg: LRU pruning of sealed pkgs, receipts, flock-guarded pkgs/g
         }
         let home = "$root/home"
         let xdg = "$root/xdg"
-        let pkgs = "$xdg/blood/v1/pkgs"
+        let pkgs = "$xdg/plasma/v1/pkgs"
         let pgit = "$pkgs/git"
-        let objs = "$xdg/blood/objs"
+        let objs = "$xdg/plasma/objs"
         let outside = "$root/outside"
         std.sys.Fs.make_dir_all(objs)?
-        std.sys.Fs.make_dir_all("$home/.cache/blood")?
+        std.sys.Fs.make_dir_all("$home/.cache/plasma")?
         std.sys.Fs.make_dir_all(pgit)?
         std.sys.Fs.make_dir_all("$pkgs/ffi-symbols")?
         std.sys.Fs.make_dir_all("$pkgs/.fetch.blood-tmp-1-0")?
@@ -1471,8 +1471,8 @@ test "host_cache_pkg: LRU pruning of sealed pkgs, receipts, flock-guarded pkgs/g
         std.sys.Fs.make_dir_all("$pgit/.mirror.blood-tmp-1-0")?
         std.sys.Fs.make_dir_all("$outside/dir")?
 
-        let home_plan_key = "$home/.cache/blood/plan.key"
-        let xdg_plan_key = "$xdg/blood/plan.key"
+        let home_plan_key = "$home/.cache/plasma/plan.key"
+        let xdg_plan_key = "$xdg/plasma/plan.key"
         hc_test_write_sized(home_plan_key, 32u64, 0x5au8)?
         hc_test_write_sized(xdg_plan_key, 32u64, 0xa5u8)?
         hc_test_cmd("chmod", ["0600", home_plan_key.clone(), xdg_plan_key.clone()])?
@@ -1572,7 +1572,7 @@ test "host_cache_pkg: LRU pruning of sealed pkgs, receipts, flock-guarded pkgs/g
             HostCacheRoot { path: pkgs.clone(), allow_pkgs: true },
             HostCacheRoot { path: pgit.clone(), allow_pkg_git: true },
         ]
-        let lock_target = Option<(str, str)>.Some(("$xdg/blood", ".prune.lock"))
+        let lock_target = Option<(str, str)>.Some(("$xdg/plasma", ".prune.lock"))
         let now = std.rt.wall_ns()
 
         // Total = 2000 + 1500 + 1800 + 1000 + 2000 = 8300 B across 5 entries (receipts are not counted).
@@ -1582,7 +1582,7 @@ test "host_cache_pkg: LRU pruning of sealed pkgs, receipts, flock-guarded pkgs/g
         assert dry.total_before == 8300u64 && dry.scanned_entries == 5u64
         assert dry.removed_entries == 3u64 && dry.freed_bytes == 5300u64 && dry.remaining_bytes == 3000u64
         assert std.sys.Fs.exists(old_tree)? && std.sys.Fs.exists(rcpt_old)? && std.sys.Fs.exists(trash_pkg)?
-        assert !(std.sys.Fs.exists("$xdg/blood/.prune.lock") ?? true)
+        assert !(std.sys.Fs.exists("$xdg/plasma/.prune.lock") ?? true)
 
         // Real prune (budget 5300, 85% low-water = 4505):
         // - old_tree (2000) evicted -> 6300
@@ -1610,7 +1610,7 @@ test "host_cache_pkg: LRU pruning of sealed pkgs, receipts, flock-guarded pkgs/g
         assert std.sys.Fs.exists(sym_tree)? && std.sys.Fs.exists(sym_git)? && std.sys.Fs.exists(sym_rcpt)?
         assert std.sys.Fs.exists("$outside/victim")? && std.sys.Fs.exists("$outside/dir/keep.bin")?
         assert std.sys.Fs.exists(home_plan_key)? && std.sys.Fs.exists(xdg_plan_key)?
-        let hb_fd = std.os.DirFd.open_dir_nofollow("$home/.cache/blood")?
+        let hb_fd = std.os.DirFd.open_dir_nofollow("$home/.cache/plasma")?
         defer std.os.DirFd.close_quiet(move hb_fd)
         assert hc_test_mode(hb_fd, "plan.key")? == 384u32
         assert std.sys.stat_meta(hb_fd.fstatat("plan.key", std.os.AT_SYMLINK_NOFOLLOW)?).len == 32u64
@@ -1743,24 +1743,24 @@ test "host_cache_pkg: LRU pruning of sealed pkgs, receipts, flock-guarded pkgs/g
         // Default XDG_CACHE_HOME / HOME with unset BLOOD_PKG_CACHE must likewise never redirect
         // pruning to sibling directories when trailing backslash or whitespace is present.
         let real_xdg = "$root/real-xdg"
-        std.sys.Fs.make_dir_all("$real_xdg/blood/v1/pkgs/$HC_HEX_1")?
-        hc_test_write_sized("$real_xdg/blood/v1/pkgs/$HC_HEX_1/package.blood", 128, 6)?
+        std.sys.Fs.make_dir_all("$real_xdg/plasma/v1/pkgs/$HC_HEX_1")?
+        hc_test_write_sized("$real_xdg/plasma/v1/pkgs/$HC_HEX_1/package.blood", 128, 6)?
         let real_home = "$root/real-home"
-        std.sys.Fs.make_dir_all("$real_home/.cache/blood/v1/pkgs/$HC_HEX_1")?
-        hc_test_write_sized("$real_home/.cache/blood/v1/pkgs/$HC_HEX_1/package.blood", 128, 7)?
+        std.sys.Fs.make_dir_all("$real_home/.cache/plasma/v1/pkgs/$HC_HEX_1")?
+        hc_test_write_sized("$real_home/.cache/plasma/v1/pkgs/$HC_HEX_1/package.blood", 128, 7)?
         blood.drive_core.host_setenv("BLOOD_PKG_CACHE", "")
         blood.drive_core.host_setenv("HOME", "$root/absent-home")
         for xdg_val in ["$real_xdg\\", "$real_xdg ", "$real_xdg /"] {
             blood.drive_core.host_setenv("XDG_CACHE_HOME", xdg_val)
             let xcli = exec_cache(CacheRequest.Prune { max_gb: Option.Some(0u64), dry_run: false }, false, blood.diag.RenderFormat.Compact)
             assert xcli.code == 0u8 && xcli.text.contains("removed 0 entries")
-            assert std.sys.Fs.exists("$real_xdg/blood/v1/pkgs/$HC_HEX_1/package.blood")?
+            assert std.sys.Fs.exists("$real_xdg/plasma/v1/pkgs/$HC_HEX_1/package.blood")?
         }
         blood.drive_core.host_setenv("XDG_CACHE_HOME", "")
         for home_val in ["$real_home\\", "$real_home ", "$real_home /"] {
             blood.drive_core.host_setenv("HOME", home_val)
             let hcli = exec_cache(CacheRequest.Prune { max_gb: Option.Some(0u64), dry_run: false }, false, blood.diag.RenderFormat.Compact)
-            assert hcli.code == 0 && std.sys.Fs.exists("$real_home/.cache/blood/v1/pkgs/$HC_HEX_1/package.blood")?
+            assert hcli.code == 0 && std.sys.Fs.exists("$real_home/.cache/plasma/v1/pkgs/$HC_HEX_1/package.blood")?
         }
 
         // Failed removal after `remove_tree_at_bytes` starts must leave `pkgs` and `pkgs/git`
@@ -1879,7 +1879,7 @@ test "host_cache_pkg: excluded package root overlap spares 64-hex entries and ex
         //    64-hex entries (matching the package-tree grammar) before counting or retiring, while
         //    still pruning non-64-hex k2-std entries and ignoring pkgs-only and pkgs/git entries.
         let ao_xdg = "$root/auto-ov-xdg"
-        let ao_k2 = "$ao_xdg/blood/k2-std"
+        let ao_k2 = "$ao_xdg/plasma/k2-std"
         let ao_entry = "$ao_k2/$k2_64"
         let ao_k2_only = "$ao_k2/$k2_short"
         let ao_pkg_only = "$ao_k2/$HC_HEX_1"
@@ -1894,7 +1894,7 @@ test "host_cache_pkg: excluded package root overlap spares 64-hex entries and ex
         hc_test_write_sized("$ao_git_only/HEAD", 32, 7)?
         let ao_env = HostCacheEnv { home: "$root/absent-home", xdg_cache_home: ao_xdg.clone(), pkg_cache: ao_k2.clone() }
         assert host_cache_roots_for_env(ao_env, .Auto)
-            == expected_auto_roots("/", "$ao_xdg/blood", .Some("$ao_xdg/blood/objs"))
+            == expected_auto_roots("/", "$ao_xdg/plasma", .Some("$ao_xdg/plasma/objs"))
         let ao_ctx = hc_ctx_new(HostCacheEnv { home: "$root/absent-home", xdg_cache_home: ao_xdg, pkg_cache: ao_k2.clone() })
         let ao_dry = hc_prune_configured(0, 0, now, true, .Auto, false, 0, mut ao_ctx)?
         assert ao_dry.scanned_entries == 1 && ao_dry.total_before == 48 && ao_dry.removed_entries == 1
@@ -1912,7 +1912,7 @@ test "host_cache_pkg: excluded package root overlap spares 64-hex entries and ex
         //    directory) likewise spares 64-hex entries in dry-run and live passes while pruning
         //    non-64-hex k2-std entries.
         let so_xdg = "$root/sym-ov-xdg"
-        let so_k2 = "$so_xdg/blood/k2-std"
+        let so_k2 = "$so_xdg/plasma/k2-std"
         let so_link = "$root/sym-ov-pkg-link"
         let so_entry = "$so_k2/$k2_64"
         let so_k2_only = "$so_k2/$k2_short"
@@ -1939,13 +1939,13 @@ test "host_cache_pkg: excluded package root overlap spares 64-hex entries and ex
         // 2b) With BLOOD_PKG_CACHE unset, a default v1/pkgs directory physically aliasing k2-std
         //     also spares ambiguous 64-hex entries under .Auto while pruning non-64-hex k2-std.
         let do_xdg = "$root/def-ov-xdg"
-        let do_k2 = "$do_xdg/blood/k2-std"
+        let do_k2 = "$do_xdg/plasma/k2-std"
         let do_entry = "$do_k2/$k2_64"
         let do_k2_only = "$do_k2/$k2_short"
         std.sys.Fs.make_dir_all(do_entry)?
         std.sys.Fs.make_dir_all(do_k2_only)?
-        std.sys.Fs.make_dir_all("$do_xdg/blood/v1")?
-        hc_test_cmd("ln", ["-s", do_k2.clone(), "$do_xdg/blood/v1/pkgs"])?
+        std.sys.Fs.make_dir_all("$do_xdg/plasma/v1")?
+        hc_test_cmd("ln", ["-s", do_k2.clone(), "$do_xdg/plasma/v1/pkgs"])?
         hc_test_write_sized("$do_entry/package.blood", 64, 8)?
         hc_test_write_sized("$do_k2_only/std.pack", 48, 8)?
         let do_ctx = hc_ctx_new(HostCacheEnv { home: "$root/absent-home", xdg_cache_home: do_xdg })
@@ -1959,7 +1959,7 @@ test "host_cache_pkg: excluded package root overlap spares 64-hex entries and ex
 
         // 3) An unrelated excluded BLOOD_PKG_CACHE override leaves a pure k2-std root restoring.
         let uo_xdg = "$root/unrel-ov-xdg"
-        let uo_k2 = "$uo_xdg/blood/k2-std"
+        let uo_k2 = "$uo_xdg/plasma/k2-std"
         let uo_ext = "$root/unrel-ext-pkgs"
         let uo_entry = "$uo_k2/$k2_64"
         let uo_d16 = "$uo_entry/d01/d02/d03/d04/d05/d06/d07/d08/d09/d10/d11/d12/d13/d14/d15/d16"
@@ -2101,17 +2101,17 @@ test "host_cache: Windows FileId validity, excluded pkg override, and physical o
 
     let none_alias = HcSystemAliases {}
     assert hc_excluded_pkg_root(HostCacheEnv {}, .Auto) is .None
-    assert hc_excluded_pkg_root(HostCacheEnv { home: "/home/alice" }, .Auto) is .Some("/home/alice/.cache/blood/v1/pkgs")
+    assert hc_excluded_pkg_root(HostCacheEnv { home: "/home/alice" }, .Auto) is .Some("/home/alice/.cache/plasma/v1/pkgs")
     assert hc_excluded_pkg_root(HostCacheEnv { home: "/home/alice" }, .Explicit) is .None
-    let ov_k2 = HostCacheEnv { home: "/home/alice", xdg_cache_home: "/custom/xdg", pkg_cache: "/custom/xdg/blood/k2-std" }
+    let ov_k2 = HostCacheEnv { home: "/home/alice", xdg_cache_home: "/custom/xdg", pkg_cache: "/custom/xdg/plasma/k2-std" }
     assert hc_excluded_pkg_root(ov_k2, .Explicit) is .None
-    assert hc_excluded_pkg_root(ov_k2, .Auto) is .Some("/custom/xdg/blood/k2-std")
-    let def_env = HostCacheEnv { home: "/home/alice", pkg_cache: "/var/home/alice/.cache/blood/v1/pkgs" }
-    assert hc_excluded_pkg_root(def_env, .Auto) is .Some("/var/home/alice/.cache/blood/v1/pkgs")
-    let dotdot_env = HostCacheEnv { home: "/home/alice", xdg_cache_home: "/custom/xdg", pkg_cache: "/custom/xdg/blood/v1/pkgs/../k2-std" }
-    assert hc_excluded_pkg_root(dotdot_env, .Auto) is .Some("/custom/xdg/blood/v1/pkgs/../k2-std")
-    let win_ov = HostCacheEnv { flavor: std.path.PathFlavor.Windows, local_app_data: "C:\\Users\\alice\\AppData\\Local", pkg_cache: "C:\\Users\\alice\\AppData\\Local\\blood\\k2-std" }
-    assert hc_excluded_pkg_root(win_ov, .Auto) is .Some("C:\\Users\\alice\\AppData\\Local\\blood\\k2-std")
+    assert hc_excluded_pkg_root(ov_k2, .Auto) is .Some("/custom/xdg/plasma/k2-std")
+    let def_env = HostCacheEnv { home: "/home/alice", pkg_cache: "/var/home/alice/.cache/plasma/v1/pkgs" }
+    assert hc_excluded_pkg_root(def_env, .Auto) is .Some("/var/home/alice/.cache/plasma/v1/pkgs")
+    let dotdot_env = HostCacheEnv { home: "/home/alice", xdg_cache_home: "/custom/xdg", pkg_cache: "/custom/xdg/plasma/v1/pkgs/../k2-std" }
+    assert hc_excluded_pkg_root(dotdot_env, .Auto) is .Some("/custom/xdg/plasma/v1/pkgs/../k2-std")
+    let win_ov = HostCacheEnv { flavor: std.path.PathFlavor.Windows, local_app_data: "C:\\Users\\alice\\AppData\\Local", pkg_cache: "C:\\Users\\alice\\AppData\\Local\\plasma\\k2-std" }
+    assert hc_excluded_pkg_root(win_ov, .Auto) is .Some("C:\\Users\\alice\\AppData\\Local\\plasma\\k2-std")
 
     // hc_merge_physical_roots merges duplicate valid IDs in both [k2, pkgs] and [pkgs, k2] orders
     // (including Windows-style 128-bit IDs with dev == 0) and leaves .None/zero IDs untouched.
@@ -2873,7 +2873,7 @@ test "cache prune project store: combined LRU eviction and physical root dedup" 
         let dedup_meta = "$dedup_objs/entry-unit-${HC_HEX_2}.v3"
         hc_test_write_sized(dedup_o, 123u64, 7u8)?
         hc_test_write_sized(dedup_meta, 77u64, 8u8)?
-        std.sys.Fs.make_dir_all("$root/xdg/blood")?
+        std.sys.Fs.make_dir_all("$root/xdg/plasma")?
         blood.drive_core.host_setenv("XDG_CACHE_HOME", "$root/xdg")
         blood.drive_core.host_setenv("BLOOD_OBJ_CACHE", dedup_objs)
         let dry = exec_cache(
@@ -2890,7 +2890,7 @@ test "cache prune project store: combined LRU eviction and physical root dedup" 
         )
         assert run.code == 0u8 && run.text.contains("\"total_before\":200") && run.text.contains("\"removed_entries\":2")
         assert !(std.sys.Fs.exists(dedup_o) ?? true) && !(std.sys.Fs.exists(dedup_meta) ?? true)
-        assert std.sys.Fs.exists("$dedup_store/.prune.lock")? && std.sys.Fs.exists("$root/xdg/blood/.prune.lock")?
+        assert std.sys.Fs.exists("$dedup_store/.prune.lock")? && std.sys.Fs.exists("$root/xdg/plasma/.prune.lock")?
 
         // A busy distinct project lock skips only the project store and still prunes host roots.
         blood.drive_core.host_setenv("BLOOD_OBJ_CACHE", host_objs)
@@ -3047,7 +3047,7 @@ test "cache prune project store: aliased and hard-linked prune locks never self-
 
         // Distinct host/project dirs whose .prune.lock files are hard links deduplicate to one lock.
         let xdg = "${root}/xdg"
-        let host_lock_dir = "${xdg}/blood"
+        let host_lock_dir = "${xdg}/plasma"
         let host_objs = "${host_lock_dir}/objs"
         std.sys.Fs.make_dir_all(host_objs)?
         blood.drive_core.host_setenv("XDG_CACHE_HOME", xdg)
@@ -3307,7 +3307,7 @@ test "cache prune project store: .prune-trash enclosing active store is kept on 
         blood.drive_core.host_setenv("BLOOD_PKG_CACHE", "")
         blood.drive_core.host_setenv("BLOOD_CACHE_MAX_GB", "1")
 
-        let pkgs = "${root}/xdg/blood/v1/pkgs"
+        let pkgs = "${root}/xdg/plasma/v1/pkgs"
         let trash = "${pkgs}/.prune-trash-999-1"
         let db = "${trash}/store"
         std.sys.Fs.make_dir_all("${db}/k2")?
@@ -3352,7 +3352,7 @@ test "cache prune project store: deep nested .prune-trash enclosing active store
         blood.drive_core.host_setenv("BLOOD_PKG_CACHE", "")
         blood.drive_core.host_setenv("BLOOD_CACHE_MAX_GB", "1")
 
-        let trash = "${root}/xdg/blood/v1/pkgs/.prune-trash-4242-1"
+        let trash = "${root}/xdg/plasma/v1/pkgs/.prune-trash-4242-1"
         let deep: str = trash.clone()
         let depth: u64 = 0u64
         while depth < 135u64 {
@@ -3639,13 +3639,13 @@ test "hc_remove_thinlto_partition: per-form locks, shared flock skips, unlock re
 test "host_cache_roots_for_env: BLOOD_OBJ_CACHE trailing backslash is literal on POSIX and stripped on Windows" {
     let posix_env = HostCacheEnv { home: "/home/alice", obj_cache: "/var/objs\\" }
     let posix_roots = host_cache_roots_for_env(posix_env, .Explicit)
-    assert posix_roots == expected_host_roots("/", "/home/alice/.cache/blood", .Some("/var/objs\\"), .Some("/home/alice/.cache/blood/v1/pkgs"))
+    assert posix_roots == expected_host_roots("/", "/home/alice/.cache/plasma", .Some("/var/objs\\"), .Some("/home/alice/.cache/plasma/v1/pkgs"))
     let win_env = HostCacheEnv {
         flavor: std.path.PathFlavor.Windows,
         local_app_data: "C:\\Users\\alice\\AppData\\Local",
         obj_cache: "C:\\cache\\objs\\",
     }
-    let win_base = "C:\\Users\\alice\\AppData\\Local\\blood\\cache"
+    let win_base = "C:\\Users\\alice\\AppData\\Local\\plasma\\cache"
     let w = host_cache_roots_for_env(win_env, .Explicit)
     assert w == expected_host_roots("\\", win_base, .Some("C:\\cache\\objs"), .Some("${win_base}\\v1\\pkgs"))
 }
@@ -3718,15 +3718,15 @@ test "hc_excluded_thinlto_root: unset, disabled, default alias, dot-dot, and Win
     assert hc_excluded_thinlto_root(HostCacheEnv { home: "/home/alice", obj_cache: "off" }, .Auto, none_alias) is .None
     assert hc_excluded_thinlto_root(HostCacheEnv { home: "/home/alice", obj_cache: "none" }, .Auto, none_alias) is .None
     assert hc_excluded_thinlto_root(HostCacheEnv { home: "/home/alice", obj_cache: " 0 " }, .Auto, none_alias) is .None
-    let def_env = HostCacheEnv { home: "/home/alice", obj_cache: "/var/home/alice/.cache/blood/objs" }
+    let def_env = HostCacheEnv { home: "/home/alice", obj_cache: "/var/home/alice/.cache/plasma/objs" }
     assert hc_excluded_thinlto_root(def_env, .Auto, home_alias) is .None
-    assert hc_excluded_thinlto_root(def_env, .Auto, none_alias) is .Some("/var/home/alice/.cache/blood/objs/thinlto")
+    assert hc_excluded_thinlto_root(def_env, .Auto, none_alias) is .Some("/var/home/alice/.cache/plasma/objs/thinlto")
     let slash_env = HostCacheEnv { home: "/home/alice", obj_cache: "/custom/objs/" }
     assert hc_excluded_thinlto_root(slash_env, .Auto, none_alias) is .Some("/custom/objs/thinlto")
-    let dotdot_env = HostCacheEnv { home: "/home/alice", xdg_cache_home: "/custom/xdg", obj_cache: "/custom/xdg/blood/objs/../k2-std" }
+    let dotdot_env = HostCacheEnv { home: "/home/alice", xdg_cache_home: "/custom/xdg", obj_cache: "/custom/xdg/plasma/objs/../k2-std" }
     assert hc_excluded_thinlto_root(dotdot_env, .Auto, none_alias) is .None
-    let win_ov = HostCacheEnv { flavor: std.path.PathFlavor.Windows, local_app_data: "C:\\Users\\alice\\AppData\\Local", obj_cache: "C:\\Users\\alice\\AppData\\Local\\blood\\k2-std" }
-    assert hc_excluded_thinlto_root(win_ov, .Auto, none_alias) is .Some("C:\\Users\\alice\\AppData\\Local\\blood\\k2-std\\thinlto")
+    let win_ov = HostCacheEnv { flavor: std.path.PathFlavor.Windows, local_app_data: "C:\\Users\\alice\\AppData\\Local", obj_cache: "C:\\Users\\alice\\AppData\\Local\\plasma\\k2-std" }
+    assert hc_excluded_thinlto_root(win_ov, .Auto, none_alias) is .Some("C:\\Users\\alice\\AppData\\Local\\plasma\\k2-std\\thinlto")
     let win_slash = HostCacheEnv { flavor: std.path.PathFlavor.Windows, local_app_data: "C:\\Users\\alice\\AppData\\Local", obj_cache: "C:\\cache\\objs\\" }
     assert hc_excluded_thinlto_root(win_slash, .Auto, none_alias) is .Some("C:\\cache\\objs\\thinlto")
 }
@@ -3844,11 +3844,11 @@ test "host_cache: excluded BLOOD_OBJ_CACHE thinlto alias overlap keeps k2-std en
         assert lex_ids.thinlto is Option.None
 
         let xdg = "$root/xdg"
-        let k2 = "$xdg/blood/k2-std"
+        let k2 = "$xdg/plasma/k2-std"
         let entry = "$k2/$name"
         std.sys.Fs.make_dir_all("$entry")?
         hc_test_write_sized("$entry/part.bin", 32u64, 1u8)?
-        hc_test_cmd("ln", ["-s", k2.clone(), "$xdg/blood/thinlto"])?
+        hc_test_cmd("ln", ["-s", k2.clone(), "$xdg/plasma/thinlto"])?
         let k2_fd = std.os.DirFd.open_dir_nofollow(k2)?
         let k2_raw = std.os.DirFd.into_raw(move k2_fd)
         defer std.os.DirFd.close_quiet(std.os.DirFd.from_raw(k2_raw))
@@ -3858,10 +3858,10 @@ test "host_cache: excluded BLOOD_OBJ_CACHE thinlto alias overlap keeps k2-std en
         let seed_fds: Vec<i32> = [k2_raw]
         let seed_ov_pkg: Vec<bool> = [false]
         let seed_ov_thin: Vec<bool> = [false]
-        let seed_ctx = hc_ctx_new(HostCacheEnv { home: "$root/absent-home", xdg_cache_home: xdg.clone(), obj_cache: "$xdg/blood" })
-        let seed_excluded = hc_excluded_thinlto_root(HostCacheEnv { home: "$root/absent-home", xdg_cache_home: xdg.clone(), obj_cache: "$xdg/blood" }, .Auto, HcSystemAliases {})
+        let seed_ctx = hc_ctx_new(HostCacheEnv { home: "$root/absent-home", xdg_cache_home: xdg.clone(), obj_cache: "$xdg/plasma" })
+        let seed_excluded = hc_excluded_thinlto_root(HostCacheEnv { home: "$root/absent-home", xdg_cache_home: xdg.clone(), obj_cache: "$xdg/plasma" }, .Auto, HcSystemAliases {})
         let seed_ex_ok: bool = match seed_excluded {
-            .Some(p) => p == "$xdg/blood/thinlto",
+            .Some(p) => p == "$xdg/plasma/thinlto",
             .None => false,
         }
         assert seed_ex_ok
@@ -3877,7 +3877,7 @@ test "host_cache: excluded BLOOD_OBJ_CACHE thinlto alias overlap keeps k2-std en
         let lock_fd = std.sys.Fs.open(lock_path, std.sys.OpenHow.ReadWriteCreateNoFollow)?
         defer std.sys.close_quiet(move lock_fd)
         std.sys.Fs.lock(lock_fd, std.os.FlockMode.Shared)?
-        let ctx = hc_ctx_new(HostCacheEnv { home: "$root/absent-home", xdg_cache_home: xdg, obj_cache: "$xdg/blood" })
+        let ctx = hc_ctx_new(HostCacheEnv { home: "$root/absent-home", xdg_cache_home: xdg, obj_cache: "$xdg/plasma" })
         let held = hc_prune_configured(0u64, 0i64, now, false, .Auto, false, 0i64, mut ctx)?
         assert held.skipped_busy == false
         assert held.total_before == 32u64 && held.scanned_entries == 1u64 && held.removed_entries == 0u64
@@ -3918,9 +3918,9 @@ test "auto-prune spares default v1/pkgs and warns on invalid cap, root errors, a
         let root = hc_test_temp("cache-auto-keep-pkgs")?
         defer { std.os.remove_all(root) ?? () }
         let xdg = "$root/xdg"
-        let objs = "$xdg/blood/objs"
-        let pkg_tree = "$xdg/blood/v1/pkgs/$HC_HEX_1"
-        let pkg_git = "$xdg/blood/v1/pkgs/git/${HC_HEX_2}.git"
+        let objs = "$xdg/plasma/objs"
+        let pkg_tree = "$xdg/plasma/v1/pkgs/$HC_HEX_1"
+        let pkg_git = "$xdg/plasma/v1/pkgs/git/${HC_HEX_2}.git"
         std.sys.Fs.make_dir_all(objs)?
         std.sys.Fs.make_dir_all(pkg_tree)?
         std.sys.Fs.make_dir_all(pkg_git)?
@@ -3948,7 +3948,7 @@ test "auto-prune spares default v1/pkgs and warns on invalid cap, root errors, a
         let inv_warn = auto_prune_if_under_with_warning(objs, inv_cap, now, mut ext_ctx)
         assert inv_warn is .Some(w) && w.contains("invalid BLOOD_CACHE_MAX_GB") && !w.contains("\x1b")
         assert std.sys.Fs.exists(old_obj)?
-        assert !(std.sys.Fs.exists("$xdg/blood/.prune.lock") ?? true)
+        assert !(std.sys.Fs.exists("$xdg/plasma/.prune.lock") ?? true)
 
         // Over-cap auto-prune removes `old_obj`, keeps `fresh_obj` (within grace) and warns that
         // `remaining_bytes` stays above the cap, and never deletes `v1/pkgs` or `v1/pkgs/git`.
@@ -3972,7 +3972,7 @@ test "auto-prune spares default v1/pkgs and warns on invalid cap, root errors, a
         let outside = "$root/outside"
         std.sys.Fs.make_dir_all(outside)?
         hc_test_write_sized("$outside/keep.bin", 16, 9)?
-        hc_test_cmd("ln", ["-s", outside.clone(), "$xdg/blood/k2-std"])?
+        hc_test_cmd("ln", ["-s", outside.clone(), "$xdg/plasma/k2-std"])?
         let sym_ctx = hc_ctx_new(HostCacheEnv { home: "$root/absent", xdg_cache_home: xdg })
         let w3 = auto_prune_if_under_with_warning(objs, .Bytes { limit: 256 }, after + HOST_CACHE_AUTO_COOLDOWN_NS + 1_000_000_000, mut sym_ctx)
         assert w3 is .Some(w) && w.contains("automatic cache prune skipped") && w.contains("symbolic link")
@@ -4003,8 +4003,8 @@ test "cache prune: symlinked ancestor above root, XDG_CACHE_HOME, and HOME/.bloo
         std.os.mkdir(xdg, 0o700)?
         blood.drive_core.host_setenv("HOME", home)
         blood.drive_core.host_setenv("XDG_CACHE_HOME", xdg)
-        assert blood.emit.emit_host_obj_cache_dir() == .Some("$xdg/blood/objs")
-        assert blood.drive_core.toolchain_cache_dir() == "$xdg/blood/toolchain"
+        assert blood.emit.emit_host_obj_cache_dir() == .Some("$xdg/plasma/objs")
+        assert blood.drive_core.toolchain_cache_dir() == "$xdg/plasma/toolchain"
         assert !(std.sys.Fs.exists("$home/.cache") ?? true)
 
         // 2. #3080: symlinked ancestor strictly above <cache-root> works for host roots,
@@ -4274,10 +4274,10 @@ test "cache prune: rebuildable root grammars, low-water math, and default/anchor
     let env = HostCacheEnv { home: "/home/alice" }
     let none = HcSystemAliases {}
     for rel in ["v1/bin-id", "v1/tmp", "toolchain/k2-cc", "toolchain/derived"] {
-        assert hc_dir_under_any_default("/home/alice/.cache/blood/$rel", env, none)
+        assert hc_dir_under_any_default("/home/alice/.cache/plasma/$rel", env, none)
     }
     for rel in ["v1/run", "toolchain/pgo", "v1/locks", "v1/pkgs"] {
-        assert !hc_dir_under_any_default("/home/alice/.cache/blood/$rel", env, none)
+        assert !hc_dir_under_any_default("/home/alice/.cache/plasma/$rel", env, none)
     }
 
     // Merged-root classification picks the stricter lock-holding grammar.
@@ -4293,9 +4293,9 @@ test "cache prune: rebuildable root grammars, low-water math, and default/anchor
         ov_ctx.anchor_policy = .AllConfigured
         assert cache_root_anchor("/opt/shared-objs/dev-x64/provider", mut ov_ctx, .None) is .Open { anchor: a1, .. } && a1 == "/opt/shared-objs"
         assert cache_root_anchor("/opt/shared-objs/dev-provider/objects", mut ov_ctx, .None) is .Open { anchor: a2, .. } && a2 == "/opt/shared-objs"
-        let def_ctx = hc_ctx_new(HostCacheEnv { home: "/home/alice", obj_cache: "/home/alice/.cache/blood/v1/run" })
+        let def_ctx = hc_ctx_new(HostCacheEnv { home: "/home/alice", obj_cache: "/home/alice/.cache/plasma/v1/run" })
         def_ctx.anchor_policy = .AllConfigured
-        assert cache_root_anchor("/home/alice/.cache/blood/v1/run", mut def_ctx, .None) is .Open { anchor: a3, .. } && a3 == "/home/alice/.cache/blood"
+        assert cache_root_anchor("/home/alice/.cache/plasma/v1/run", mut def_ctx, .None) is .Open { anchor: a3, .. } && a3 == "/home/alice/.cache/plasma"
     }
 }
 
@@ -4305,7 +4305,7 @@ test "cache prune: atime/mtime LRU, 85% hysteresis, stale tmp sweep, and explici
         let root = hc_test_temp("blood-hc-roots")?
         defer { std.os.remove_all(root) ?? () }
         let xdg = "$root/xdg"
-        let base = "$xdg/blood"
+        let base = "$xdg/plasma"
         let objs = "$base/objs"
         std.sys.Fs.make_dir_all(objs)?
 
@@ -5110,20 +5110,20 @@ test "cache prune: busy-project ws alias, subtree guards, tier2 isolation, hex64
     assert excluded_hex64_roots(base_env, .Explicit, no_aliases).len() == 0
     let def_excl = excluded_hex64_roots(base_env, .Auto, no_aliases)
     assert def_excl == [
-        "/home/alice/.cache/blood/v1/pkgs",
-        "/home/alice/.cache/blood/objs/dev-provider",
-        "/home/alice/.cache/blood/v1/run",
+        "/home/alice/.cache/plasma/v1/pkgs",
+        "/home/alice/.cache/plasma/objs/dev-provider",
+        "/home/alice/.cache/plasma/v1/run",
     ]
     let ov_excl = excluded_hex64_roots(HostCacheEnv { home: "/home/alice", obj_cache: "/ext/objs" }, .Auto, no_aliases)
     assert ov_excl == [
-        "/home/alice/.cache/blood/v1/pkgs",
+        "/home/alice/.cache/plasma/v1/pkgs",
         "/ext/objs/dev-provider",
-        "/home/alice/.cache/blood/v1/run",
+        "/home/alice/.cache/plasma/v1/run",
     ]
     let off_excl = excluded_hex64_roots(HostCacheEnv { home: "/home/alice", obj_cache: "off" }, .Auto, no_aliases)
     assert off_excl == [
-        "/home/alice/.cache/blood/v1/pkgs",
-        "/home/alice/.cache/blood/v1/run",
+        "/home/alice/.cache/plasma/v1/pkgs",
+        "/home/alice/.cache/plasma/v1/run",
     ]
 
     if std.os.target() is .Windows | .Wasm { return }

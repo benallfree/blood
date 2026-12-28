@@ -1041,7 +1041,7 @@ priv fn run_rewrite_with(
         if pin_hold_reason is .Some(why) {
             sweep.notes.push(RewriteNoteJson {
                 path: pp.rel.clone(), line: 1, col: 1, symbol: "",
-                message: "toolchain pin left at ${pp.from} because $why; verify and run `blood toolchain use ${pp.target}`",
+                message: "toolchain pin left at ${pp.from} because $why; verify and run `plasma toolchain use ${pp.target}`",
             })
         } else if apply_or_preview_pin(pp, opts.apply, fmt, mut sweep) is .Err(err) {
             return err

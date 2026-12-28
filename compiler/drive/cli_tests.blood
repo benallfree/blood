@@ -94,7 +94,7 @@ test "guide: the primer advertises only live verbs, never one the parser refuses
 
 test "drive cli: --help names the usage header and guide, --help-all groups the rest" {
     let u = cli_usage()
-    assert u.starts_with("usage: blood [options] <verb> [args]\n")
+    assert u.starts_with("usage: plasma [options] <verb> [args]\n")
     assert u.contains("blood --help-all") && u.contains("blood guide")
     assert !u.contains("build-std-store")
     let all = cli_help_all()
@@ -144,7 +144,7 @@ test "drive cli: end-to-end help and unknown command refusals" {
         let help_build_json = drive_run_default(mut disk, ["--json", "help", "build"], "st", id.clone())
         let help_build_json_want = "${blood.drive_core.json_obj([("ok", "true"), ("text", blood.drive_core.json_str(verb_help("build")))])}\n"
         assert help_build_json.code == 0u8 && ct_valid_json(help_build_json.text) && help_build_json.text == help_build_json_want
-        assert help_build_json.text.starts_with("{\"ok\":true,\"text\":") && !help_build_json.text.contains("\"error\":") && help_build_json.text.contains("usage: blood build")
+        assert help_build_json.text.starts_with("{\"ok\":true,\"text\":") && !help_build_json.text.contains("\"error\":") && help_build_json.text.contains("usage: plasma build")
         let help_db = drive_run_default(mut disk, ["--db", "st", "help"], "st", id.clone())
         assert help_db.code == 0u8 && help_db.text == help.text
         // Anything else after `help` is rejected instead of ignored.
@@ -447,9 +447,9 @@ test "eval-dx: blood --version and -V exit 0 with compact hash and touch no stor
         let id = blood.emit.BinaryIdentity.from_hash(blood.Hash { a: 0xab, b: 0xcd, c: 0xef, d: 0x01 }, "")?
         let want = "${blood.drive_core.short_hash(id.image)}, store vintage ${blood.drive_core.short_hash(blood.drive_core.store_vintage())}"
         let v_long = drive_run_default(mut disk, ["--version"], "never_opened", id.clone())
-        assert v_long.code == 0u8 && v_long.text == "blood ${blood.BLOOD_VERSION} ($want)\n" && !v_long.text.contains("usage:")
+        assert v_long.code == 0u8 && v_long.text == "plasma ${blood.BLOOD_VERSION} ($want)\n" && !v_long.text.contains("usage:")
         let v_short = drive_run_default(mut disk, ["-V"], "never_opened", id.clone())
-        assert v_short.code == 0u8 && v_short.text == "blood ${blood.BLOOD_VERSION} ($want)\n"
+        assert v_short.code == 0u8 && v_short.text == "plasma ${blood.BLOOD_VERSION} ($want)\n"
         let full_hex = blood.Hash.hex(id.image)
         let v_json = drive_run_default(mut disk, ["--version", "--json"], "never_opened", id.clone())
         assert v_json.code == 0u8 && ct_valid_json(v_json.text) && v_json.text.contains("\"ok\":true") && v_json.text.contains("\"version\":\"${blood.BLOOD_VERSION}\"") && v_json.text.contains("\"compiler\":\"$full_hex\"")
@@ -457,7 +457,7 @@ test "eval-dx: blood --version and -V exit 0 with compact hash and touch no stor
         let v_short_json = drive_run_default(mut disk, ["--json", "-V"], "never_opened", id.clone())
         assert v_short_json.code == 0u8 && ct_valid_json(v_short_json.text) && v_short_json.text.contains("\"version\":\"${blood.BLOOD_VERSION}\"")
         let v_db = drive_run_default(mut disk, ["--db", "never_opened", "-V"], "never_opened", id)
-        assert v_db.code == 0u8 && v_db.text == "blood ${blood.BLOOD_VERSION} ($want)\n"
+        assert v_db.code == 0u8 && v_db.text == "plasma ${blood.BLOOD_VERSION} ($want)\n"
         assert disk.mem_len() == 0
     }
 }
@@ -468,7 +468,7 @@ test "blood --version without embedded stage record skips image hashing and bin-
     assert blood.emit.BinaryIdentity.embedded() is .None
     let vintage = blood.drive_core.store_vintage()
     let vintage_short = "store vintage ${blood.drive_core.short_hash(vintage)}"
-    let want_text = "blood ${blood.BLOOD_VERSION} ($vintage_short)\n"
+    let want_text = "plasma ${blood.BLOOD_VERSION} ($vintage_short)\n"
     let pure_text = render_version(.None, .Compact)
     assert pure_text.code == 0u8 && pure_text.text == want_text && pure_text.doc is .None
     let pure_json = render_version(.None, .Json)
@@ -2189,7 +2189,7 @@ test "drive cli: structured JSON errors, verb-scoped usage, and --format=json ea
         assert fj.code == 2u8 && fj.text.contains("\"error\":\"unknown_flag\"") && fj.text.contains("\"verb\":\"check\"")
 
         let ft = drive_run_default(mut disk, ["--json", "--format=tty", "check", "--bogus"], "st", id.clone())
-        assert ft.code == 2u8 && ft.text.starts_with("unknown flag '--bogus'\nusage: blood check")
+        assert ft.code == 2u8 && ft.text.starts_with("unknown flag '--bogus'\nusage: plasma check")
         assert !ft.text.contains("statistical benchmark")
 
         let pv = drive_run_default(mut disk, ["--bogus", "test", "--json"], "st", id.clone())
@@ -2236,9 +2236,9 @@ test "drive cli: toolchain and update JSON wrap output with ok, verb, code, outp
     provide { std.os.Libc } {
         let disk = blood.drive_core.mem_files()
         let id = blood.emit.BinaryIdentity.from_hash(ct_gc_hash(510), "")?
-        let tc_usage = "usage: blood toolchain install <ver> | list | default <ver> | use <ver>\n"
+        let tc_usage = "usage: plasma toolchain install <ver> | list | default <ver> | use <ver>\n"
         let tc_tty = drive_run_default(mut disk, ["toolchain"], "st", id.clone())
-        assert tc_tty.code == 2u8 && tc_tty.text.contains("usage: blood toolchain")
+        assert tc_tty.code == 2u8 && tc_tty.text.contains("usage: plasma toolchain")
         let tc = drive_run_default(mut disk, ["toolchain", "--json"], "st", id.clone())
         assert tc.code == 2u8 && ct_valid_json(tc.text)
         let tc_row = std.json.decode<CommandOutputProbe>(tc.text)?

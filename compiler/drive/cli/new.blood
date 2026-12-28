@@ -249,19 +249,19 @@ priv fn new_step_rows(path: str, kind: NewKind, flavor: std.path.PathFlavor) -> 
     }
     match kind {
         .Bin => {
-            steps.push(blood.diag.NewStepRow { text: "blood check" })
-            steps.push(blood.diag.NewStepRow { text: "blood test" })
-            steps.push(blood.diag.NewStepRow { text: "blood run", note: "says hello" })
+            steps.push(blood.diag.NewStepRow { text: "plasma check" })
+            steps.push(blood.diag.NewStepRow { text: "plasma test" })
+            steps.push(blood.diag.NewStepRow { text: "plasma run", note: "says hello" })
         }
         .Lib => {
-            steps.push(blood.diag.NewStepRow { text: "blood check" })
-            steps.push(blood.diag.NewStepRow { text: "blood test" })
+            steps.push(blood.diag.NewStepRow { text: "plasma check" })
+            steps.push(blood.diag.NewStepRow { text: "plasma test" })
         }
         .Workspace => {
-            steps.push(blood.diag.NewStepRow { text: "blood new app" })
+            steps.push(blood.diag.NewStepRow { text: "plasma new app" })
             steps.push(blood.diag.NewStepRow { text: "# add \"app\" to members in workspace.blood", kind: .Comment })
-            steps.push(blood.diag.NewStepRow { text: "blood check" })
-            steps.push(blood.diag.NewStepRow { text: "blood test" })
+            steps.push(blood.diag.NewStepRow { text: "plasma check" })
+            steps.push(blood.diag.NewStepRow { text: "plasma test" })
         }
     }
     steps

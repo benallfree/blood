@@ -216,14 +216,14 @@ priv fn identity_cache_dir_from(env: blood.host.CacheEnv) -> Option<str> {
 }
 
 test "stage_ids: CacheEnv roots resolve the bin-id dir and reject relative or invalid roots" {
-    assert identity_cache_dir_from(blood.host.CacheEnv { flavor: .Windows, local_app_data: "C:\\Users\\Ada\\AppData\\Local\\", user_profile: "C:\\Users\\Ada", home: "D:\\Ada" }) == .Some("C:\\Users\\Ada\\AppData\\Local\\blood\\cache\\v1\\bin-id")
-    assert identity_cache_dir_from(blood.host.CacheEnv { flavor: .Windows, user_profile: "C:\\Users\\Ada\\", home: "D:\\Ada" }) == .Some("C:\\Users\\Ada\\.cache\\blood\\v1\\bin-id")
-    assert identity_cache_dir_from(blood.host.CacheEnv { flavor: .Windows, home: "D:\\Ada" }) == .Some("D:\\Ada\\.cache\\blood\\v1\\bin-id")
+    assert identity_cache_dir_from(blood.host.CacheEnv { flavor: .Windows, local_app_data: "C:\\Users\\Ada\\AppData\\Local\\", user_profile: "C:\\Users\\Ada", home: "D:\\Ada" }) == .Some("C:\\Users\\Ada\\AppData\\Local\\plasma\\cache\\v1\\bin-id")
+    assert identity_cache_dir_from(blood.host.CacheEnv { flavor: .Windows, user_profile: "C:\\Users\\Ada\\", home: "D:\\Ada" }) == .Some("C:\\Users\\Ada\\.cache\\plasma\\v1\\bin-id")
+    assert identity_cache_dir_from(blood.host.CacheEnv { flavor: .Windows, home: "D:\\Ada" }) == .Some("D:\\Ada\\.cache\\plasma\\v1\\bin-id")
     assert identity_cache_dir_from(blood.host.CacheEnv { flavor: .Windows, home: "/home/ada" }) is .None
     assert identity_cache_dir_from(blood.host.CacheEnv { flavor: .Windows, cache_dir: "D:\\cache", local_app_data: "C:\\AppData" }) == .Some("D:\\cache\\v1\\bin-id")
     assert identity_cache_dir_from(blood.host.CacheEnv { flavor: .Posix, cache_dir: "/var/cache/blood", xdg_cache_home: "/xdg", home: "/home/ada" }) == .Some("/var/cache/blood/v1/bin-id")
-    assert identity_cache_dir_from(blood.host.CacheEnv { flavor: .Posix, xdg_cache_home: "/xdg/", home: "/home/ada" }) == .Some("/xdg/blood/v1/bin-id")
-    assert identity_cache_dir_from(blood.host.CacheEnv { flavor: .Posix, xdg_cache_home: ".cache", home: "/home/ada" }) == .Some("/home/ada/.cache/blood/v1/bin-id")
+    assert identity_cache_dir_from(blood.host.CacheEnv { flavor: .Posix, xdg_cache_home: "/xdg/", home: "/home/ada" }) == .Some("/xdg/plasma/v1/bin-id")
+    assert identity_cache_dir_from(blood.host.CacheEnv { flavor: .Posix, xdg_cache_home: ".cache", home: "/home/ada" }) == .Some("/home/ada/.cache/plasma/v1/bin-id")
     assert identity_cache_dir_from(blood.host.CacheEnv { flavor: .Posix, xdg_cache_home: ".cache", home: "." }) is .None
     assert identity_cache_dir_from(blood.host.CacheEnv { flavor: .Posix, home: "." }) is .None
     assert identity_cache_dir_from(blood.host.CacheEnv { flavor: .Posix, home: "rel/home" }) is .None

@@ -121,8 +121,8 @@ test "blood new: clean scaffold in TempDir writes UTF-8 LF files, valid manifest
         let out = new_cli_run(["new", proj.clone()], db.clone())
         assert out.code == 0u8
         assert out.text.contains("created Blood package 'hello'")
-        assert !out.text.contains("blood load .") && out.text.contains("blood check") && out.text.contains("blood test")
-        assert out.text.contains("  blood run\n")
+        assert !out.text.contains("blood load .") && out.text.contains("plasma check") && out.text.contains("plasma test")
+        assert out.text.contains("  plasma run\n")
         assert !(std.sys.Fs.exists(db)?)
 
         let pkg_path = std.path.join_in(flavor, proj, "package.blood")
@@ -332,9 +332,9 @@ test "blood new: hyphen-to-underscore derivation, identifier validation, Unicode
 
         // OS-aware next steps formatting for Windows and POSIX, including shell metacharacter quoting.
         let win_steps = new_next_steps("hello", "hello", std.path.PathFlavor.Windows, ".exe")
-        assert win_steps.contains("  blood run\n") && !win_steps.contains("blood build")
+        assert win_steps.contains("  plasma run\n") && !win_steps.contains("plasma build")
         let posix_steps = new_next_steps("hello", "hello", std.path.PathFlavor.Posix, "")
-        assert posix_steps.contains("  blood run\n") && !posix_steps.contains("blood build")
+        assert posix_steps.contains("  plasma run\n") && !posix_steps.contains("plasma build")
         let d = "$"
         for meta_path in ["dir with space", "a${d}b", "a`b", "a&b", "a(b)", "a;b"] {
             assert new_next_steps(meta_path, "app", std.path.PathFlavor.Posix, "").contains("  cd '$meta_path'\n")
@@ -554,7 +554,7 @@ test "blood new: --workspace scaffolds valid workspace.blood, skips package/main
         assert out.code == 0u8
         assert out.text.contains("created Blood workspace in $ws_dir")
         assert !out.text.contains("blood load .") && !out.text.contains("blood build")
-        assert out.text.contains("blood new app") && out.text.contains("blood check") && out.text.contains("blood test")
+        assert out.text.contains("plasma new app") && out.text.contains("plasma check") && out.text.contains("plasma test")
         assert !(std.sys.Fs.exists(db)?)
 
         let ws_path = std.path.join_in(flavor, ws_dir, "workspace.blood")
@@ -608,7 +608,7 @@ test "blood new: --lib scaffolds entry-free manifest and pure lib.blood, checks 
         assert out.code == 0u8
         assert out.text.contains("created Blood library 'my_lib' in $lib_dir\n")
         assert !out.text.contains("blood load .") && !out.text.contains("blood build")
-        assert out.text.contains("blood check") && out.text.contains("blood test")
+        assert out.text.contains("plasma check") && out.text.contains("plasma test")
         assert !(std.sys.Fs.exists(db)?)
 
         let pkg_path = std.path.join_in(flavor, lib_dir, "package.blood")

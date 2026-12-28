@@ -20,7 +20,7 @@
 namespace blood.diag;
 
 priv const CALLS_SCHEMA: u64 = 2
-priv const CALLS_DEFAULT_DIR: str = ".blood"
+priv const CALLS_DEFAULT_DIR: str = ".plasma"
 priv const CALLS_DEFAULT_FILE: str = "calls.jsonl"
 priv const CALL_TRACE_BYTES: u64 = 16
 priv const CALL_SESSION_MAX_BYTES: u64 = 4096
@@ -546,7 +546,7 @@ priv fn calls_path_under(flavor: std.path.PathFlavor, raw: str, subdir: str) -> 
 priv fn default_calls_path_from(os: std.os.Os, local_app_data: Option<str>, userprofile: Option<str>, home: Option<str>) -> Option<str> {
     let flavor: std.path.PathFlavor = if os is .Windows { .Windows } else { .Posix }
     if os is .Windows {
-        if local_app_data is .Some(lad) { return calls_path_under(.Windows, lad, "blood") }
+        if local_app_data is .Some(lad) { return calls_path_under(.Windows, lad, "plasma") }
         if userprofile is .Some(up) { return calls_path_under(.Windows, up, CALLS_DEFAULT_DIR) }
     }
     match home {

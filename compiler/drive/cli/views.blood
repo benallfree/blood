@@ -61,8 +61,8 @@ priv fn build_help_error_doc(err: CliError, format: blood.diag.RenderFormat) -> 
     }
 }
 
-priv fn strip_blood_prefix(s: str) -> str {
-    (try std.text.strip_prefix(s, "blood: ")).ok() ?? s.clone()
+priv fn strip_command_prefix(s: str) -> str {
+    (try std.text.strip_prefix(s, "plasma: ")).ok() ?? s.clone()
 }
 
 priv fn strip_trailing_cr(s: str) -> str {
@@ -135,7 +135,7 @@ priv fn build_toolchain_doc(text: str, outcome: CommandOutcome) -> blood.diag.Hu
         }
     }
     if outcome is .Error {
-        let lines: Vec<str> = [strip_blood_prefix(ln) for ln in non_empty_lines(trimmed)]
+        let lines: Vec<str> = [strip_command_prefix(ln) for ln in non_empty_lines(trimmed)]
         return .Report {
             title: "toolchain",
             badge: "error",
@@ -149,7 +149,7 @@ priv fn build_toolchain_doc(text: str, outcome: CommandOutcome) -> blood.diag.Hu
             title: "toolchain",
             badge: "0 installed",
             sections: [.Lines { lines: ["no toolchains installed"] }],
-            footer_left: "blood toolchain install <ver>",
+            footer_left: "plasma toolchain install <ver>",
         }
     }
     let (head, tail): (str, Vec<str>) = match (try std.text.split_once(trimmed, "\n")).ok() {
@@ -269,7 +269,7 @@ priv fn build_update_doc(text: str, code: u8, outcome: CommandOutcome) -> blood.
         if raw.trim().len() > 0 { raw_lines.push(raw) }
     }
     if outcome is .Error {
-        let stripped: Vec<str> = [strip_blood_prefix(ln.trim()) for ln in raw_lines]
+        let stripped: Vec<str> = [strip_command_prefix(ln.trim()) for ln in raw_lines]
         return .Report {
             title: "update",
             badge: "error",
@@ -279,14 +279,14 @@ priv fn build_update_doc(text: str, code: u8, outcome: CommandOutcome) -> blood.
         }
     }
     if raw_lines.len() == 0 {
-        return .Clean { verb: "current", subject: "blood" }
+        return .Clean { verb: "current", subject: "plasma" }
     }
     let first = raw_lines[0].trim()
     if first.ends_with(" is up to date") {
-        let extra = (try std.text.strip_prefix(first, "blood ")).ok() ?? first
-        return .Clean { verb: "current", subject: "blood", extra }
+        let extra = (try std.text.strip_prefix(first, "plasma ")).ok() ?? first
+        return .Clean { verb: "current", subject: "plasma", extra }
     }
-    if first.contains(" -> ") && (try std.text.strip_prefix(first, "blood ")).ok() is .Some(transition) {
+    if first.contains(" -> ") && (try std.text.strip_prefix(first, "plasma ")).ok() is .Some(transition) {
         let rest: Vec<str> = [raw_lines[i].clone() for i in 1..raw_lines.len()]
         let manual = for ln in rest { if ln.starts_with("Run in PowerShell 7") { break true } } else { false }
         let (badge, tone): (str, blood.diag.ReportTone) = if code == 1 {
@@ -304,7 +304,7 @@ priv fn build_update_doc(text: str, code: u8, outcome: CommandOutcome) -> blood.
             sections: build_update_sections(rest),
         }
     }
-    let stripped: Vec<str> = [strip_blood_prefix(ln) for ln in raw_lines]
+    let stripped: Vec<str> = [strip_command_prefix(ln) for ln in raw_lines]
     .Report {
         title: "update",
         rule: .Some(.Thin),

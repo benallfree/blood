@@ -322,21 +322,21 @@ test "blood run: cache keys, exit codes, env stripping, and cache base resolutio
         assert run_script_cache_base_in(mut mem, blood.host.CacheEnv { cache_dir: "rel/cache", home: "/home/u" }, "s.blood", .ReadWrite, .Compact) is .Err
         assert run_script_cache_base_in(mut mem, blood.host.CacheEnv { xdg_cache_home: "/xdg/cache", home: "/home/u" }, "s.blood", .ReadWrite, .Compact) is .Ok(.Some("/xdg/cache/blood/v1/run"))
         assert run_script_cache_base_in(mut mem, blood.host.CacheEnv { xdg_cache_home: "/xdg/cache/", home: "/home/u" }, "s.blood", .ReadWrite, .Compact) is .Ok(.Some("/xdg/cache/blood/v1/run"))
-        assert run_script_cache_base_in(mut mem, blood.host.CacheEnv { xdg_cache_home: "rel/cache", home: "/home/u" }, "s.blood", .ReadWrite, .Compact) is .Ok(.Some("/home/u/.cache/blood/v1/run"))
+        assert run_script_cache_base_in(mut mem, blood.host.CacheEnv { xdg_cache_home: "rel/cache", home: "/home/u" }, "s.blood", .ReadWrite, .Compact) is .Ok(.Some("/home/u/.cache/plasma/v1/run"))
         assert run_script_cache_base_in(mut mem, blood.host.CacheEnv { xdg_cache_home: "/bad\nxdg", home: "/home/u" }, "s.blood", .ReadWrite, .Compact) is .Ok(.None)
-        assert run_script_cache_base_in(mut mem, blood.host.CacheEnv { home: "/home/u" }, "s.blood", .ReadWrite, .Compact) is .Ok(.Some("/home/u/.cache/blood/v1/run"))
+        assert run_script_cache_base_in(mut mem, blood.host.CacheEnv { home: "/home/u" }, "s.blood", .ReadWrite, .Compact) is .Ok(.Some("/home/u/.cache/plasma/v1/run"))
         assert run_script_cache_base_in(mut mem, blood.host.CacheEnv { home: "rel/home" }, "s.blood", .ReadWrite, .Compact) is .Ok(.None)
         assert run_script_cache_base_in(mut mem, blood.host.CacheEnv { home: "/bad\rhome" }, "s.blood", .ReadWrite, .Compact) is .Ok(.None)
         assert run_script_cache_base_in(mut mem, blood.host.CacheEnv {}, "s.blood", .ReadWrite, .Compact) is .Ok(.None)
 
         // Windows cache base via CacheEnv: LOCALAPPDATA, then USERPROFILE; no invalid fallthrough.
-        assert run_script_cache_base_in(mut mem, blood.host.CacheEnv { flavor: .Windows, local_app_data: "C:\\Local", user_profile: "C:\\User" }, "s.blood", .ReadWrite, .Compact) is .Ok(.Some("C:\\Local\\blood\\cache\\v1\\run"))
+        assert run_script_cache_base_in(mut mem, blood.host.CacheEnv { flavor: .Windows, local_app_data: "C:\\Local", user_profile: "C:\\User" }, "s.blood", .ReadWrite, .Compact) is .Ok(.Some("C:\\Local\\plasma\\cache\\v1\\run"))
         assert run_script_cache_base_in(mut mem, blood.host.CacheEnv { flavor: .Windows, local_app_data: "rel\\local", user_profile: "C:\\User" }, "s.blood", .ReadWrite, .Compact) is .Ok(.None)
         assert run_script_cache_base_in(mut mem, blood.host.CacheEnv { flavor: .Windows, local_app_data: "C:rel", user_profile: "C:\\User" }, "s.blood", .ReadWrite, .Compact) is .Ok(.None)
         assert run_script_cache_base_in(mut mem, blood.host.CacheEnv { flavor: .Windows, local_app_data: "\\rooted", user_profile: "C:\\User" }, "s.blood", .ReadWrite, .Compact) is .Ok(.None)
         assert run_script_cache_base_in(mut mem, blood.host.CacheEnv { flavor: .Windows, local_app_data: "/rooted", user_profile: "C:\\User" }, "s.blood", .ReadWrite, .Compact) is .Ok(.None)
         assert run_script_cache_base_in(mut mem, blood.host.CacheEnv { flavor: .Windows, local_app_data: "C:\\bad\nlocal", user_profile: "C:\\User" }, "s.blood", .ReadWrite, .Compact) is .Ok(.None)
-        assert run_script_cache_base_in(mut mem, blood.host.CacheEnv { flavor: .Windows, user_profile: "C:\\User" }, "s.blood", .ReadWrite, .Compact) is .Ok(.Some("C:\\User\\.cache\\blood\\v1\\run"))
+        assert run_script_cache_base_in(mut mem, blood.host.CacheEnv { flavor: .Windows, user_profile: "C:\\User" }, "s.blood", .ReadWrite, .Compact) is .Ok(.Some("C:\\User\\.cache\\plasma\\v1\\run"))
         assert run_script_cache_base_in(mut mem, blood.host.CacheEnv { flavor: .Windows }, "s.blood", .ReadWrite, .Compact) is .Ok(.None)
 
         // Symlinked script alias outside a repo still resolves the target repo for BLOOD_CACHE_DIR.

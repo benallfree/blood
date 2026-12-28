@@ -377,13 +377,13 @@ test "telemetry: call_phases ignores trailing stats past profile_stages" {
 }
 
 test "telemetry: default_calls_path_from validates absolute roots and respects Windows precedence" {
-    assert default_calls_path_from(.Windows, .Some("C:\\Users\\Ada\\AppData\\Local\\"), .Some("C:\\Users\\Ada"), .Some("D:\\Ada")) == .Some("C:\\Users\\Ada\\AppData\\Local\\blood\\calls.jsonl")
-    assert default_calls_path_from(.Windows, .None, .Some("C:\\Users\\Ada\\"), .Some("D:\\Ada")) == .Some("C:\\Users\\Ada\\.blood\\calls.jsonl")
-    assert default_calls_path_from(.Windows, .None, .None, .Some("D:\\Ada")) == .Some("D:\\Ada\\.blood\\calls.jsonl")
+    assert default_calls_path_from(.Windows, .Some("C:\\Users\\Ada\\AppData\\Local\\"), .Some("C:\\Users\\Ada"), .Some("D:\\Ada")) == .Some("C:\\Users\\Ada\\AppData\\Local\\plasma\\calls.jsonl")
+    assert default_calls_path_from(.Windows, .None, .Some("C:\\Users\\Ada\\"), .Some("D:\\Ada")) == .Some("C:\\Users\\Ada\\.plasma\\calls.jsonl")
+    assert default_calls_path_from(.Windows, .None, .None, .Some("D:\\Ada")) == .Some("D:\\Ada\\.plasma\\calls.jsonl")
     assert default_calls_path_from(.Windows, .None, .None, .Some("/home/ada")) is .None
     assert default_calls_path_from(.Windows, .Some("."), .Some("C:\\Users\\Ada"), .Some("D:\\Ada")) is .None
     assert default_calls_path_from(.Windows, .None, .Some("rel\\ada"), .Some("D:\\Ada")) is .None
-    assert default_calls_path_from(.Linux, .Some("C:\\AppData"), .Some("C:\\Users\\Ada"), .Some("/home/ada/")) == .Some("/home/ada/.blood/calls.jsonl")
+    assert default_calls_path_from(.Linux, .Some("C:\\AppData"), .Some("C:\\Users\\Ada"), .Some("/home/ada/")) == .Some("/home/ada/.plasma/calls.jsonl")
     assert default_calls_path_from(.Linux, .None, .None, .Some(".")) is .None
     assert default_calls_path_from(.Linux, .None, .None, .Some("rel/home")) is .None
     assert default_calls_path_from(.Linux, .None, .None, .Some("/home/../ada")) is .None
@@ -587,7 +587,7 @@ test "telemetry: CallTelemetry.begin is off by default and requires opt-in" {
             defer { let _ = try std.os.remove_all(home) }
             tel_set("HOME", home)
             let live = CallTelemetry.begin(["status"], "status", "st", "main", true)
-            assert live.sink == Option<str>.Some("$home/.blood/calls.jsonl")
+            assert live.sink == Option<str>.Some("$home/.plasma/calls.jsonl")
         }
     }
 }

@@ -10,15 +10,15 @@ namespace blood.drive;
 test "w2-1: blood new next steps omit blood load ." {
     let posix = new_next_steps("hello", "hello", std.path.PathFlavor.Posix, "")
     assert !posix.contains("blood load .")
-    assert posix.contains("blood check") && posix.contains("blood test") && posix.contains("blood run")
+    assert posix.contains("plasma check") && posix.contains("plasma test") && posix.contains("plasma run")
 
     let here = new_next_steps(".", "hello", std.path.PathFlavor.Posix, "")
     assert !here.contains("blood load .") && !here.contains("  cd ")
-    assert here.contains("  blood check\n  blood test\n")
+    assert here.contains("  plasma check\n  plasma test\n")
 
     let win = new_next_steps("hello", "hello", std.path.PathFlavor.Windows, ".exe")
     assert !win.contains("blood load .")
-    assert win.contains("blood check") && win.contains("blood test") && win.contains("blood run")
+    assert win.contains("plasma check") && win.contains("plasma test") && win.contains("plasma run")
 }
 
 test "w2-1: load parses --stage-only and plain modes and rejects --check" {

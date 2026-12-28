@@ -211,6 +211,9 @@ kind_of() {
     esac
 }
 
+# Whether the asset is a compiler archive: Blood's, or this fork's, which ships plasma and plasma-dev.
+is_compiler() { [ "$tb_name" = blood ] || [ "$tb_name" = plasma ]; }
+
 name_of() {
     awk -v s="$1" 'BEGIN {
         if (s ~ /^blood-(macos|darwin|linux|windows|win|win64|x86_64|x86-64|x64|amd64|arm64|aarch64)(-|$)/) {
@@ -1164,7 +1167,7 @@ check_manifest() {
     else
         _clean=$(awk -v p="$tb_bin" "$norm_path_awk"' BEGIN { printf "%s", norm_path(p) }')
         _expected=$tb_member
-        if [ "$tb_kind:$tb_name" = zip:blood ]; then _expected=bin/$tb_member; fi
+        if [ "$tb_kind" = zip ] && is_compiler; then _expected=bin/$tb_member; fi
         case $_clean in
             "$_expected")
                 _mode=$(entry_mode "$tb_bin")
@@ -1632,7 +1635,7 @@ check_pe() {
         *) bad pe "cannot read the PE header ($_hdr)" ;;
     esac
 
-    if [ "$_pe_hdr_ok" = 1 ] && [ "$tb_target" = windows-x86_64 ] && [ "$tb_name" = blood ]; then
+    if [ "$_pe_hdr_ok" = 1 ] && [ "$tb_target" = windows-x86_64 ] && is_compiler; then
         if ! command -v objdump >/dev/null 2>&1 || ! objdump -i 2>/dev/null | grep -q 'pei-x86-64'; then
             skip isa "no pei-x86-64 objdump; the Windows compiler ISA scan was not run"
         else
@@ -1845,13 +1848,13 @@ check_docs_leak() {
 # `ver=X.Y.Z` lines and in the shipped share/.../.version files. Archives with no pins emit nothing,
 # so existing fixtures and the pure bdev gate stay byte-identical.
 check_version_stamp() {
-    [ "$tb_name" = blood ] || return 0
+    is_compiler || return 0
     _expected=$(printf '%s\n' "$tb_stem" | awk '
         {
             s = $0
-            if (s !~ /^blood-[0-9]+\.[0-9]+\.[0-9]+(-|$)/) exit 1
+            if (s !~ /^(blood|plasma)-[0-9]+\.[0-9]+\.[0-9]+(-|$)/) exit 1
             v = s
-            sub(/^blood-/, "", v)
+            sub(/^(blood|plasma)-/, "", v)
             sub(/-.*$/, "", v)
             print v
         }
@@ -2198,12 +2201,12 @@ check_tar() {
     check_manifest "$tb_work/names" || return
     check_entry_types || return
     check_owner "$tb_work/long"
-    if [ "$tb_name" = blood ]; then
+    if is_compiler; then
         check_store "$tb_work/long"
     fi
     check_tar_member || return
-    if [ "$tb_name" = blood ]; then
-        tb_member=blood-dev
+    if is_compiler; then
+        tb_member=$tb_name-dev
         check_manifest "$tb_work/names" || return
         check_tar_member || return
         check_store_shared_libs
@@ -2236,7 +2239,7 @@ tar_extract_list() {
 }
 
 check_tar_member() {
-    if [ "$tb_name" = blood ] && [ "$tb_member" = blood ]; then
+    if is_compiler && [ "$tb_member" = "$tb_name" ]; then
         check_version_stamp || return 1
     fi
     if [ -z "$tb_bin" ]; then
@@ -2351,8 +2354,8 @@ check_zip() {
         fi
     fi
     check_zip_member || return
-    if [ "$tb_name" = blood ]; then
-        tb_member=bdev.exe
+    if is_compiler; then
+        if [ "$tb_name" = blood ]; then tb_member=bdev.exe; else tb_member=$tb_name-dev.exe; fi
         check_zip_member || return
     fi
 }
@@ -2363,7 +2366,7 @@ check_zip_member() {
     if [ "$_czm_rc" -ne 0 ]; then
         return "$_czm_rc"
     fi
-    if [ "$tb_name" = blood ] && [ "$tb_member" = blood.exe ]; then
+    if is_compiler && [ "$tb_member" = "$tb_name.exe" ]; then
         check_version_stamp || return 1
     fi
     if [ -z "$tb_bin" ]; then

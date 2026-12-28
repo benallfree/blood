@@ -92,21 +92,21 @@ printf '0000000000000000000000000000000000000000000000000000000000000000  blood-
 if HOME="$fake_home" sh "$INSTALLER" --version 0.0.99 --archive "$arch99" --checksums "$tmp/BADSUMS.txt" >/dev/null 2>&1; then
   echo "FAIL: tampered checksum succeeded" >&2; exit 1
 fi
-[ ! -e "$fake_home/.blood/toolchains/v0.0.99" ] || { echo "FAIL: left target on bad checksum" >&2; exit 1; }
+[ ! -e "$fake_home/.plasma/toolchains/v0.0.99" ] || { echo "FAIL: left target on bad checksum" >&2; exit 1; }
 
 # 2. Conflicting checksum fails closed and leaves no target
 printf '%s  blood-0.0.99-%s.tar.gz\n%s  blood-0.0.99-%s.tar.gz\n' "$sha99" "$host" "1111111111111111111111111111111111111111111111111111111111111111" "$host" > "$tmp/CONFLICT.txt"
 if HOME="$fake_home" sh "$INSTALLER" --version 0.0.99 --archive "$arch99" --checksums "$tmp/CONFLICT.txt" >/dev/null 2>&1; then
   echo "FAIL: conflicting checksum succeeded" >&2; exit 1
 fi
-[ ! -e "$fake_home/.blood/toolchains/v0.0.99" ] || { echo "FAIL: left target on conflicting checksum" >&2; exit 1; }
+[ ! -e "$fake_home/.plasma/toolchains/v0.0.99" ] || { echo "FAIL: left target on conflicting checksum" >&2; exit 1; }
 
 # 3. Valid install succeeds, creates symlinks, and preserves non-symlink ~/.local/bin/blood
 out=$(HOME="$fake_home" sh "$INSTALLER" --version 0.0.99 --archive "$arch99" --checksums "$tmp/SHA256SUMS.txt")
-[ -x "$fake_home/.blood/toolchains/v0.0.99/blood" ] || { echo "FAIL: missing blood binary" >&2; exit 1; }
-[ "$(readlink "$fake_home/.blood/default")" = "toolchains/v0.0.99" ] || { echo "FAIL: bad default link" >&2; exit 1; }
-[ "$(readlink "$fake_home/.blood/bin/blood")" = "../default/blood" ] || { echo "FAIL: bad bin/blood link" >&2; exit 1; }
-[ "$(readlink "$fake_home/.blood/bin/blood-dev")" = "../default/blood-dev" ] || { echo "FAIL: bad bin/blood-dev link" >&2; exit 1; }
+[ -x "$fake_home/.plasma/toolchains/v0.0.99/blood" ] || { echo "FAIL: missing blood binary" >&2; exit 1; }
+[ "$(readlink "$fake_home/.plasma/default")" = "toolchains/v0.0.99" ] || { echo "FAIL: bad default link" >&2; exit 1; }
+[ "$(readlink "$fake_home/.plasma/bin/blood")" = "../default/blood" ] || { echo "FAIL: bad bin/blood link" >&2; exit 1; }
+[ "$(readlink "$fake_home/.plasma/bin/blood-dev")" = "../default/blood-dev" ] || { echo "FAIL: bad bin/blood-dev link" >&2; exit 1; }
 [ -f "$fake_home/.local/bin/blood" ] && [ ! -L "$fake_home/.local/bin/blood" ] || { echo "FAIL: overwrote existing blood binary" >&2; exit 1; }
 grep -q "GUARD" "$fake_home/.local/bin/blood" || { echo "FAIL: modified existing blood binary content" >&2; exit 1; }
 printf '%s\n' "$out" | grep -q "already exists and may shadow" || { echo "FAIL: missing existing blood binary notice" >&2; exit 1; }
@@ -115,13 +115,13 @@ printf '%s\n' "$out" | grep -q "already exists and may shadow" || { echo "FAIL: 
 # 4. Idempotent rerun leaves no stray link inside toolchains/v0.0.99
 out2=$(HOME="$fake_home" sh "$INSTALLER" --version 0.0.99 --archive "$arch99" --checksums "$tmp/SHA256SUMS.txt")
 printf '%s\n' "$out2" | grep -q "already installed" || { echo "FAIL: not idempotent" >&2; exit 1; }
-[ ! -e "$fake_home/.blood/toolchains/v0.0.99/link" ] && [ ! -L "$fake_home/.blood/toolchains/v0.0.99/link" ] || { echo "FAIL: stray link in v0.0.99" >&2; exit 1; }
+[ ! -e "$fake_home/.plasma/toolchains/v0.0.99/link" ] && [ ! -L "$fake_home/.plasma/toolchains/v0.0.99/link" ] || { echo "FAIL: stray link in v0.0.99" >&2; exit 1; }
 
 # 5. Upgrading 0.0.99 -> 0.0.100 (without blood-dev) swaps default, drops stale blood-dev, leaves no stray link
 HOME="$fake_home" sh "$INSTALLER" --version 0.0.100 --archive "$arch100" --checksums "$tmp/SHA256SUMS.txt" >/dev/null
-[ "$(readlink "$fake_home/.blood/default")" = "toolchains/v0.0.100" ] || { echo "FAIL: default did not switch to 0.0.100" >&2; exit 1; }
-[ ! -e "$fake_home/.blood/toolchains/v0.0.99/link" ] && [ ! -L "$fake_home/.blood/toolchains/v0.0.99/link" ] || { echo "FAIL: stray link in v0.0.99 after upgrade" >&2; exit 1; }
-[ ! -e "$fake_home/.blood/bin/blood-dev" ] && [ ! -L "$fake_home/.blood/bin/blood-dev" ] || { echo "FAIL: stale blood-dev shim remained" >&2; exit 1; }
+[ "$(readlink "$fake_home/.plasma/default")" = "toolchains/v0.0.100" ] || { echo "FAIL: default did not switch to 0.0.100" >&2; exit 1; }
+[ ! -e "$fake_home/.plasma/toolchains/v0.0.99/link" ] && [ ! -L "$fake_home/.plasma/toolchains/v0.0.99/link" ] || { echo "FAIL: stray link in v0.0.99 after upgrade" >&2; exit 1; }
+[ ! -e "$fake_home/.plasma/bin/blood-dev" ] && [ ! -L "$fake_home/.plasma/bin/blood-dev" ] || { echo "FAIL: stale blood-dev shim remained" >&2; exit 1; }
 
 # 6. --no-default installs without touching default
 HOME="$fake_home" sh "$INSTALLER" --version 0.0.99 --root "$tmp/custom" --archive "$arch99" --checksums "$tmp/SHA256SUMS.txt" --no-default >/dev/null
@@ -148,7 +148,7 @@ tar -czf "$arch_sym" -C "$tmp/sym" blood std-store
 printf '%s  blood-0.0.97-%s.tar.gz\n' "$(sha_of "$arch_sym")" "$host" > "$tmp/SYMSUMS.txt"
 sym_err=$(HOME="$fake_home" sh "$INSTALLER" --version 0.0.97 --archive "$arch_sym" --checksums "$tmp/SYMSUMS.txt" 2>&1 || true)
 printf '%s\n' "$sym_err" | grep -q "unsafe non-regular entry" || { echo "FAIL: symlinked archive not rejected properly: $sym_err" >&2; exit 1; }
-[ ! -e "$fake_home/.blood/toolchains/v0.0.97" ] || { echo "FAIL: left target on symlink archive" >&2; exit 1; }
+[ ! -e "$fake_home/.plasma/toolchains/v0.0.97" ] || { echo "FAIL: left target on symlink archive" >&2; exit 1; }
 
 # 10. Traversal archive (verified with tar -tzf) is rejected with explicit diagnostic
 mkdir -p "$tmp/evil/sub/std-store"
@@ -161,12 +161,12 @@ tar -tzf "$arch_evil" | grep -q '\.\./outside' || { echo "FAIL: fixture did not 
 printf '%s  blood-0.0.96-%s.tar.gz\n' "$(sha_of "$arch_evil")" "$host" > "$tmp/EVILSUMS.txt"
 evil_err=$(HOME="$fake_home" sh "$INSTALLER" --version 0.0.96 --archive "$arch_evil" --checksums "$tmp/EVILSUMS.txt" 2>&1 || true)
 printf '%s\n' "$evil_err" | grep -q "unsafe parent traversal" || { echo "FAIL: traversal archive not rejected properly: $evil_err" >&2; exit 1; }
-[ ! -e "$fake_home/.blood/toolchains/v0.0.96" ] || { echo "FAIL: left target on traversal archive" >&2; exit 1; }
+[ ! -e "$fake_home/.plasma/toolchains/v0.0.96" ] || { echo "FAIL: left target on traversal archive" >&2; exit 1; }
 
 # 11. Different --repo replaces existing installation and updates .source-repo atomically
 out_prov=$(HOME="$fake_home" sh "$INSTALLER" --version 0.0.99 --repo example-org/mirror --archive "$arch99" --checksums "$tmp/SHA256SUMS.txt")
 printf '%s\n' "$out_prov" | grep -q "Installed blood 0.0.99" || { echo "FAIL: did not reinstall on repo mismatch: $out_prov" >&2; exit 1; }
-[ "$(cat "$fake_home/.blood/toolchains/v0.0.99/.source-repo")" = "example-org/mirror" ] || { echo "FAIL: bad .source-repo" >&2; exit 1; }
+[ "$(cat "$fake_home/.plasma/toolchains/v0.0.99/.source-repo")" = "example-org/mirror" ] || { echo "FAIL: bad .source-repo" >&2; exit 1; }
 
 # 12. latest resolution uses GitHub web redirect first without hitting api.github.com
 mkdir -p "$tmp/bin12" "$tmp/p17/std-store"
@@ -807,7 +807,7 @@ if [ "\${1:-}" = "--" ] && [ \$# -eq 3 ]; then
               printf '#!/bin/sh\necho "blood 0.0.99"\n' > "\$3/blood"
               chmod +x "\$3/blood"
               printf 'k2\n' > "\$3/std-store/sysroot.k2"
-              printf 'benallfree/blood\n' > "\$3/.source-repo"
+              printf 'bloodhq/plasma\n' > "\$3/.source-repo"
               : > "\$3/.concurrent-winner"
               : > "\$3/payload/keep"
               ;;
@@ -1489,7 +1489,7 @@ arch43="$tmp/blood-0.0.101-$host.tar.gz"
 tar -czf "$arch43" -C "$tmp/p43" blood std-store share
 printf '%s  blood-0.0.101-%s.tar.gz\n' "$(sha_of "$arch43")" "$host" > "$tmp/SUMS43.txt"
 out43=$(HOME="$tmp/h43" sh "$INSTALLER" --version 0.0.101 --archive "$arch43" --checksums "$tmp/SUMS43.txt")
-td43="$tmp/h43/.blood/toolchains/v0.0.101"
+td43="$tmp/h43/.plasma/toolchains/v0.0.101"
 printf '%s\n' "$out43" | grep -qF "Upgrade guide: $td43/share/migrations/UPGRADE.md" || { echo "FAIL: missing Upgrade guide: $out43" >&2; exit 1; }
 printf '%s\n' "$out43" | grep -qF "API diff: $td43/share/migrations/api-diff.txt" || { echo "FAIL: missing API diff: $out43" >&2; exit 1; }
 printf '%s\n' "$out43" | grep -qF "Agent skill: $td43/share/skill/SKILL.md" || { echo "FAIL: missing Agent skill: $out43" >&2; exit 1; }
@@ -1504,18 +1504,33 @@ printf '%s\n' "$out43b" | grep -qF "Upgrade guide: $td43/share/migrations/UPGRAD
 ! printf '%s\n' "$out43b" | grep -qF "API diff:" || { echo "FAIL: printed symlinked API diff: $out43b" >&2; exit 1; }
 ! printf '%s\n' "$out43b" | grep -qF "Agent skill:" || { echo "FAIL: printed symlinked skill dir: $out43b" >&2; exit 1; }
 
-# 44. A fork build (X.Y.Z-plasma.N) installs into its own slot; a malformed one is refused
-mkdir -p "$tmp/p44/std-store"
-printf '#!/bin/sh\necho "blood 0.0.99-plasma.2"\n' > "$tmp/p44/blood"
-chmod +x "$tmp/p44/blood"
+# 44. A Plasma build (X.Y.Z-plasma.N) installs as `plasma`; a malformed version is refused
+mkdir -p "$tmp/p44/std-store" "$tmp/h44/.blood/bin"
+printf 'stock\n' > "$tmp/h44/.blood/bin/blood"
+for prog44 in plasma plasma-dev; do
+  printf '#!/bin/sh\necho "plasma 0.0.99-plasma.2"\n' > "$tmp/p44/$prog44"
+  chmod +x "$tmp/p44/$prog44"
+done
 printf 'k2\n' > "$tmp/p44/std-store/sysroot.k2"
-arch44="$tmp/blood-0.0.99-plasma.2-$host.tar.gz"
+arch44="$tmp/plasma-0.0.99-plasma.2-$host.tar.gz"
 tar -czf "$arch44" -C "$tmp/p44" .
-printf '%s  blood-0.0.99-plasma.2-%s.tar.gz\n' "$(sha_of "$arch44")" "$host" > "$tmp/SUMS44.txt"
-HOME="$fake_home" sh "$INSTALLER" --version 0.0.99-plasma.2 --root "$tmp/r44" --archive "$arch44" --checksums "$tmp/SUMS44.txt" >/dev/null
-[ "$(readlink "$tmp/r44/default")" = "toolchains/v0.0.99-plasma.2" ] || { echo "FAIL: fork build is not the default" >&2; exit 1; }
-if HOME="$fake_home" sh "$INSTALLER" --version 0.0.99-plasma.0 --root "$tmp/r44" --archive "$arch44" --checksums "$tmp/SUMS44.txt" >/dev/null 2>&1; then
+printf '%s  plasma-0.0.99-plasma.2-%s.tar.gz\n' "$(sha_of "$arch44")" "$host" > "$tmp/SUMS44.txt"
+r44="$tmp/h44/.plasma"
+HOME="$tmp/h44" sh "$INSTALLER" --version 0.0.99-plasma.2 --archive "$arch44" --checksums "$tmp/SUMS44.txt" >/dev/null
+[ "$(readlink "$r44/default")" = "toolchains/v0.0.99-plasma.2" ] || { echo "FAIL: Plasma build is not the default" >&2; exit 1; }
+[ "$("$r44/bin/plasma")" = "plasma 0.0.99-plasma.2" ] || { echo "FAIL: bin/plasma does not run" >&2; exit 1; }
+[ "$(readlink "$r44/bin/plasma-dev")" = "../default/plasma-dev" ] || { echo "FAIL: bad bin/plasma-dev link" >&2; exit 1; }
+[ ! -e "$r44/bin/blood" ] && [ ! -L "$r44/bin/blood" ] || { echo "FAIL: Plasma installed a blood command" >&2; exit 1; }
+[ "$(find "$tmp/h44/.blood" -type f)" = "$tmp/h44/.blood/bin/blood" ] && [ "$(cat "$tmp/h44/.blood/bin/blood")" = stock ] || { echo "FAIL: Plasma changed ~/.blood" >&2; exit 1; }
+if HOME="$tmp/h44" sh "$INSTALLER" --version 0.0.99-plasma.0 --archive "$arch44" --checksums "$tmp/SUMS44.txt" >/dev/null 2>&1; then
   echo "FAIL: accepted 0.0.99-plasma.0" >&2; exit 1
 fi
 
-echo "ok: install_sh_test (44/44)"
+# 45. A Blood release installed next to Plasma never becomes the default
+out45=$(HOME="$tmp/h44" sh "$INSTALLER" --version 0.0.101 --archive "$arch43" --checksums "$tmp/SUMS43.txt")
+printf '%s\n' "$out45" | grep -qF "Kept the default toolchain" || { echo "FAIL: did not keep the default: $out45" >&2; exit 1; }
+[ -x "$r44/toolchains/v0.0.101/blood" ] || { echo "FAIL: Blood release was not installed" >&2; exit 1; }
+[ "$(readlink "$r44/default")" = "toolchains/v0.0.99-plasma.2" ] || { echo "FAIL: Blood release became the default" >&2; exit 1; }
+[ ! -L "$r44/bin/blood" ] || { echo "FAIL: Blood release added a blood command" >&2; exit 1; }
+
+echo "ok: install_sh_test (45/45)"
