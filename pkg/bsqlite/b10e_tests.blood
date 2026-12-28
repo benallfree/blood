@@ -85,10 +85,11 @@ test "b10e: PRAGMA trusted_schema default, metadata, boolean forms, and invalid 
         assert (try db.exec("PRAGMA temp.trusted_schema")) is .Err(.Unsupported)
         assert b10e_read_i64(mut db, "PRAGMA trusted_schema")? == 1
 
-        // Locked: temp_store = MEMORY stays refused.
-        assert (try db.exec("PRAGMA temp_store = MEMORY")) is .Err(.Unsupported)
-        assert (try db.exec("PRAGMA temp_store = 2")) is .Err(.Unsupported)
-        assert b10e_read_i64(mut db, "PRAGMA temp_store")? == 0
+        // temp_store = MEMORY is kept and answered.
+        let _ = db.exec("PRAGMA temp_store = MEMORY")?
+        assert b10e_read_i64(mut db, "PRAGMA temp_store")? == 2
+        let _ = db.exec("PRAGMA temp_store = 0; PRAGMA temp_store = 2")?
+        assert b10e_read_i64(mut db, "PRAGMA temp_store")? == 2
     }
 }
 

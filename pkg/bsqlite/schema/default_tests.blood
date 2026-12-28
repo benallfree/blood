@@ -308,11 +308,11 @@ test "parse_stored_call, parse_call, and parse_aggregate enforce call arg and OR
     }
 
     // Strict defaults and live aggregate parsing (parse_aggregate -> parse_agg_order_by):
-    // valid ordered aggregates parse and then fail .Unsupported via q.has_ordered_agg,
-    // whereas > MAX_CALL_ORDER_TERMS on a non-zero-arg call fails .Sql during parsing.
-    assert (try parse_read("SELECT count(1 ORDER BY ${o2000})", [], .None)) is .Err(.Unsupported)
-    assert (try parse_read("SELECT count(ORDER BY ${o2001})", [], .None)) is .Err(.Unsupported)
+    // valid ordered aggregates parse, whereas > MAX_CALL_ORDER_TERMS on a non-zero-arg
+    // call fails .Sql during parsing. An aggregate is refused as a default, ordered or not.
+    assert (try parse_read("SELECT count(1 ORDER BY ${o2000})", [], .None)) is .Ok
+    assert (try parse_read("SELECT count(ORDER BY ${o2001})", [], .None)) is .Ok
     assert (try parse_read("SELECT count(1 ORDER BY ${o2001})", [], .None)) is .Err(.Sql { .. })
-    assert (try write_table("CREATE TABLE t(x INT DEFAULT (count(1 ORDER BY ${o2000})))")) is .Err(.Unsupported)
+    assert (try write_table("CREATE TABLE t(x INT DEFAULT (count(1 ORDER BY ${o2000})))")) is .Err(.Sql { .. })
     assert (try write_table("CREATE TABLE t(x INT DEFAULT (count(1 ORDER BY ${o2001})))")) is .Err(.Sql { .. })
 }
