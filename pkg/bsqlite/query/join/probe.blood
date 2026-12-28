@@ -977,9 +977,9 @@ priv fn filter_source(q: Query, t: TableRef, rel: Relation, start: u64, width: u
 }
 
 @inline
-priv fn join_step(mut tuple: Tuple) fails { Error } {
+priv fn join_step(mut p: Pager, mut tuple: Tuple) needs { std.sys.Fs } fails { Error } {
     tuple.steps += 1
-    if tuple.steps > 25_000_000 { fail Error.ResourceLimit }
+    check_limit(mut p)?
 }
 
 @inline
@@ -1077,7 +1077,7 @@ priv fn join_try_loaded(mut p: Pager, mut q: Query, t: TableRef, schema: Schema,
 
 @inline
 priv fn join_try_row(mut p: Pager, mut q: Query, t: TableRef, schema: Schema, env: Scope, ids: [u64], scans: [SourceScan], steps: [StepPlan], k: u64, rel: Relation, at: u64, bytes: u64, res: Residual, mut tuple: Tuple, mut probes: Vec<ProbeState>, mut acc: Acc, mut out: Output) -> bool needs { std.sys.Fs } fails { Error } {
-    join_step(mut tuple)?
+    join_step(mut p, mut tuple)?
     let sp: StepPlan = steps[k]
     let vals: [OwnedVal] = rel.rows[at].vals.view_of()
     if sp.packed {

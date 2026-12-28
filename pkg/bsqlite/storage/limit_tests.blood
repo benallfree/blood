@@ -1,0 +1,15 @@
+namespace bsqlite
+
+test "a stop file ends a long query and leaves the connection usable" {
+    provide { std.sys.MemFs } {
+        let db = Database.open_memory([], .Exclusive)?
+        defer db.close()
+        db.session.pager.stop_path = "/stop"
+        let sql = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 400) SELECT count(*) FROM n a JOIN n b ON a.i <> b.i"
+        let _ = db.query(sql)?
+        std.sys.Fs.write("/stop", [])?
+        assert (try db.query(sql)) is .Err(.Interrupted)
+        std.sys.Fs.remove("/stop")?
+        let _ = db.query(sql)?
+    }
+}

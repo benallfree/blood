@@ -6,15 +6,12 @@ priv fn schema_edit(cat: Catalog, layout: Epoch, sql: str, trust: SchemaTrust) -
     if p.word("ALTER") {
         let ad = Ddl { b: sql, at: 0 }
         let _ = ad.accept("ALTER")
-        let is_add_col = false
         if ad.accept("TABLE") {
             if (try object_name(mut ad)) is .Ok(tt) {
                 let tn = span_text(sql, tt)
                 if cat.schema.fts_index(tn) is .Some || fts_is_shadow(cat.schema, tn) { fail Error.Unsupported }
             }
-            if ad.accept("ADD") && !ad.is_word("CHECK") && !ad.is_word("CONSTRAINT") { is_add_col = true }
         }
-        if !is_add_col && cat.objects is .Some(o) && o.triggers.len() != 0 { fail Error.Unsupported }
         let lines = catalog_lines(cat)?
         let delta = plan_alter(cat, lines.view_of(), sql)?
         delta.stamp = layout
@@ -321,6 +318,7 @@ priv fn apply_schema_edit(
     if s.catalog is .None { fail Error.Corrupt }
     match edit {
         .NoChange => .Unchanged,
+        .CreateFilled(_, _) => fail Error.Corrupt,
         .Delta => fail Error.Corrupt,
         .CreateTable { def, .. } => {
             let (make_seq, root, table_row, auto_rows) = {
@@ -397,7 +395,16 @@ priv fn apply_schema_edit(
                     (reloaded, oi, tid)
                 }
             }
-            ss_build_index(mut s.pager, now, owner_i, tree, mut s.work, mut s.tree)?
+            match (try ss_build_index(mut s.pager, now, owner_i, tree, mut s.work, mut s.tree)) {
+                .Ok => ()
+                .Err(e) => {
+                    if e is .Constraint {
+                        let owner = TableId { raw: owner_i.to_u32() }
+                        set_err_text(mut s.pager, constraint_text(now, owner, .Tree(tree), EXT_CONSTRAINT_UNIQUE))
+                    }
+                    fail e
+                }
+            }
             .Ready(move now)
         }
         .CreateFts(ft) => {
@@ -612,6 +619,7 @@ priv fn change_schema(mut s: Session, sql: str) needs { std.sys.Fs } fails { Err
         }
     }
     fresh_catalog(mut s)?
+    if table_from_query(mut s, sql)? is .Some(made) { run_schema_edit(mut s, made)?; return }
     prepare_names(mut s, sql)?
     let .Some(cat) = s.catalog else { fail Error.Corrupt }
     let edit = try { schema_edit(cat, s.layout, sql, schema_trust(s.pager))? } catch {
@@ -627,6 +635,7 @@ priv fn change_schema(mut s: Session, sql: str) needs { std.sys.Fs } fails { Err
 }
 
 priv fn run_schema_edit(mut s: Session, edit: SchemaEdit) needs { std.sys.Fs } fails { Error } {
+    if edit is .CreateFilled(create, fill) { create_filled(mut s, create, fill)?; return }
     fts_flush(mut s)?
     stamp_sql_clock(mut s.pager)
     if edit is .Delta(delta) { execute_delta(mut s, delta.clone())?; return }
@@ -845,6 +854,15 @@ priv fn ss_execute(mut s: Session, sql: str, header: bool, mut out: Output, scan
         ensure_fresh_session(mut s)?
     }
     stamp_sql_clock(mut s.pager)
+    if plain_statement(mut s, sql)? is .Some(changed) {
+        fts_flush(mut s)?
+        let verb = lex_at(changed, 0)
+        if is_dml(changed, verb) { ss_page_access(mut s); return dml_statement(mut s, changed, header, mut out, .None)? }
+        let done = read_statement(mut s, changed, header, mut out)?
+        finish_read_rules(mut s, done)
+        if !(done.plan is .NoTable) { ss_page_access(mut s) }
+        return done
+    }
     if is_read(b, t) {
         fts_flush(mut s)?
         let done = read_statement(mut s, sql, header, mut out)?
@@ -904,9 +922,9 @@ priv fn ss_reads_pages(op: Control, b: [u8], t: Token) -> bool {
             .SetUserVersion | .ApplicationId | .SetApplicationId | .WalCheckpoint |
             .ForeignKeyCheck | .ForeignKeyCheckTable | .ForeignKeyList |
             .TableInfo(_) | .TableXInfo(_) | .IndexList(_) | .IndexInfo(_) | .IndexXInfo(_) |
-            .IntegrityCheck,
+            .IntegrityCheck | .QuickCheck | .TableList(_),
         .Begin(mode) => mode is .Immediate || mode is .Exclusive,
-        .Vacuum => true,
+        .Vacuum | .VacuumInto(_) => true,
         .Reindex(_) => true,
         _ => false,
     }
@@ -1020,10 +1038,13 @@ priv fn run_statements(mut s: Session, sql: str, header: bool, mut out: Output) 
         if start.kind == TK_END { break }
         if tok_punct(b, start, ';') { at = tok_after(start); continue }
         ran = true
-        let extent = sql_extent(b, start.off)?
+        let extent = try { sql_extent(b, start.off)? } catch {
+            e => { word_failure(mut s, sql[start.off..b.len], e); fail e }
+        }
         let end = extent.end
         clear_pager_err(mut s.pager)
         let result = try ss_execute(mut s, sql[start.off..end], header, mut out, .Some(insert_tail(extent, start.off)))
+        if result is .Err(e) { word_failure(mut s, sql[start.off..end], e) }
         res = staged_outcome(result, mut out)?
         at = end + 1
     }

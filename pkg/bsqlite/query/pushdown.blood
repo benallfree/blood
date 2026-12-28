@@ -276,6 +276,7 @@ priv fn classify_arm_source(s: Schema, env: Scope, q: Query) -> ArmSource {
 /// equality pushdown without inspecting base tables, CTEs, FTS5, or TVFs.
 priv fn push_source_kind(s: Schema, env: Scope, src: Source) -> Option<PushSourceKind> {
     if !(src.tvf_kind is .None) { return .None }
+    if src.info is .Some { return .None }
     if src.sql.len() > 0 { return .Some(.Derived) }
     if src.name.len() > MAX_PUSH_IDENT_BYTES { return .None }
     if !src.in_main {
@@ -581,7 +582,7 @@ priv fn collect_source_pushdown(
 ) -> Vec<PushItem> {
     if env.pass is .Describe || env.describe_only || env.tracking { return [] }
     if push_budget_exhausted(env, depth) { return [] }
-    if q.arms.len() > 0 || q.sources[src_idx].join is .Left { return [] }
+    if q.arms.len() > 0 || q.sources[src_idx].join is .Left || last_right_join(q) is .Some { return [] }
     let inner_on = has_inner_on(q)
     if q.filter is .None && !inner_on { return [] }
     let .Some(kind) = push_source_kind(s, env, q.sources[src_idx]) else { return [] }

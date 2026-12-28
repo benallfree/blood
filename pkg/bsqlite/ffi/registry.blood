@@ -11,7 +11,7 @@ priv struct AbiErrMeta { priv primary: i32 = 0, priv ext: i32 = 0, priv offset: 
 @repr(C)
 priv struct AbiConnection { priv last: AbiDiagnostic, priv meta: AbiErrMeta = AbiErrMeta {}, priv gate_val: u64 = GATE_BUSY, priv db: Database }
 @repr(C)
-priv struct AbiPrepared { priv parent: u64, priv last: AbiDiagnostic, priv meta: AbiErrMeta = AbiErrMeta {}, priv stmt: Statement }
+priv struct AbiPrepared { priv parent: u64, priv last: AbiDiagnostic, priv meta: AbiErrMeta = AbiErrMeta {}, priv stmt: Statement, priv text: str = "" }
 
 priv const DB_KEY: std.hot.BoxKey<Vec<AbiConnection>> = std.hot.box_key<Vec<AbiConnection>>()
 priv const CHILD_KEY: std.hot.BoxKey<Vec<AbiPrepared>> = std.hot.box_key<Vec<AbiPrepared>>()
@@ -37,6 +37,7 @@ pub const ABI_SQL: i32 = -1
 /// Handle contention returns ABI_BUSY; file lock contention returns ABI_FILE_BUSY.
 pub const ABI_BUSY: i32 = -5
 pub const ABI_FILE_BUSY: i32 = -6
+pub const ABI_INTERRUPT: i32 = -9
 pub const ABI_IO: i32 = -10
 pub const ABI_CORRUPT: i32 = -11
 pub const ABI_NOTFOUND: i32 = -12
@@ -71,11 +72,19 @@ priv const EXT_CONSTRAINT_DATATYPE: i32 = 3091
 priv fn clear_pager_err(mut p: Pager) {
     if p.err_primary != 0 { p.err_primary = 0 }
     if p.err_ext != 0 { p.err_ext = 0 }
+    if p.err_text.len() != 0 { p.err_text = "" }
+}
+
+/// Forgets the codes of a failure that has been recorded. Its text stays for the error call.
+priv fn settle_pager_err(mut p: Pager) {
+    p.err_primary = 0
+    p.err_ext = 0
 }
 
 @inline
 priv fn fail_constraint(mut p: Pager, ext: i32) fails { Error } {
     p.err_ext = ext
+    p.err_text = if ext == EXT_CONSTRAINT_FOREIGNKEY { "FOREIGN KEY constraint failed" } else { "" }
     fail Error.Constraint
 }
 
@@ -87,6 +96,7 @@ priv fn abi_code(e: Error) -> i32 {
         .Corrupt => ABI_CORRUPT,
         .NotFound => ABI_NOTFOUND,
         .ResourceLimit => ABI_LIMIT,
+        .Interrupted => ABI_INTERRUPT,
         .Full => ABI_FULL,
         .Constraint => ABI_CONSTRAINT,
         .Mismatch => ABI_MISMATCH,
@@ -113,11 +123,13 @@ priv fn err_offset_of(e: Error) -> i32 {
 priv fn meta_from_err(p: Pager, e: Error) -> AbiErrMeta {
     let primary = if p.err_primary == ABI_READONLY && e is .Transaction { ABI_READONLY }
         else if p.err_primary == ABI_BUSY && e is .Busy { ABI_BUSY }
+        else if p.err_primary == ABI_SQL && e is .Constraint { ABI_SQL }
         else { abi_code(e) }
     let ext = match e {
         .Constraint => p.err_ext,
         .Busy => if p.err_ext == EXT_BUSY_SNAPSHOT { p.err_ext } else { 0 },
-        _ => 0,
+        .Corrupt => if p.err_ext == EXT_CORRUPT_VTAB { p.err_ext } else { 0 },
+        _ => if p.err_ext == EXT_MISSING_COLLATION { p.err_ext } else { 0 },
     }
     AbiErrMeta { primary, ext, offset: err_offset_of(e) }
 }
@@ -145,9 +157,9 @@ priv fn set_simple_err(mut last: AbiDiagnostic, mut meta: AbiErrMeta, e: Error) 
 
 priv fn record_pager_err(mut p: Pager, mut last: AbiDiagnostic, mut meta: AbiErrMeta, e: Error) -> i32 {
     meta = meta_from_err(p, e)
-    clear_pager_err(mut p)
+    settle_pager_err(mut p)
     last = .Error(e)
-    abi_code(e)
+    if meta.primary == ABI_SQL { ABI_SQL } else { abi_code(e) }
 }
 
 priv fn abi_copy(src: [u8], mut out: [u8]) -> u64 {

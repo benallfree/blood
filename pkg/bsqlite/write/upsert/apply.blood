@@ -74,9 +74,16 @@ priv fn apply_upsert_fast(t: Table, targets: [Target], terms: BoundTerms, filter
     .Some(.Update(move next))
 }
 
-priv fn apply_upsert_into(t: Table, arm: UpsertArm, stored: WriteRow, proposed: WriteRow, bindings: [OwnedVal],
-                     sql: SqlState, mut scratch: std.bytes.Bytes) -> UpsertChoice fails { Error } {
+priv fn apply_upsert_into(mut p: Pager, cat: Catalog, t: Table, plan: UpsertPlan, at: u32, stored: WriteRow, proposed: WriteRow,
+                     bindings: [OwnedVal], mut held: Vec<Vec<SubCacheEntry>>,
+                     mut scratch: std.bytes.Bytes) -> UpsertChoice needs { std.sys.Fs } fails { Error } {
+    let arm = plan.arms[at]
     let .Assign(targets, terms, filter) = arm.effect else { return .Ignore }
+    if arm.queries is .Some(queries) {
+        if at.to_u64() >= held.len() { fail Error.Corrupt }
+        return apply_upsert_queries(mut p, cat, t, queries, targets.view_of(), stored, proposed, bindings, mut held[at], mut scratch)?
+    }
+    let sql = live_sql(p)
     if arm.fast_terms {
         if apply_upsert_fast(t, targets.view_of(), terms, filter, stored, proposed, bindings, sql, mut scratch)? is .Some(choice) {
             return choice
@@ -325,11 +332,11 @@ priv fn upsert_unique_hit(mut p: Pager, cat: Catalog, table: TableId, ix: TreeSp
 }
 
 priv fn arbitrate_upsert(mut p: Pager, cat: Catalog, table: TableId, plan: UpsertPlan,
-                    row: WriteRow, bindings: [OwnedVal], mut facts: Evidence,
+                    row: WriteRow, bindings: [OwnedVal], mut held: Vec<Vec<SubCacheEntry>>, mut facts: Evidence,
                     mut tmp: TreeWork) -> Arbitration needs { std.sys.Fs } fails { Error } {
     let key_buf = std.bytes.Bytes.new()
     let hint: Option<ChangeHint> = .None
-    match arbitrate_upsert_inner(mut p, cat, table, plan, row, bindings, false, mut facts, mut tmp, mut key_buf, mut hint)? {
+    match arbitrate_upsert_inner(mut p, cat, table, plan, row, bindings, false, mut facts, mut tmp, mut key_buf, mut held, mut hint)? {
         .CleanInsert => .Insert,
         .ConflictInsert => .Insert,
         .Rejected(rej) => .Rejected(rej),
@@ -351,7 +358,7 @@ priv fn upsert_defer_strict(t: Table, rules: Rules, primary: TreeSpec, plan: Ups
 priv fn arbitrate_upsert_inner(mut p: Pager, cat: Catalog, table: TableId, plan: UpsertPlan,
                           row: WriteRow, bindings: [OwnedVal], defer_id: bool,
                           mut facts: Evidence, mut tmp: TreeWork, mut key_buf: std.bytes.Bytes,
-                          mut hint: Option<ChangeHint>) -> UpsertOutcome needs { std.sys.Fs } fails { Error } {
+                          mut held: Vec<Vec<SubCacheEntry>>, mut hint: Option<ChangeHint>) -> UpsertOutcome needs { std.sys.Fs } fails { Error } {
     hint = .None
     let t = cat.schema.tables[table.raw]
     let rules = cat.tables[table.raw]
@@ -369,12 +376,12 @@ priv fn arbitrate_upsert_inner(mut p: Pager, cat: Catalog, table: TableId, plan:
     if plan.order.len() == 1 && plan.order[0] == rules.primary {
         if primary.kind is .Rowids {
             if defer_id {
-                if defer_strict { strict_row(mut p, rules, row)? }
+                if defer_strict { strict_row(mut p, t, rules, row)? }
                 return .CleanInsert
             }
             let (found, node, ticket) = tr_rowid_hit(mut p, primary, row.id, mut tmp.path)?
             let .Some((data, cell)) = found else {
-                if defer_strict { strict_row(mut p, rules, row)? }
+                if defer_strict { strict_row(mut p, t, rules, row)? }
                 hint = tr_rowid_miss_hint(p, primary, row.id, node, ticket, tmp.path.view_of())
                 return .CleanInsert
             }
@@ -391,10 +398,10 @@ priv fn arbitrate_upsert_inner(mut p: Pager, cat: Catalog, table: TableId, plan:
                 load_payload(mut p, .Current, data, mut tmp.decode.bytes)?
                 decode_upsert_bytes(primary, t, row.id, p.sql.now_ns, tmp.decode.bytes.view_of(), mut tmp.decode.left)?
             }
-            let choice = apply_upsert_into(t, arm, stored, row, bindings, live_sql(p), mut tmp.cell)?
+            let choice = apply_upsert_into(mut p, cat, t, plan, i, stored, row, bindings, mut held, mut tmp.cell)?
             if choice is .Ignore { return .Ignore }
             let .Update(next) = move choice else { fail Error.Corrupt }
-            if stored.id == next.id && arm.indexes.len() == 0 {
+            if stored.id == next.id && arm.indexes.len() == 0 && arm.queries is .None {
                 hint = tr_rowid_hit_hint(p, primary, row.id, node, ticket, data, cell, tmp.path.view_of())
             }
             return .Update(move stored, move next, i)
@@ -420,10 +427,10 @@ priv fn arbitrate_upsert_inner(mut p: Pager, cat: Catalog, table: TableId, plan:
                 let bytes = 0u64
                 charge(mut bytes, tmp.cell.len() + 64)?
             }
-            let choice = apply_upsert_into(t, arm, stored, row, bindings, live_sql(p), mut tmp.cell)?
+            let choice = apply_upsert_into(mut p, cat, t, plan, i, stored, row, bindings, mut held, mut tmp.cell)?
             if choice is .Ignore { return .Ignore }
             let .Update(next) = move choice else { fail Error.Corrupt }
-            if !arm.touches_pk && arm.indexes.len() == 0 {
+            if !arm.touches_pk && arm.indexes.len() == 0 && arm.queries is .None {
                 hint = tr_record_hint_of(p, primary, true, node, ticket, tmp.path.view_of())
             }
             return .Update(move stored, move next, i)
@@ -440,7 +447,7 @@ priv fn arbitrate_upsert_inner(mut p: Pager, cat: Catalog, table: TableId, plan:
             let bytes = 0u64
             charge(mut bytes, tmp.cell.len() + 64)?
         }
-        let choice = apply_upsert_into(t, arm, stored, row, bindings, live_sql(p), mut tmp.cell)?
+        let choice = apply_upsert_into(mut p, cat, t, plan, i, stored, row, bindings, mut held, mut tmp.cell)?
         if choice is .Ignore { return .Ignore }
         let .Update(next) = move choice else { fail Error.Corrupt }
         return .Update(move stored, move next, i)
@@ -458,14 +465,14 @@ priv fn arbitrate_upsert_inner(mut p: Pager, cat: Catalog, table: TableId, plan:
     let start_oi: u64 = 0
     if defer_strict {
         if defer_id {
-            strict_row(mut p, rules, row)?
+            strict_row(mut p, t, rules, row)?
             start_oi = 1
         } else {
             let (found, _, _) = tr_rowid_hit(mut p, primary, row.id, mut tmp.path)?
             if found is .Some {
                 return .Ignore
             } else {
-                strict_row(mut p, rules, row)?
+                strict_row(mut p, t, rules, row)?
                 start_oi = 1
             }
         }
@@ -577,10 +584,10 @@ priv fn arbitrate_upsert_inner(mut p: Pager, cat: Catalog, table: TableId, plan:
             .Record(b, n) => mu_load(mut p, primary, t, .Record(b.view_of(), n), mut tmp.decode)?,
         },
     }
-    let choice = apply_upsert_into(t, arm, stored, row, bindings, live_sql(p), mut tmp.cell)?
+    let choice = apply_upsert_into(mut p, cat, t, plan, i, stored, row, bindings, mut held, mut tmp.cell)?
     if choice is .Ignore { hint = .None; return .Ignore }
     let .Update(next) = move choice else { fail Error.Corrupt }
-    if !(primary.kind is .Rowids && stored.id == next.id && arm.indexes.len() == 0) { hint = .None }
+    if arm.queries is .Some || !(primary.kind is .Rowids && stored.id == next.id && arm.indexes.len() == 0) { hint = .None }
     .Update(move stored, move next, i)
 }
 
@@ -614,9 +621,9 @@ priv fn mu_upsert(mut p: Pager, cat: Catalog, table: TableId, plan: UpsertPlan, 
     let defer_id = assign is .Deferred
     let bindings: [OwnedVal] = match src { .Script => [], .Prepared(values, _) => values }
     let hint: Option<ChangeHint> = .None
-    let action = arbitrate_upsert_inner(mut p, cat, table, plan, row, bindings, defer_id, mut facts, mut tmp, mut work.key_buf.bytes, mut hint)?
+    let action = arbitrate_upsert_inner(mut p, cat, table, plan, row, bindings, defer_id, mut facts, mut tmp, mut work.key_buf.bytes, mut work.upserts, mut hint)?
     match move action {
-        .Rejected(rej) => { if mode != .Ignore { fail_constraint(mut p, rej)? }; p.err_ext = 0 }
+        .Rejected(rej) => { if mode != .Ignore { fail_row(mut p, cat, table, rej)? }; p.err_ext = 0 }
         .Ignore => { p.err_ext = 0 }
         .CleanInsert => {
             if defer_id {
@@ -645,7 +652,7 @@ priv fn mu_upsert(mut p: Pager, cat: Catalog, table: TableId, plan: UpsertPlan, 
                 work.conflicts.clear()
                 if cat.epoch != p.schema_epoch { fail Error.Corrupt }
                 let rej = mu_accepts(mut p, cat.schema.tables[table.raw], rules, next, live_sql(p))?
-                if rej != 0 { fail_constraint(mut p, rej)? }
+                if rej != 0 { fail_row(mut p, cat, table, rej)? }
                 submit_upsert_checked(mut p, cat, table, indexes, returning, .Update(move stored, move next), hint, mut facts, mut work, mut tmp, header, mut out)?
             } else {
                 // DO UPDATE always uses statement ABORT, irrespective of the enclosing INSERT.

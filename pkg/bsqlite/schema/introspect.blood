@@ -76,7 +76,7 @@ priv fn table_def_for_with_key(t: Table, hash_key: std.crypto.SipKey) -> Option<
         Error.Usage => .None,
         Error.Ambiguous => .None,
         Error.IntegerOverflow => .None,
-        Error.ResourceLimit => .None,
+        Error.ResourceLimit | Error.Interrupted => .None,
         Error.Full => .None,
         Error.BrokenPipe => .None,
         Error.Busy => .None,
@@ -120,7 +120,7 @@ priv fn table_hidden(c: ColSpec) -> i64 {
     0
 }
 
-priv fn view_type_overrides(cat: Catalog, view: CommonTable, count: u64) -> Vec<str> {
+priv fn view_type_overrides(s: Schema, view: CommonTable, count: u64) -> Vec<str> {
     if count == 0 { return [] }
     let q: Query = try { parse_select(view.sql)? } catch {
         Error.Io => return [],
@@ -133,7 +133,7 @@ priv fn view_type_overrides(cat: Catalog, view: CommonTable, count: u64) -> Vec<
         Error.Usage => return [],
         Error.Ambiguous => return [],
         Error.IntegerOverflow => return [],
-        Error.ResourceLimit => return [],
+        Error.ResourceLimit | Error.Interrupted => return [],
         Error.Full => return [],
         Error.BrokenPipe => return [],
         Error.Busy => return [],
@@ -144,8 +144,8 @@ priv fn view_type_overrides(cat: Catalog, view: CommonTable, count: u64) -> Vec<
     if q.arms.len() != 0 || q.sources.len() != 1 { return [] }
     let src = q.sources[0]
     if src.sql.len != 0 || !(src.tvf_kind is .None) { return [] }
-    let .Some(ti) = cat.schema.table_index(src.name) else { return [] }
-    let tcols = cat.schema.tables[ti].cols.view_of()
+    let .Some(ti) = s.table_index(src.name) else { return [] }
+    let tcols = s.tables[ti].cols.view_of()
     let out: Vec<str> = Vec.with_capacity(count)
     for col in q.cols {
         if out.len() >= count { break }
@@ -167,7 +167,7 @@ priv fn view_type_overrides(cat: Catalog, view: CommonTable, count: u64) -> Vec<
                     .None => true,
                 }
                 if qok {
-                    if cat.schema.tables[ti].col_index(span_str(q.lits.view_of(), span)) is .Some(ci) {
+                    if s.tables[ti].col_index(span_str(q.lits.view_of(), span)) is .Some(ci) {
                         decl = tcols[ci].decl.clone()
                     }
                 }
@@ -178,14 +178,23 @@ priv fn view_type_overrides(cat: Catalog, view: CommonTable, count: u64) -> Vec<
     out
 }
 
-priv fn intro_view_info(mut p: Pager, cat: Catalog, view: CommonTable, xinfo: bool, mut r: Relation) needs { std.sys.Fs } fails { Error } {
+priv fn intro_view_info(mut p: Pager, s: Schema, view: CommonTable, xinfo: bool, mut r: Relation) needs { std.sys.Fs } fails { Error } {
     let q = parse_select("SELECT * FROM ${quoted_name(view.name)}")?
     let fragments: Vec<ReadFragment> = []
-    let cols = describe_read(mut p, cat.schema, q, [], mut fragments)?
-    let overrides: Vec<str> = view_type_overrides(cat, view, cols.len())
+    let cols = try { describe_read(mut p, s, q, [], mut fragments)? } catch {
+        e => {
+            let (text, _) = explain_failure(s, "SELECT * FROM ${quoted_name(view.name)}", e)
+            set_err_text(mut p, text)
+            fail e
+        }
+    }
+    let overrides: Vec<str> = view_type_overrides(s, view, cols.len())
     for i in 0..cols.len() {
         let c = cols[i]
-        let decl: str = if i < overrides.len() { overrides[i] } else { "" }
+        let decl: str = if i < overrides.len() && overrides[i] != "" { overrides[i] } else if c.decl != "" { c.decl } else {
+            // An expression with an affinity (a CAST) gets the affinity's name for a type.
+            match c.affinity { .Text => "TEXT", .Integer => "INT", .Real => "REAL", .Numeric => "NUM", .Blob => "BLOB", .None => "" }
+        }
         let vals: Vec<OwnedVal> = [
             .Int(i.to_i64()), ss_text(c.name), ss_text(decl), .Int(0), .Null, .Int(0),
         ]
@@ -194,14 +203,14 @@ priv fn intro_view_info(mut p: Pager, cat: Catalog, view: CommonTable, xinfo: bo
     }
 }
 
-priv fn intro_table_info(mut p: Pager, cat: Catalog, name: str, xinfo: bool, mut r: Relation) needs { std.sys.Fs } fails { Error } {
-    if cat.schema.table_index(name) is .Some(ti) {
-        let t = cat.schema.tables[ti]
-        let def = table_def_for_with_key(t, cat.schema.hash_key)
+priv fn intro_table_info(mut p: Pager, s: Schema, name: str, xinfo: bool, mut r: Relation) needs { std.sys.Fs } fails { Error } {
+    if s.table_index(name) is .Some(ti) {
+        let t = s.tables[ti]
+        let def = table_def_for_with_key(t, s.hash_key)
         let cid = 0u64
         for i in 0..t.cols.len() {
             let c = t.cols[i]
-            if c.generated && !xinfo { continue }
+            if (c.generated && !xinfo) || is_index_expr(c) { continue }
             let notnull: i64 = if table_notnull(t, def, i) { 1 } else { 0 }
             let vals: Vec<OwnedVal> = [
                 .Int(cid.to_i64()), ss_text(c.name), ss_text(c.decl), .Int(notnull),
@@ -225,8 +234,8 @@ priv fn intro_table_info(mut p: Pager, cat: Catalog, name: str, xinfo: bool, mut
         }
         return
     }
-    if cat.schema.fts_index(name) is .Some(fi) {
-        let ft = cat.schema.fts[fi]
+    if s.fts_index(name) is .Some(fi) {
+        let ft = s.fts[fi]
         let cid = 0u64
         for cname in ft.cols {
             let vals: Vec<OwnedVal> = [.Int(cid.to_i64()), ss_text(cname), ss_text(""), .Int(0), .Null, .Int(0)]
@@ -240,8 +249,21 @@ priv fn intro_table_info(mut p: Pager, cat: Catalog, name: str, xinfo: bool, mut
         }
         return
     }
-    let .Some(vi) = cat.schema.view_index(name) else { return }
-    intro_view_info(mut p, cat, cat.schema.views[vi], xinfo, mut r)?
+    let .Some(vi) = s.view_index(name) else { return }
+    intro_view_info(mut p, s, s.views[vi], xinfo, mut r)?
+}
+
+/// The result columns of `pragma_table_info`, without rows.
+priv fn table_info_relation(xinfo: bool, hash_key: std.crypto.SipKey) -> Relation {
+    let rel = relation()
+    for name in ["cid", "name", "type", "notnull", "dflt_value", "pk", "hidden"] {
+        if !xinfo && name == "hidden" { continue }
+        rel.cols.push(result_column(name.clone(), .None, .Binary, rel.cols.len()))
+        rel.set_coll.push(.Some(.Binary))
+        rel.in_coll.push(.Binary)
+    }
+    relation_names(mut rel.cols, hash_key)
+    rel
 }
 
 @derive(Copy)
@@ -480,15 +502,29 @@ priv fn introspection_report(mut s: Session, op: PragmaOp, labels: bool, mut out
     let .Some(cat) = s.catalog else { fail Error.Corrupt }
     let r = relation()
     match op {
-        .TableInfo(name) => if name is .Some(n) { intro_table_info(mut s.pager, cat, n, false, mut r)? },
-        .TableXInfo(name) => if name is .Some(n) { intro_table_info(mut s.pager, cat, n, true, mut r)? },
+        .TableInfo(name) => if name is .Some(n) { intro_table_info(mut s.pager, cat.schema, n, false, mut r)? },
+        .TableXInfo(name) => if name is .Some(n) { intro_table_info(mut s.pager, cat.schema, n, true, mut r)? },
         .IndexList(name) => if name is .Some(n) { intro_index_list(cat, n, mut r)? },
         .IndexInfo(name) => if name is .Some(n) { intro_index_rows(cat, n, false, mut r)? },
         .IndexXInfo(name) => if name is .Some(n) { intro_index_rows(cat, n, true, mut r)? },
+        .TableList(only) => {
+            let names: Vec<(str, str, bool, bool)> = []
+            for t in cat.schema.tables { names.push((t.name.clone(), "table", t.without_rowid, table_option(t.sql, "STRICT"))) }
+            for f in cat.schema.fts { names.push((f.name.clone(), "virtual", false, false)) }
+            for v in cat.schema.views { names.push((v.name.clone(), "view", false, false)) }
+            for (name, kind, without_rowid, strict) in names {
+                if only is .Some(n) { if !name_eq(n, name) { continue } }
+                let cols = relation()
+                intro_table_info(mut s.pager, cat.schema, name, true, mut cols)?
+                report_row(mut r, [ss_text("main"), ss_text(name), ss_text(kind), .Int(cols.rows.len().to_i64()), .Int(if without_rowid { 1 } else { 0 }), .Int(if strict { 1 } else { 0 })])?
+            }
+            let own = only is .None || (only is .Some(n) && (name_eq(n, "sqlite_schema") || name_eq(n, "sqlite_master")))
+            if own { report_row(mut r, [ss_text("main"), ss_text("sqlite_schema"), ss_text("table"), .Int(5), .Int(0), .Int(0)])? }
+        }
         .DatabaseList => {
             report_row(mut r, [.Int(0), ss_text("main"), ss_text(main_file_path(s.pager))])?
         }
-        .IntegrityCheck => {
+        .IntegrityCheck | .QuickCheck => {
             let tw = tree_work()
             let clean = true
             let a = Admission { claims: Claims { count: 0 } }

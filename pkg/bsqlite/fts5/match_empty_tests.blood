@@ -62,10 +62,8 @@ test "fts5: empty-token phrases drop inside implicit-AND groups around AND" {
         }
 
         // Malformed empty/dangling AND forms still fail with Sql.
-        let tokenizer = FtsTokenizer {}
         for bad in ["", "   ", "AND", "foo AND", "foo AND AND bar", "\"foo\" AND* \"bar\""] {
-            let retained: u64 = 0
-            assert (try fts_parse_match(tokenizer, bad, mut retained)) is .Err(.Sql)
+            assert (try match_empty_rows(mut db, bad)) is .Err(.Sql)
         }
     }
 }

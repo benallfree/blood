@@ -1,0 +1,575 @@
+/// FTS5's auxiliary functions bm25, highlight and snippet, and the `rank` column.
+///
+/// An FTS5 source has a column of its own that no statement can name. For each row it holds where the
+/// query's phrases are, see `fts_attach_places`. Calls such as `bm25(t)` read that column.
+namespace bsqlite
+
+priv const BM25_K1: f64 = 1.2
+priv const BM25_B: f64 = 0.75
+priv const BM25_MIN_IDF: f64 = 1.0e-6
+
+/// What highlight and snippet have to know about the source they read.
+priv struct FtsAuxSource {
+    /// The number of the column with the places, once it's known.
+    priv places: u32 = 0u32,
+    priv ncols: u64,
+    priv tokenizer: FtsTokenizer,
+}
+
+/// The function and arguments `rank` stands for.
+priv struct FtsRank { priv name: str = "bm25", priv weights: Vec<f64> = [] }
+
+/// One place of a phrase in the row.
+@derive(Copy)
+priv struct FtsSpot { priv place: u64, priv phrase: u64 }
+
+/// The decoded places of one row.
+priv struct FtsSpots { priv spots: Vec<FtsSpot> = [], priv sizes: Vec<u64> = [] }
+
+priv fn checked_mul_retained(count: u64, elem_bytes: u64) -> u64 fails { Error } {
+    if count > MAX_RETAINED / elem_bytes { fail .ResourceLimit }
+    count * elem_bytes
+}
+
+priv fn fts_query_has_aux(q: Query) -> bool {
+    for node in q.exprs {
+        if node.kind is .Call(c) && c.func is .Core(.Bm25 | .Highlight | .Snippet) { return true }
+    }
+    false
+}
+
+/// Turns `bm25(t, ...)`, `highlight(t, ...)` and `snippet(t, ...)` into calls that read the source's
+/// places, when `t` names the hidden column of an FTS5 source. `fts_bind_slots` fills in the
+/// columns once they are known. Other calls stay as they are and fail when they run.
+priv fn fts_lower_aux(
+    mut p: Pager, mut q: Query, s: Schema, fts_srcs: [(u64, u64)], src_cols: [Option<FtsSrcCols>], mut plans: Vec<FtsSourcePlan>,
+) fails { Error } {
+    let n_exprs = q.exprs.len()
+    for i in 0..n_exprs {
+        let .Call(c) = q.exprs[i].kind else { continue }
+        if !(c.func is .Core(.Bm25 | .Highlight | .Snippet)) || c.count == 0 { continue }
+        let arg0 = q.args[c.first.to_u64()]
+        let anode = q.exprs[arg0.raw]
+        let .Name(span) = anode.kind else { continue }
+        if anode.collate is .Some { continue }
+        let name = span_str(q.lits.view_of(), span)
+        let qual: Option<str> = match anode.qualifier {
+            .Some(qs) => .Some(span_str(q.lits.view_of(), qs)),
+            .None => .None,
+        }
+        let scope: FtsTargetScope = if anode.in_main { .MainOnly } else { .Any }
+        let resolved = fts_resolve_target(q, s, fts_srcs, src_cols, q.sources.len(), name, qual, scope)?
+        let .Some((chosen, .None)) = resolved else { continue }
+        let want: u32 = if c.func is .Core(.Highlight) { 4u32 } else { 6u32 }
+        if !(c.func is .Core(.Bm25)) && c.count != want {
+            let called = if want == 4u32 { "highlight" } else { "snippet" }
+            set_err_text(mut p, "wrong number of arguments to function $called()")
+            fail .Sql { at: 0 }
+        }
+        q.exprs[arg0.raw].kind = .Lit(.Null)
+        q.exprs[arg0.raw].qualifier = .None
+        q.exprs[arg0.raw].in_main = false
+        plans[chosen].want_places = true
+        plans[chosen].slots.push(arg0)
+        if c.func is .Core(.Bm25) {
+            q.exprs[i].kind = .Call(Call { func: .Core(.FtsBm25), first: c.first, count: c.count })
+            continue
+        }
+        let asked = q.args[c.first.to_u64() + 1]
+        for ci in 0..plans[chosen].need_cols.len() {
+            // A column number written in the statement needs only that column.
+            if q.exprs[asked.raw].kind is .Lit(.Int(n)) && n != ci.to_i64() && n >= 0 { continue }
+            plans[chosen].need_cols[ci] = true
+        }
+        let func: CoreFn = if c.func is .Core(.Highlight) { .FtsHighlight } else { .FtsSnippet }
+        q.exprs[i].kind = .Call(Call { func: .Core(func), first: c.first, count: c.count })
+        let ft = s.fts[fts_srcs[chosen].1]
+        if plans[chosen].aux is .None { plans[chosen].aux = .Some(FtsAuxSource { ncols: ft.cols.len(), tokenizer: ft.tokenizer.clone() }) }
+    }
+}
+
+/// Points the arguments that `fts_lower_aux` left open at their columns.
+priv fn fts_bind_slots(mut q: Query, cols: [ColSpec], plans: [FtsSourcePlan]) fails { Error } {
+    for fp in plans {
+        if fp.slots.len() == 0 { continue }
+        let start = for ci in 0..cols.len() { if cols[ci].source.to_u64() == fp.source_idx { break ci } } else { fail .Corrupt }
+        let ncols = fp.need_cols.len()
+        let at = start + ncols + 3
+        if at >= cols.len() || cols[at].source.to_u64() != fp.source_idx { fail .Corrupt }
+        for arg in fp.slots { q.exprs[arg.raw].kind = .Col(at.to_u32()) }
+        if fp.aux is .Some(aux) {
+            let known = aux.clone()
+            known.places = at.to_u32()
+            q.fts_aux.push(move known)
+        }
+    }
+}
+
+// ---- The rank function ------------------------------------------------------
+
+/// Reads `name(literal, ...)`, or None when it's something else.
+priv fn fts_parse_rank(text: str) -> Option<FtsRank> {
+    let b: [u8] = text
+    let i = fts_skip_blanks(b, 0)
+    let name: Vec<u8> = []
+    while i < b.len && fts_is_bareword(b[i]) { name.push(b[i]); i += 1 }
+    if name.len() == 0 { return .None }
+    i = fts_skip_blanks(b, i)
+    if i >= b.len || b[i] != '(' { return .None }
+    i = fts_skip_blanks(b, i + 1)
+    let out = FtsRank { name: fts_words_of(name) }
+    if i < b.len && b[i] == ')' { return .Some(move out) }
+    loop {
+        i = fts_skip_blanks(b, i)
+        if i >= b.len { return .None }
+        let from = i
+        if b[i] == '\'' {
+            let word: Vec<u8> = []
+            i = fts_quoted_word(b, i, mut word)?
+            out.weights.push(real_of(text_to_num(word.view_of())))
+        } else if (b[i] == 'x' || b[i] == 'X') && i + 1 < b.len && b[i + 1] == '\'' {
+            let word: Vec<u8> = []
+            i = fts_quoted_word(b, i + 1, mut word)?
+            out.weights.push(0.0)
+        } else if i + 4 <= b.len && name_eq(std.text.from_utf8_slice(b[i..(i + 4)]) ?? "", "null") {
+            i += 4
+            out.weights.push(0.0)
+        } else {
+            if b[i] == '-' || b[i] == '+' { i += 1 }
+            let digits = i
+            while i < b.len && is_digit(b[i]) { i += 1 }
+            if i + 1 < b.len && b[i] == '.' && is_digit(b[i + 1]) {
+                i += 2
+                while i < b.len && is_digit(b[i]) { i += 1 }
+            }
+            if i == digits { return .None }
+            let start = if b[from] == '+' { from + 1 } else { from }
+            out.weights.push(real_of(text_to_num(b[start..i])))
+        }
+        i = fts_skip_blanks(b, i)
+        if i >= b.len { return .None }
+        if b[i] == ')' { return .Some(move out) }
+        if b[i] != ',' { return .None }
+        i += 1
+    }
+}
+
+/// The function `rank` uses in this query: `asked` from `rank MATCH '...'`, else the table's own.
+priv fn fts_rank_of(mut p: Pager, sh: FtsShadows, asked: Option<str>, used: bool, mut d: Decode) -> FtsRank needs { std.sys.Fs } fails { Error } {
+    let text = match asked { .Some(t) => Option<str>.Some(t.clone()), .None => if used { fts_config_text(mut p, sh, "rank", mut d)? } else { Option<str>.None } }
+    let .Some(spec) = text else { return FtsRank {} }
+    let .Some(rank) = fts_parse_rank(spec) else {
+        set_err_text(mut p, "parse error in rank function: $spec")
+        fail .Sql { at: 0 }
+    }
+    if used && !name_eq(rank.name, "bm25") {
+        if name_eq(rank.name, "highlight") || name_eq(rank.name, "snippet") { fail .Unsupported }
+        set_err_text(mut p, "no such function: ${rank.name}")
+        fail .Sql { at: 0 }
+    }
+    rank
+}
+
+// ---- Places -----------------------------------------------------------------
+
+/// The number of tokens in the row, as SQLite's `xColumnSize` answers it.
+priv fn fts_row_tokens(mut p: Pager, sh: FtsShadows, ft: FtsTable, rowid: i64, vals: [OwnedVal], mut d: Decode) -> i64 needs { std.sys.Fs } fails { Error } {
+    let total: i64 = 0
+    if sh.docsize is .Some(spec) {
+        let .Some(sizes) = fts_get_blob(mut p, spec, rowid, mut d)? else { fail .Corrupt }
+        for n in fts_decode_sizes(sizes.view_of(), ft.cols.len())? { total = total.wrapping_add(n.to_i64()) }
+        return total
+    }
+    for ci in 0..ft.cols.len() {
+        if !ft.indexed(ci) { continue }
+        total += if ft.content is .Contentless { -1 } else { fts_count_tokens(ft.tokenizer, fts_val_text_bytes(vals[ci + 1])).to_i64() }
+    }
+    total
+}
+
+priv fn fts_count_tokens(cfg: FtsTokenizer, text: [u8]) -> u64 {
+    let n: u64 = 0
+    let at: u64 = 0
+    let cur: Vec<u8> = []
+    let span = FtsSpan {}
+    while fts_token_at(cfg, text, mut at, mut cur, mut span) { n += 1 }
+    n
+}
+
+/// Finds the places of the phrases in the row's text. The index has none without full detail.
+priv fn fts_places_from_text(ft: FtsTable, pl: FtsPlaces, live: [bool], vals: [OwnedVal], mut out: Vec<Vec<u64>>) {
+    let cur: Vec<u8> = []
+    let span = FtsSpan {}
+    for ci in 0..ft.cols.len() {
+        if !ft.indexed(ci) { continue }
+        let text = fts_val_text_bytes(vals[ci + 1])
+        let at: u64 = 0
+        let pos: u64 = 0
+        while fts_token_at(ft.tokenizer, text.view_of(), mut at, mut cur, mut span) {
+            for k in 0..pl.phrases.len() {
+                if !live[k] || !fts_has_col(fts_phrase_cols(pl.phrases[k]), ci.to_u32()) { continue }
+                let want = pl.phrases[k].tokens[0].view_of()
+                let same = if pl.phrases[k].prefixes[0] { cur.len() >= want.len && std.bytes.eq(cur.view_of()[0..want.len], want) }
+                    else { std.bytes.eq(cur.view_of(), want) }
+                if same { out[k].push((ci << 32u64) | pos) }
+            }
+            pos += 1
+        }
+    }
+}
+
+priv fn fts_hit_at(hits: [FtsTokenHit], rowid: i64) -> Option<u64> {
+    let at: u64 = std.slice.partition_point(hits, { h => h.rowid < rowid })
+    if at < hits.len && hits[at].rowid == rowid { .Some(at) } else { .None }
+}
+
+/// Fills in `rank` and the places of every row of `rel`, which holds the rows of `pl`'s query.
+/// The places are `norm: f64`, the number of phrases, then per phrase `idf: f64`, its number of
+/// tokens, its number of places, and each place's column and position. All numbers but the
+/// two floats are varints.
+priv fn fts_attach_places(mut p: Pager, sh: FtsShadows, ft: FtsTable, pl: FtsPlaces, rank: Option<FtsRank>, base_retained: u64, mut rel: Relation) needs { std.sys.Fs } fails { Error } {
+    if rel.rows.len() == 0 { return }
+    let live = base_retained
+    charge(mut live, rel.retained)?
+    let d = decode_new()
+    let ncols = ft.cols.len()
+    let avg = fts_read_avg(mut p, sh, ncols, mut d)?
+    let total_tokens: u64 = 0
+    for sum in avg.sums { total_tokens = total_tokens.wrapping_add(sum) }
+    if avg.n_row == 0 || total_tokens == 0 { fail .Corrupt }
+    let n = pl.phrases.len()
+    let idfs: Vec<f64> = Vec.with_capacity(n)
+    for k in 0..n {
+        let ratio = (avg.n_row.to_f64() - pl.n_hit[k].to_f64() + 0.5) / (pl.n_hit[k].to_f64() + 0.5)
+        let idf = if ratio <= 0.0 { 0.0 } else { std.f64.ln(ratio) }
+        idfs.push(if idf <= 0.0 { BM25_MIN_IDF } else { idf })
+    }
+    let avgdl = total_tokens.to_f64() / avg.n_row.to_f64()
+    let full = ft.detail is .Full
+    let out = std.bytes.Bytes.new()
+    for ri in 0..rel.rows.len() {
+        let .Int(rid) = rel.rows[ri].vals[0] else { fail .Corrupt }
+        let tokens = fts_row_tokens(mut p, sh, ft, rid, rel.rows[ri].vals.view_of(), mut d)?
+        out.clear()
+        out.push_u64_le((BM25_K1 * (1.0 - BM25_B + BM25_B * tokens.to_f64() / avgdl)).to_bits())
+        put_varint(mut out, n)
+        let found: Vec<Vec<u64>> = []
+        if !full {
+            let there: Vec<bool> = [fts_hit_at(h.view_of(), rid) is .Some for h in pl.hits]
+            for _ in 0..n { found.push([]) }
+            fts_places_from_text(ft, pl, there.view_of(), rel.rows[ri].vals.view_of(), mut found)
+        }
+        for k in 0..n {
+            out.push_u64_le(idfs[k].to_bits())
+            put_varint(mut out, pl.phrases[k].tokens.len())
+            let none: Vec<u64> = []
+            let places: [u64] = if !full { found[k].view_of() }
+                else if fts_hit_at(pl.hits[k].view_of(), rid) is .Some(at) { pl.hits[k][at].positions.view_of() }
+                else { none.view_of() }
+            put_varint(mut out, places.len)
+            for place in places {
+                if (place >> 32) >= ncols { fail .Corrupt }
+                put_varint(mut out, place >> 32)
+                put_varint(mut out, place & 0xffff_ffffu64)
+            }
+        }
+        charge(mut live, out.len())?
+        charge(mut rel.retained, out.len())?
+        rel.rows[ri].bytes += out.len()
+        if rank is .Some(r) { rel.rows[ri].vals[ncols + 2] = owned_number(fts_score(out.view_of(), r.weights.view_of())?) }
+        rel.rows[ri].vals[ncols + 3] = .Blob(own_bytes(out.view_of()))
+    }
+}
+
+priv fn owned_number(f: f64) -> OwnedVal { if std.f64.is_nan(f) { .Null } else { .Real(f) } }
+
+/// The bm25 score of a row from its places.
+priv fn fts_score(raw: [u8], weights: [f64]) -> f64 fails { Error } {
+    if raw.len == 0 { return 0.0 }
+    if raw.len < 8 { fail .Corrupt }
+    let norm = std.f64.from_bits(std.bytes.load_u64_le(raw, 0))
+    let (n_phrases, at) = varint(raw, 8)?
+    let score: f64 = 0.0
+    for _ in 0..n_phrases {
+        if raw.len - at < 8 { fail .Corrupt }
+        let idf = std.f64.from_bits(std.bytes.load_u64_le(raw, at))
+        let (_, at1) = varint(raw, at + 8)?
+        let (n_places, at2) = varint(raw, at1)?
+        at = at2
+        let freq: f64 = 0.0
+        for _ in 0..n_places {
+            let (col, at3) = varint(raw, at)?
+            let (_, at4) = varint(raw, at3)?
+            at = at4
+            freq += if col < weights.len { weights[col] } else { 1.0 }
+        }
+        if freq == 0.0 { continue }
+        let above = freq * (BM25_K1 + 1.0)
+        let below = freq + norm
+        score += idf * (if below != 0.0 { above / below } else if above > 0.0 { std.f64.INFINITY } else { -std.f64.INFINITY })
+    }
+    if score == 0.0 { 0.0 } else { -score }
+}
+
+/// An auxiliary function without an FTS5 table as its first argument. The arguments run first, so
+/// that what is wrong with them comes up.
+priv fn eval_unlowered_aux(q: Query, row: RowView, args: [ExprId], mut tmp: std.bytes.Bytes) -> Val fails { Error } {
+    for k in 0..args.len { let _ = arg_at(q, row, args, k, mut tmp)? }
+    fail .Sql { at: 0 }
+}
+
+/// The places in the first argument. They are NULL in the empty row of an outer join.
+priv fn fts_places_arg(q: Query, row: RowView, args: [ExprId], mut tmp: std.bytes.Bytes) -> Vec<u8> fails { Error } {
+    let v = arg_at(q, row, args, 0, mut tmp)?
+    if v is .Null { fail .Sql { at: 0 } }
+    if !(v is .Blob | .LitBlob | .AggBlob) { fail .Corrupt }
+    own_bytes(val_bytes(v, row.buf(q, tmp)))
+}
+
+priv fn eval_fts_bm25(q: Query, row: RowView, args: [ExprId], mut tmp: std.bytes.Bytes) -> Val fails { Error } {
+    let weights: Vec<f64> = []
+    for k in 1..args.len {
+        let w = arg_at(q, row, args, k, mut tmp)?
+        weights.push(real_of(numeric(w, row.buf(q, tmp))))
+    }
+    let v = arg_at(q, row, args, 0, mut tmp)?
+    if v is .Null { fail .Sql { at: 0 } }
+    number_result(fts_score(val_bytes(v, row.buf(q, tmp)), weights.view_of())?)
+}
+
+// ---- highlight and snippet ----------------------------------------------------
+
+priv fn fts_cmp_spot(a: FtsSpot, b: FtsSpot) -> std.Ordering {
+    match a.place.cmp(b.place) { .Equal => a.phrase.cmp(b.phrase), ord => ord }
+}
+
+priv fn fts_read_spots(raw: [u8]) -> FtsSpots fails { Error } {
+    let out = FtsSpots {}
+    if raw.len == 0 { return out }
+    if raw.len < 8 { fail .Corrupt }
+    let (n, at) = varint(raw, 8)?
+    for k in 0..n {
+        if raw.len - at < 8 { fail .Corrupt }
+        let (size, a1) = varint(raw, at + 8)?
+        let (places, a2) = varint(raw, a1)?
+        at = a2
+        out.sizes.push(size)
+        for _ in 0..places {
+            let (col, a3) = varint(raw, at)?
+            let (pos, a4) = varint(raw, a3)?
+            at = a4
+            out.spots.push(FtsSpot { place: (col << 32u64) | pos, phrase: k })
+        }
+    }
+    out.spots.sort_by(fts_cmp_spot)
+    out
+}
+
+/// Runs of overlapping phrases in one column, one after the other. `start` is -1 after the last.
+priv struct FtsRuns { priv col: u64, priv next: u64 = 0, priv start: i64 = -1, priv end: i64 = -1 }
+
+priv fn FtsRuns.step(mut r: FtsRuns, s: FtsSpots) {
+    r.start = -1
+    r.end = -1
+    while r.next < s.spots.len() {
+        let spot = s.spots[r.next]
+        if (spot.place >> 32) == r.col {
+            let from = (spot.place & 0xffff_ffffu64).to_i64()
+            let to = from - 1 + s.sizes[spot.phrase].to_i64()
+            if r.start < 0 { r.start = from; r.end = to }
+            else if from <= r.end { if to > r.end { r.end = to } }
+            else { return }
+        }
+        r.next += 1
+    }
+}
+
+/// Copies a text with its phrases marked. `to` is -1 for the whole text, else the last token to copy.
+priv struct FtsMarker {
+    priv from: i64 = 0,
+    priv to: i64 = -1,
+    priv open: Vec<u8>,
+    priv close: Vec<u8>,
+    priv runs: FtsRuns,
+    priv copied: u64 = 0,
+    priv inside: bool = false,
+    priv out: std.bytes.Bytes = std.bytes.Bytes.new(),
+}
+
+priv fn FtsMarker.copy_to(mut m: FtsMarker, text: [u8], end: u64) {
+    if end > m.copied { m.out.push_bytes(text[m.copied..end]) }
+    m.copied = end
+}
+
+priv fn FtsMarker.token(mut m: FtsMarker, text: [u8], s: FtsSpots, pos: i64, span: FtsSpan) {
+    if m.to >= 0 {
+        if pos < m.from || pos > m.to { return }
+        if m.from != 0 && pos == m.from { m.copied = span.start }
+    }
+    if m.inside && (pos <= m.runs.start || m.runs.start < 0) && span.start > m.copied {
+        m.out.push_bytes(m.close.view_of())
+        m.inside = false
+    }
+    if pos == m.runs.start && !m.inside {
+        m.copy_to(text, span.start)
+        m.out.push_bytes(m.open.view_of())
+        m.inside = true
+    }
+    if pos == m.runs.end {
+        if !m.inside {
+            m.out.push_bytes(m.open.view_of())
+            m.inside = true
+        }
+        m.copy_to(text, span.end)
+        m.runs.step(s)
+    }
+    if pos == m.to {
+        if m.inside {
+            if m.runs.start >= 0 && pos >= m.runs.start { m.copy_to(text, span.end) }
+            m.out.push_bytes(m.close.view_of())
+            m.inside = false
+        }
+        m.copy_to(text, span.end)
+    }
+}
+
+priv fn FtsMarker.run(mut m: FtsMarker, cfg: FtsTokenizer, text: [u8], s: FtsSpots) {
+    let at: u64 = 0
+    let pos: i64 = 0
+    let cur: Vec<u8> = []
+    let span = FtsSpan {}
+    while fts_token_at(cfg, text, mut at, mut cur, mut span) {
+        m.token(text, s, pos, span)
+        pos += 1
+    }
+    if m.inside { m.out.push_bytes(m.close.view_of()) }
+}
+
+/// The source that a lowered highlight or snippet call reads.
+priv fn fts_aux_source(q: Query, args: [ExprId]) -> FtsAuxSource fails { Error } {
+    let .Col(at) = q.exprs[args[0].raw].kind else { fail .Corrupt }
+    for one in q.fts_aux { if one.places == at { return one.clone() } }
+    fail .Corrupt
+}
+
+/// The text of column `ci` of the source, or None for NULL.
+priv fn fts_source_text(q: Query, row: RowView, src: FtsAuxSource, ci: u64, mut tmp: std.bytes.Bytes) -> Option<Vec<u8>> fails { Error } {
+    let v = read_col(q, row, (src.places.to_u64() - 2 - src.ncols + ci).to_u32(), mut tmp)?
+    if v is .Null { return .None }
+    .Some(fts_val_text_bytes(owned_of(v, row.buf(q, tmp))))
+}
+
+/// The text of an argument, or None for NULL.
+priv fn fts_text_arg(q: Query, row: RowView, args: [ExprId], k: u64, mut tmp: std.bytes.Bytes) -> Option<Vec<u8>> fails { Error } {
+    let v = arg_at(q, row, args, k, mut tmp)?
+    if v is .Null { return .None }
+    .Some(fts_val_text_bytes(owned_of(v, row.buf(q, tmp))))
+}
+
+priv fn fts_int_arg(q: Query, row: RowView, args: [ExprId], k: u64, mut tmp: std.bytes.Bytes) -> i64 fails { Error } {
+    let v = arg_at(q, row, args, k, mut tmp)?
+    if v is .Null { return 0 }
+    // SQLite keeps the low 32 bits.
+    let low = (integer_value(v, row.buf(q, tmp)).to_u64() & 0xffff_ffffu64).to_i64()
+    if low >= 0x8000_0000 { low - 0x1_0000_0000 } else { low }
+}
+
+priv fn eval_fts_highlight(q: Query, row: RowView, args: [ExprId], mut tmp: std.bytes.Bytes) -> Val fails { Error } {
+    let src = fts_aux_source(q, args)?
+    let spots = fts_read_spots(fts_places_arg(q, row, args, mut tmp)?.view_of())?
+    let col = fts_int_arg(q, row, args, 1, mut tmp)?
+    if col < 0 || col.to_u64() >= src.ncols { return computed(b"", true, mut tmp)? }
+    let .Some(text) = fts_source_text(q, row, src, col.to_u64(), mut tmp)? else { return .Null }
+    let m = FtsMarker {
+        open: fts_text_arg(q, row, args, 2, mut tmp)? ?? [],
+        close: fts_text_arg(q, row, args, 3, mut tmp)? ?? [],
+        runs: FtsRuns { col: col.to_u64() },
+    }
+    m.runs.step(spots)
+    m.run(src.tokenizer, text.view_of(), spots)
+    m.copy_to(text.view_of(), text.len())
+    computed(m.out.view_of(), true, mut tmp)?
+}
+
+/// How well a snippet of `size` tokens from `from` shows the phrases, and where it's best to start it.
+priv fn fts_snippet_score(s: FtsSpots, tokens: i64, col: u64, from: i64, size: i64) -> (i64, i64) {
+    let seen: Vec<bool> = Vec.filled(s.sizes.len(), false)
+    let first: i64 = -1
+    let last: i64 = 0
+    let score: i64 = 0
+    for spot in s.spots {
+        let pos = (spot.place & 0xffff_ffffu64).to_i64()
+        if (spot.place >> 32) != col || pos < from || pos >= from + size { continue }
+        score += if seen[spot.phrase] { 1 } else { 1000 }
+        seen[spot.phrase] = true
+        if first < 0 { first = pos }
+        last = pos + s.sizes[spot.phrase].to_i64()
+    }
+    let start = first - (size - (last - first)) / 2
+    if start + size > tokens { start = tokens - size }
+    if start < 0 { start = 0 }
+    (score, start)
+}
+
+/// The tokens that start a sentence, and the number of tokens.
+priv fn fts_sentences(cfg: FtsTokenizer, text: [u8]) -> (Vec<i64>, i64) {
+    let starts: Vec<i64> = []
+    let at: u64 = 0
+    let pos: i64 = 0
+    let cur: Vec<u8> = []
+    let span = FtsSpan {}
+    while fts_token_at(cfg, text, mut at, mut cur, mut span) {
+        if pos == 0 { starts.push(0) }
+        else {
+            let i = span.start
+            while i > 0 && (text[i - 1] == ' ' || text[i - 1] == '\t' || text[i - 1] == '\n' || text[i - 1] == '\r') { i -= 1 }
+            if i != span.start && i > 0 && (text[i - 1] == '.' || text[i - 1] == ':') { starts.push(pos) }
+        }
+        pos += 1
+    }
+    (starts, pos)
+}
+
+priv fn eval_fts_snippet(q: Query, row: RowView, args: [ExprId], mut tmp: std.bytes.Bytes) -> Val fails { Error } {
+    let src = fts_aux_source(q, args)?
+    let spots = fts_read_spots(fts_places_arg(q, row, args, mut tmp)?.view_of())?
+    let asked = fts_int_arg(q, row, args, 1, mut tmp)?
+    let dots = fts_text_arg(q, row, args, 4, mut tmp)? ?? []
+    let size = fts_int_arg(q, row, args, 5, mut tmp)?
+    let best_col: u64 = if asked >= 0 { asked.to_u64() } else { 0 }
+    let best_start: i64 = 0
+    let best_score: i64 = 0
+    let best_tokens: i64 = 0
+    for ci in 0..src.ncols {
+        if asked >= 0 && asked.to_u64() != ci { continue }
+        let text = fts_source_text(q, row, src, ci, mut tmp)? ?? []
+        let (starts, tokens) = fts_sentences(src.tokenizer, text.view_of())
+        for spot in spots.spots {
+            if (spot.place >> 32) != ci { continue }
+            let pos = (spot.place & 0xffff_ffffu64).to_i64()
+            let (score, start) = fts_snippet_score(spots, tokens, ci, pos, size)
+            if score > best_score { best_score = score; best_col = ci; best_start = start; best_tokens = tokens }
+            if starts.len() == 0 || tokens <= size { continue }
+            let k: u64 = 0
+            while k + 1 < starts.len() && starts[k + 1] <= pos { k += 1 }
+            if starts[k] >= pos { continue }
+            let (plain, _) = fts_snippet_score(spots, tokens, ci, starts[k], size)
+            let bonus = plain + (if starts[k] == 0 { 120 } else { 100 })
+            if bonus > best_score { best_score = bonus; best_col = ci; best_start = starts[k]; best_tokens = tokens }
+        }
+    }
+    if best_col >= src.ncols { fail .Sql { at: 0 } }
+    let .Some(text) = fts_source_text(q, row, src, best_col, mut tmp)? else { return .Null }
+    if best_tokens == 0 { best_tokens = fts_count_tokens(src.tokenizer, text.view_of()).to_i64() }
+    let m = FtsMarker {
+        open: fts_text_arg(q, row, args, 2, mut tmp)? ?? [],
+        close: fts_text_arg(q, row, args, 3, mut tmp)? ?? [],
+        runs: FtsRuns { col: best_col }, from: best_start, to: best_start + size - 1,
+    }
+    m.runs.step(spots)
+    if best_start > 0 { m.out.push_bytes(dots.view_of()) }
+    while m.runs.start >= 0 && m.runs.start < best_start { m.runs.step(spots) }
+    m.run(src.tokenizer, text.view_of(), spots)
+    if m.to >= best_tokens - 1 { m.copy_to(text.view_of(), text.len()) } else { m.out.push_bytes(dots.view_of()) }
+    computed(m.out.view_of(), true, mut tmp)?
+}

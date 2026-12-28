@@ -1,0 +1,102 @@
+namespace bsqlite
+
+// CREATE TABLE name AS SELECT …: a table with the query's columns, then its rows.
+
+priv fn is_create_as(sql: str) -> Option<(u64, u64, bool)> fails { Error } {
+    let b: [u8] = sql
+    let d = Ddl { b, at: 0 }
+    if !d.accept("CREATE") || !d.accept("TABLE") { return .None }
+    let maybe = false
+    if d.accept("IF") { d.expect("NOT")?; d.expect("EXISTS")?; maybe = true }
+    let name = lex_at(b, d.at)
+    if !is_ident_token(name) { return .None }
+    let next = lex_at(b, tok_after(name))
+    if tok_punct(b, next, '.') {
+        if !tok_is(b, name, "main") { return .None }
+        name = lex_at(b, tok_after(next))
+        next = lex_at(b, tok_after(name))
+    }
+    if !tok_is(b, next, "AS") { return .None }
+    let query = lex_at(b, tok_after(next))
+    if !starts_query(b, query) { return .None }
+    .Some((name.off, query.off, maybe))
+}
+
+/// SQLite quotes a name only when it isn't a plain word.
+priv fn written_name(name: str) -> str {
+    let b: [u8] = name
+    let plain = b.len > 0 && is_ident_start(b[0])
+    for c in b { if !is_ident(c) || c >= 128 { plain = false } }
+    if plain && !ddl_word_in(b, lex_at(b, 0), DDL_NAME_WORDS) { return name.clone() }
+    let out = std.bytes.Bytes.new()
+    out.push_byte('"')
+    for c in b { if c == '"' { out.push_byte('"') }; out.push_byte(c) }
+    out.push_byte('"')
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn table_from_query(mut s: Session, sql: str) -> Option<SchemaEdit> needs { std.sys.Fs } fails { Error } {
+    let .Some((name_at, query_at, maybe)) = is_create_as(sql)? else { return .None }
+    let name_tok = lex_at(sql, name_at)
+    let name = bare_name(sql, name_tok)
+    fresh_catalog(mut s)?
+    {
+        let .Some(cat) = s.catalog else { fail Error.Corrupt }
+        let taken = cat.schema.table_index(name) is .Some || cat.schema.view_index(name) is .Some || cat.schema.fts_index(name) is .Some
+        if taken && maybe { return .Some(.NoChange) }
+        if taken { fail Error.Constraint }
+    }
+    let end = sql_extent(sql, 0)?.end
+    let query = sql[query_at..end].clone()
+    let plan = prepare_sql_text(mut s, plain_statement(mut s, query)? ?? query, .Framed)?
+    if plan.arity != 0 { fail Error.Usage }
+    let names: Vec<str> = []
+    for c in plan.columns {
+        let given = c.name.clone()
+        let n: u64 = 0
+        loop {
+            let taken = for seen in names { if name_eq(seen, given) { break true } } else { false }
+            if !taken { break }
+            n += 1
+            given = "${c.name}:$n"
+        }
+        names.push(move given)
+    }
+    if names.len() == 0 { fail Error.Unsupported }
+    let size: u64 = name.len() + 2 + names.len() * 7
+    for n in names { size += n.len() }
+    let (open, comma, close) = if size < 50 { ("", ",", ")") } else { ("\n  ", ",\n  ", "\n)") }
+    let create = std.bytes.Bytes.new()
+    create.push_bytes("CREATE TABLE ${written_name(name)}(")
+    for i in 0..names.len() {
+        create.push_bytes(if i == 0 { open } else { comma })
+        create.push_bytes(written_name(names[i]))
+        create.push_bytes(match plan.columns[i].affinity {
+            .Text => " TEXT",
+            .Integer => " INT",
+            .Real => " REAL",
+            .Numeric => " NUM",
+            _ => "",
+        })
+    }
+    create.push_bytes(close)
+    let fill = "INSERT INTO ${written_name(name)} $query"
+    .Some(.CreateFilled(std.text.from_utf8_lossy(create.view_of()), fill))
+}
+
+/// Creates the table and adds its rows; a failure leaves neither.
+priv fn create_filled(mut s: Session, create: str, fill: str) needs { std.sys.Fs } fails { Error } {
+    let out = Output { destination: .Discard, buf: std.bytes.Bytes.new(), scratch: "" }
+    defer out.release()
+    control(mut s, .Save("~create"), false, mut out)?
+    let ran = try {
+        change_schema(mut s, create)?
+        let _ = dml_statement(mut s, plain_statement(mut s, fill)? ?? fill, false, mut out, .None)?
+    }
+    if ran is .Err(e) {
+        control(mut s, .RollbackTo("~create"), false, mut out)?
+        control(mut s, .Release("~create"), false, mut out)?
+        fail e
+    }
+    control(mut s, .Release("~create"), false, mut out)?
+}

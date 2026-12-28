@@ -192,6 +192,7 @@ priv fn catalog_reset_bindings(mut objects: SqlObjects) {
     objects.names.clear()
     objects.joins.clear()
     objects.state = .Deferred
+    objects.fault = ""
 }
 
 priv fn catalog_reresolve_parent(cat: Catalog, mut objects: SqlObjects, parent: str) {
@@ -228,7 +229,7 @@ priv fn catalog_append_table(
         prev_rowid = arow.rowid
     }
     let sql = stored.table.sql.clone()
-    if stored.table.name.len() == 0 || sql.len() == 0 ||
+    if sql.len() == 0 ||
         catalog_name_taken(cat.schema, stored.table.name) {
         fail Error.Corrupt
     }
@@ -323,12 +324,13 @@ priv fn catalog_append_index(
     let .Some(objects) = move held else { fail Error.Corrupt }
     catalog_charge_row(mut objects, row)?
     let sql = stored.sql.clone()
-    if stored.name.len() == 0 || sql.len() == 0 || catalog_name_taken(cat.schema, stored.name) {
+    if sql.len() == 0 || catalog_name_taken(cat.schema, stored.name) {
         fail Error.Corrupt
     }
     let .Some(owner_i) = cat.schema.table_index(stored.table) else { fail Error.Corrupt }
     // Reparse only the stored canonical SQL so reload-invalid definitions fail now.
     let ix = try {
+        add_index_rules(mut cat.schema.tables[owner_i], sql, mut cat.tables[owner_i].required, mut cat.tables[owner_i].strict)?
         write_index(sql, cat.schema.tables[owner_i])?
     } catch { e => fail catalog_error(e) }
     if !name_eq(ix.name, stored.name) { fail Error.Corrupt }

@@ -313,7 +313,7 @@ test "session CREATE and DROP: IF [NOT] EXISTS no-ops, autoindex refusal, index 
         assert ss_t_fails(dir, "CREATE VIEW v AS SELECT 1 FROM other.t")? is .Unsupported
         assert ss_t_run(dir, "CREATE VIEW v AS SELECT 1")? == ""
         assert ss_t_run(dir, "SELECT * FROM v; DROP VIEW v")? == "1\n"
-        assert ss_t_fails(dir, "VACUUM INTO 'x'")? is .Unsupported
+        assert ss_t_run(dir, "VACUUM INTO '$dir/copy.db'")? == ""
         assert ss_t_run(dir, "SELECT name FROM sqlite_schema WHERE tbl_name='u' ORDER BY name")? == "sqlite_autoindex_u_1\nsqlite_autoindex_u_2\nu\n"
         ss_t_fill(dir, "t", 1, 400)?
         // The new index is built from current rows and read inside its own transaction.

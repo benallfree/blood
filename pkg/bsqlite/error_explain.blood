@@ -1,0 +1,927 @@
+/// Words a failed statement the way SQLite does: `no such column: x`, `near "y": syntax error`.
+/// Runs only after a failure. It reads the statement again next to the schema and answers
+/// an empty text when it can't tell, so callers fall back to `error_text`.
+namespace bsqlite
+
+priv const EXT_MISSING_COLLATION: i32 = 257
+
+/// The columns one FROM clause offers. `open` accepts any name: some source's columns aren't known here.
+priv struct NameScope { priv cols: Vec<(str, str)>, priv rowids: Vec<str>, priv shared: Vec<str>, priv open: bool }
+
+/// What a statement being explained can see.
+priv struct Explain { priv schema: Schema, priv ctes: Vec<CommonTable>, priv in_view: bool, priv depth: u32 }
+
+/// Functions of SQLite. A name outside this list is `no such function`.
+priv const SQLITE_FUNCTIONS: str = " abs acos acosh asin asinh atan atan2 atanh avg bm25 ceil ceiling changes char coalesce concat concat_ws cos cosh count cume_dist current_date current_time current_timestamp date datetime degrees dense_rank exp first_value floor format fts5 fts5_source_id geopoly_area geopoly_bbox geopoly_blob geopoly_contains_point geopoly_json geopoly_overlap geopoly_within glob group_concat hex highlight if ifnull iif instr json json_array json_array_insert json_array_length json_each json_error_position json_extract json_group_array json_group_object json_insert json_object json_patch json_pretty json_quote json_remove json_replace json_set json_tree json_type json_valid jsonb jsonb_array jsonb_array_insert jsonb_each jsonb_extract jsonb_group_array jsonb_group_object jsonb_insert jsonb_object jsonb_patch jsonb_remove jsonb_replace jsonb_set jsonb_tree julianday lag last_insert_rowid last_value lead length like likelihood likely ln load_extension log log10 log2 lower ltrim match max median min mod ntile nth_value nullif octet_length optimize percent_rank percentile percentile_cont percentile_disc pi pow power printf quote radians random randomblob rank regexp replace round row_number rtrim rtreecheck rtreedepth rtreenode sign sin sinh snippet soundex sqlite_compileoption_get sqlite_compileoption_used sqlite_offset sqlite_source_id sqlite_version sqrt strftime string_agg substr substring subtype sum tan tanh time timediff total total_changes trim trunc typeof unhex unicode unistr unistr_quote unixepoch unlikely upper zeroblob "
+
+/// Words that stand before `(` without being a function's name.
+priv const PAREN_WORDS: str = " all and as asc between by case cast check conflict cross default desc distinct do else end escape except exists filter foreign from full group having if ignore in index inner insert intersect into is isnull join key left like glob match regexp limit materialized natural not notnull null of offset on or order over partition primary raise references returning right select set table then to union unique update using values view virtual when where window with within without "
+
+priv fn listed(words: str, name: str) -> bool {
+    std.text.contains(words, " ${std.text.ascii_lower_str(name)} ")
+}
+
+priv fn near_text(sql: str, at: u64) -> str {
+    let t = lex_at(sql, at)
+    if t.kind == TK_END { return "incomplete input" }
+    if t.kind == TK_BAD { return "unrecognized token: \"${sql[t.off..sql.len()]}\"" }
+    "near \"${raw_text(sql, t)}\": syntax error"
+}
+
+priv fn builtin_source(name: str) -> bool {
+    listed(" sqlite_master sqlite_schema sqlite_temp_master sqlite_temp_schema sqlite_sequence sqlite_stat1 sqlite_stat4 json_each json_tree dbstat sqlite_dbpage ", name) ||
+        std.text.starts_with(std.text.ascii_lower_str(name), "pragma_")
+}
+
+priv fn find_cte(x: Explain, name: str) -> Option<u64> {
+    let i = x.ctes.len()
+    while i > 0 {
+        i -= 1
+        if name_eq(x.ctes[i].name, name) { return .Some(i) }
+    }
+    .None
+}
+
+/// The scope a nested read starts from: a CTE sees its own WITH, a view sees nothing.
+priv fn nested_scope(x: Explain, ctes: u64, in_view: bool) -> Explain {
+    let kept: Vec<CommonTable> = []
+    for i in 0..ctes { kept.push(x.ctes[i].clone()) }
+    Explain { schema: x.schema.clone(), ctes: kept, in_view, depth: x.depth + 1 }
+}
+
+priv fn enter_query(x: Explain, q: Query) -> Explain {
+    let next = nested_scope(x, x.ctes.len(), x.in_view)
+    for c in q.ctes { next.ctes.push(c.clone()) }
+    next
+}
+
+/// The first thing wrong with a read's syntax or tables, in SQLite's order: all syntax first, then every table.
+priv fn read_syntax_fault(sql: str, key: std.crypto.SipKey, depth: u32) -> str {
+    if depth > 24 { return "" }
+    let q = match (try parse_explained(sql, key)) {
+        .Ok(q) => move q
+        .Err(e) => {
+            if e is .Sql(at) {
+                let t = lex_at(sql, at)
+                let values = tok_is(sql, lex_at(sql, 0), "VALUES")
+                if values && t.kind == TK_END && parens_close(sql) { return "all VALUES must have the same number of terms" }
+                if tok_punct(sql, t, '(') {
+                    let before = token_before(sql, at)
+                    if tok_is(sql, before, "RAISE") { return "RAISE() may only be used within a trigger-program" }
+                    if before.kind == TK_IDENT && listed(SQLITE_FUNCTIONS, raw_text(sql, before)) {
+                        return "wrong number of arguments to function ${raw_text(sql, before)}()"
+                    }
+                    if values { return "all VALUES must have the same number of terms" }
+                }
+                return near_text(sql, at)
+            }
+            return ""
+        }
+    }
+    for c in q.ctes { let bad = read_syntax_fault(c.sql, key, depth + 1); if bad.len() != 0 { return bad } }
+    for s in q.sources { if s.sql.len() != 0 { let bad = read_syntax_fault(s.sql, key, depth + 1); if bad.len() != 0 { return bad } } }
+    for a in q.arms { let bad = read_syntax_fault(a.sql, key, depth + 1); if bad.len() != 0 { return bad } }
+    for s in q.subqueries { let bad = read_syntax_fault(s.sql, key, depth + 1); if bad.len() != 0 { return bad } }
+    ""
+}
+
+/// Parameters read as numbered slots, as when a statement is prepared.
+priv fn parse_explained(sql: str, key: std.crypto.SipKey) -> Query fails { Error } {
+    let slots = number_slots_with_key(sql, key)?
+    parse_read(sql, [], .Some(SlotSource { uses: slots.uses, base: .None }))?
+}
+
+priv fn parens_close(sql: str) -> bool {
+    let depth = 0i64
+    let p = 0u64
+    loop {
+        let t = lex_at(sql, p)
+        if t.kind == TK_END || t.kind == TK_BAD { return depth == 0 }
+        if tok_punct(sql, t, '(') { depth += 1 }
+        if tok_punct(sql, t, ')') { depth -= 1 }
+        p = tok_after(t)
+    }
+}
+
+priv fn token_before(sql: str, at: u64) -> Token {
+    let last = Token { kind: TK_END, off: 0, len: 0 }
+    let p = 0u64
+    loop {
+        let t = lex_at(sql, p)
+        if t.kind == TK_END || t.kind == TK_BAD || t.off >= at { return last }
+        last = t
+        p = tok_after(t)
+    }
+}
+
+/// `no such table`, looking through views, CTEs that are used, and subqueries.
+priv fn missing_table(x: Explain, sql: str) -> str {
+    if x.depth > 24 { return "" }
+    let .Ok(q) = try parse_explained(sql, x.schema.hash_key) else { return "" }
+    let here = enter_query(x, q)
+    for s in q.sources {
+        if s.sql.len() != 0 {
+            let bad = missing_table(here, s.sql)
+            if bad.len() != 0 { return bad }
+            continue
+        }
+        if !(s.tvf_kind is .None) || s.info is .Some || (s.name.len() == 0 && q.arms.len() != 0) { continue }
+        if !s.in_main && find_cte(here, s.name) is .Some(i) {
+            let own = here.ctes[i].sql.clone()
+            // A recursive member names its own table.
+            let inner = nested_scope(here, i, here.in_view)
+            inner.ctes.push(CommonTable { name: here.ctes[i].name.clone(), columns: [], sql: "SELECT 1" })
+            let bad = missing_table(inner, own)
+            if bad.len() != 0 { return bad }
+            continue
+        }
+        if x.schema.table_index(s.name) is .Some || builtin_source(s.name) || x.schema.fts_index(s.name) is .Some { continue }
+        if x.schema.view_index(s.name) is .Some(i) {
+            let bad = missing_table(nested_scope(here, 0, true), x.schema.views[i].sql)
+            if bad.len() != 0 { return bad }
+            continue
+        }
+        return "no such table: ${if s.in_main || x.in_view { "main." } else { "" }}${s.name}"
+    }
+    for a in q.arms { let bad = missing_table(here, a.sql); if bad.len() != 0 { return bad } }
+    for s in q.subqueries { let bad = missing_table(here, s.sql); if bad.len() != 0 { return bad } }
+    ""
+}
+
+/// The names of a read's result columns, or None when they can't be told here.
+priv fn read_names(x: Explain, sql: str) -> Option<Vec<str>> {
+    if x.depth > 24 { return .None }
+    let .Ok(q) = try parse_explained(sql, x.schema.hash_key) else { return .None }
+    let here = enter_query(x, q)
+    if q.arms.len() != 0 { return read_names(here, q.arms[0].sql) }
+    if q.value_rows.len() != 0 {
+        let names: Vec<str> = []
+        for i in 0..q.value_rows[0].len() { names.push("column${i + 1}") }
+        return .Some(names)
+    }
+    let scope = scope_of(here, q)
+    let names: Vec<str> = []
+    for c in q.cols {
+        if c.is_star {
+            if scope.open { return .None }
+            let node = q.exprs[c.expr.raw]
+            let from: Option<str> = match node.qualifier { .Some(s) => .Some(span_str(q.lits.view_of(), s)), .None => c.alias.clone() }
+            for (source, name) in scope.cols {
+                if from is .None || (from is .Some(want) && name_eq(want, source)) { names.push(name.clone()) }
+            }
+            continue
+        }
+        if c.alias is .Some(name) { names.push(name.clone()); continue }
+        let node = q.exprs[c.expr.raw]
+        names.push(if node.kind is .Name(span) { span_str(q.lits.view_of(), span).clone() } else { "" })
+    }
+    .Some(names)
+}
+
+priv fn scope_of(x: Explain, q: Query) -> NameScope {
+    let scope = NameScope { cols: [], rowids: [], shared: [], open: false }
+    for s in q.sources {
+        let called: str = if s.alias is .Some(a) { a.clone() } else { s.name.clone() }
+        for u in s.using_cols { scope.shared.push(u.clone()) }
+        if s.info is .Some || !(s.tvf_kind is .None) { scope.open = true; continue }
+        let names: Option<Vec<str>> = if s.sql.len() != 0 { read_names(x, s.sql) }
+            else if !s.in_main && find_cte(x, s.name) is .Some(i) {
+                if x.ctes[i].columns.len() != 0 { .Some(x.ctes[i].columns.clone()) }
+                else { read_names(nested_scope(x, i, x.in_view), x.ctes[i].sql) }
+            } else if x.schema.table_index(s.name) is .Some(i) {
+                scope.rowids.push(called.clone())
+                let cols: Vec<str> = []
+                for c in x.schema.tables[i].cols { cols.push(c.name.clone()) }
+                .Some(cols)
+            } else if x.schema.view_index(s.name) is .Some(i) {
+                let v = x.schema.views[i]
+                if v.columns.len() != 0 { .Some(v.columns.clone()) } else { read_names(nested_scope(x, 0, true), v.sql) }
+            } else { .None }
+        match move names {
+            .Some(cols) => { for c in cols { scope.cols.push((called.clone(), c.clone())) } }
+            .None => { scope.open = true }
+        }
+    }
+    scope
+}
+
+priv fn is_rowid_name(name: str) -> bool { name_eq(name, "rowid") || name_eq(name, "oid") || name_eq(name, "_rowid_") }
+
+/// How many of the scope's columns the name can mean. An open scope has every name once.
+priv fn scope_hits(scope: NameScope, qualifier: Option<str>, name: str) -> u64 {
+    let n = 0u64
+    for (source, col) in scope.cols {
+        if name_eq(col, name) && (qualifier is .None || (qualifier is .Some(q) && name_eq(q, source))) { n += 1 }
+    }
+    if n == 0 && scope.open { return 1 }
+    if n == 0 && is_rowid_name(name) {
+        for source in scope.rowids { if qualifier is .None || (qualifier is .Some(q) && name_eq(q, source)) { n += 1 } }
+    }
+    n
+}
+
+/// `no such column` or `ambiguous column name`, and what SQLite says of subqueries with the wrong number of columns.
+priv fn missing_column(x: Explain, sql: str, outer: Vec<NameScope>) -> str {
+    if x.depth > 24 { return "" }
+    let .Ok(q) = try parse_explained(sql, x.schema.hash_key) else { return "" }
+    let here = enter_query(x, q)
+    for s in q.sources {
+        let bad = if s.sql.len() != 0 { missing_column(here, s.sql, []) }
+            else if !(s.tvf_kind is .None) || s.info is .Some { "" }
+            else if !s.in_main && find_cte(here, s.name) is .Some(i) { missing_column(nested_scope(here, i, here.in_view), here.ctes[i].sql, []) }
+            else if x.schema.table_index(s.name) is .None && x.schema.view_index(s.name) is .Some(i) {
+                missing_column(nested_scope(here, 0, true), x.schema.views[i].sql, [])
+            } else { "" }
+        if bad.len() != 0 { return bad }
+    }
+    let widths: Vec<Option<u64>> = []
+    for a in q.arms {
+        let bad = missing_column(here, a.sql, outer)
+        if bad.len() != 0 { return bad }
+        widths.push(match read_names(here, a.sql) { .Some(n) => .Some(n.len()), .None => .None })
+    }
+    for i in 1..widths.len() {
+        if widths[i - 1] is .Some(a) && widths[i] is .Some(b) && a != b {
+            let op: str = match q.arms[i].op { .UnionAll => "UNION ALL", .Union => "UNION", .Except => "EXCEPT", .Intersect => "INTERSECT", _ => "UNION" }
+            return "SELECTs to the left and right of $op do not have the same number of result columns"
+        }
+    }
+    let scope = scope_of(here, q)
+    for c in q.cols { if c.is_star && q.sources.len() == 0 && q.arms.len() == 0 { return "no tables specified" } }
+    if q.arms.len() == 0 {
+        for i in 0..q.exprs.len() {
+            let node = q.exprs[i]
+            let .Name(span) = node.kind else { continue }
+            let name = span_str(q.lits.view_of(), span)
+            let qualifier: Option<str> = match node.qualifier { .Some(s) => .Some(span_str(q.lits.view_of(), s)), .None => .None }
+            let hits = scope_hits(scope, qualifier, name)
+            if hits > 1 {
+                let shared = false
+                for u in scope.shared { if name_eq(u, name) { shared = true } }
+                if !shared && !(i >= q.projected && find_select_alias(q.cols.view_of(), name) is .Some) {
+                    return "ambiguous column name: ${dotted(qualifier, name)}"
+                }
+            }
+            if hits > 0 { continue }
+            if qualifier is .None {
+                if i >= q.projected && find_select_alias(q.cols.view_of(), name) is .Some { continue }
+                if (node.hint & EXPR_HINT_QUOTED) == 0 && (name_eq(name, "true") || name_eq(name, "false")) { continue }
+            }
+            let found = false
+            for up in outer { if scope_hits(up, qualifier, name) > 0 { found = true } }
+            if !found { return "no such column: ${if node.in_main { "main." } else { "" }}${dotted(qualifier, name)}" }
+        }
+    }
+    let inner = outer.clone()
+    inner.push(scope.clone())
+    for s in q.subqueries {
+        let bad = missing_column(here, s.sql, inner)
+        if bad.len() != 0 { return bad }
+        if s.kind is .Exists || s.row_count > 1 { continue }
+        if read_names(here, s.sql) is .Some(names) && names.len() > 1 { return "sub-select returns ${names.len()} columns - expected 1" }
+    }
+    ""
+}
+
+priv fn dotted(qualifier: Option<str>, name: str) -> str {
+    match qualifier { .Some(q) => "$q.$name", .None => name.clone() }
+}
+
+/// Functions, collations and attached databases that aren't there.
+priv fn unknown_word(sql: str) -> (str, i32) {
+    let p = 0u64
+    let prev = Token { kind: TK_END, off: 0, len: 0 }
+    let from = false
+    // Whether each open parenthesis is in a FROM list, where a comma comes before a table.
+    let lists: Vec<bool> = [false]
+    loop {
+        let t = lex_at(sql, p)
+        if t.kind == TK_END || t.kind == TK_BAD { return ("", 0i32) }
+        p = tok_after(t)
+        let next = lex_at(sql, p)
+        if t.kind == TK_IDENT && tok_punct(sql, next, '(') && !tok_punct(sql, prev, '.') {
+            let name = raw_text(sql, t)
+            if name_eq(name, "raise") { return ("RAISE() may only be used within a trigger-program", 0i32) }
+            if !from && !listed(PAREN_WORDS, name) && !listed(SQLITE_FUNCTIONS, name) &&
+                !tok_is(sql, prev, "INTO") && !names_cte(sql, p) {
+                return ("no such function: $name", 0i32)
+            }
+        }
+        if tok_is(sql, t, "COLLATE") && is_ident_token(next) {
+            let name = span_text(sql, next)
+            if !listed(" binary nocase rtrim ", name) { return ("no such collation sequence: $name", EXT_MISSING_COLLATION) }
+        }
+        if from && is_ident_token(t) && tok_punct(sql, next, '.') {
+            let place = span_text(sql, t)
+            let table = lex_at(sql, tok_after(next))
+            if !listed(" main temp ", place) { return ("no such table: $place.${span_text(sql, table)}", 0i32) }
+        }
+        if tok_is(sql, t, "REGEXP") && !tok_punct(sql, next, '(') && !tok_punct(sql, prev, '.') && prev.kind != TK_END &&
+            !tok_is(sql, prev, "AS") && !tok_is(sql, prev, "SELECT") && !tok_punct(sql, prev, ',') && !tok_punct(sql, prev, '(') && next.kind != TK_END && !tok_punct(sql, next, ',') { return ("no such function: REGEXP", 0i32) }
+        let depth = lists.len() - 1
+        from = tok_is(sql, t, "FROM") || tok_is(sql, t, "JOIN") || (lists[depth] && tok_punct(sql, t, ','))
+        if from { lists[depth] = true }
+        for word in ["SELECT", "WHERE", "GROUP", "HAVING", "ORDER", "LIMIT", "SET", "UNION", "EXCEPT", "INTERSECT"] {
+            if tok_is(sql, t, word) { lists[depth] = false }
+        }
+        if tok_punct(sql, t, '(') { lists.push(lists[depth] && (tok_is(sql, prev, "FROM") || tok_is(sql, prev, "JOIN") || tok_punct(sql, prev, ',') || tok_punct(sql, prev, '('))) }
+        if tok_punct(sql, t, ')') && depth > 0 { let _ = try lists.pop() }
+        prev = t
+    }
+}
+
+/// Whether the parenthesis at `open` lists the columns of a CTE: `name(a, b) AS (`.
+priv fn names_cte(sql: str, open: u64) -> bool {
+    let depth = 0i64
+    let p = open
+    loop {
+        let t = lex_at(sql, p)
+        if t.kind == TK_END || t.kind == TK_BAD { return false }
+        p = tok_after(t)
+        if tok_punct(sql, t, '(') { depth += 1 }
+        if tok_punct(sql, t, ')') { depth -= 1; if depth == 0 { break } }
+    }
+    let word = lex_at(sql, p)
+    let next = lex_at(sql, tok_after(word))
+    tok_is(sql, word, "AS") && (tok_punct(sql, next, '(') || tok_is(sql, next, "NOT") || tok_is(sql, next, "MATERIALIZED"))
+}
+
+/// A CTE that reads itself in a way SQLite doesn't run, and compounds whose sides differ in width.
+priv fn compound_fault(x: Explain, sql: str) -> str {
+    if x.depth > 24 { return "" }
+    let .Ok(q) = try parse_explained(sql, x.schema.hash_key) else { return "" }
+    let here = enter_query(x, q)
+    for c in q.ctes {
+        let bad = self_reading_fault(here, c)
+        if bad.len() != 0 { return bad }
+        let inner = compound_fault(nested_scope(here, here.ctes.len(), here.in_view), c.sql)
+        if inner.len() != 0 { return inner }
+        if c.columns.len() != 0 && read_names(here, c.sql) is .Some(names) {
+            if names.len() != c.columns.len() { return "table ${c.name} has ${names.len()} values for ${c.columns.len()} columns" }
+        }
+    }
+    let width: Option<u64> = .None
+    for a in q.arms {
+        let own: Option<u64> = match read_names(here, a.sql) { .Some(names) => .Some(names.len()), .None => .None }
+        if own is .Some(n) {
+            if width is .Some(w) {
+                if w != n {
+                    let op = match a.op { .UnionAll => "UNION ALL", .Intersect => "INTERSECT", .Except => "EXCEPT", _ => "UNION" }
+                    return "SELECTs to the left and right of $op do not have the same number of result columns"
+                }
+            }
+            width = own
+        }
+        let inner = compound_fault(nested_scope(here, here.ctes.len(), here.in_view), a.sql)
+        if inner.len() != 0 { return inner }
+    }
+    for s in q.sources { if s.sql.len() != 0 { let inner = compound_fault(nested_scope(here, here.ctes.len(), here.in_view), s.sql); if inner.len() != 0 { return inner } } }
+    for s in q.subqueries { let inner = compound_fault(nested_scope(here, here.ctes.len(), here.in_view), s.sql); if inner.len() != 0 { return inner } }
+    ""
+}
+
+priv fn self_reading_fault(x: Explain, c: CommonTable) -> str {
+    if !may_name(c.sql, c.name) { return "" }
+    let .Ok(q) = try parse_explained(c.sql, x.schema.hash_key) else { return "" }
+    if q.arms.len() == 0 { return if reads_name(q, c.name) != 0 { "circular reference: ${c.name}" } else { "" } }
+    let started = false
+    for i in 0..q.arms.len() {
+        let .Ok(arm) = try parse_explained(q.arms[i].sql, x.schema.hash_key) else { return "" }
+        let reads = reads_name(arm, c.name)
+        if reads == 0 {
+            if started { return "circular reference: ${c.name}" }
+            continue
+        }
+        started = true
+        if i == 0 || !(q.arms[i].op is .Union | .UnionAll) { return "circular reference: ${c.name}" }
+        if reads > 1 { return "multiple references to recursive table: ${c.name}" }
+        if has_win_syntax(arm) { return "cannot use window functions in recursive queries" }
+        if arm.agg_args.len() != 0 || arm.group_by.len() != 0 { return "recursive aggregate queries not supported" }
+    }
+    ""
+}
+
+priv fn explain_read(x: Explain, sql: str) -> (str, i32) {
+    let bad = read_syntax_fault(sql, x.schema.hash_key, 0)
+    if bad.len() != 0 { return (bad, 0i32) }
+    let (word, code) = unknown_word(sql)
+    if word.len() != 0 { return (word, code) }
+    let table = missing_table(x, sql)
+    if table.len() != 0 { return (table, 0i32) }
+    let shape = compound_fault(x, sql)
+    if shape.len() != 0 { return (shape, 0i32) }
+    (missing_column(x, sql, []), 0i32)
+}
+
+/// The words of a statement up to its end, for the kinds that aren't reads.
+priv fn words_of(sql: str) -> Vec<Token> {
+    let out: Vec<Token> = []
+    let p = 0u64
+    loop {
+        let t = lex_at(sql, p)
+        if t.kind == TK_END || t.kind == TK_BAD || tok_punct(sql, t, ';') { return out }
+        out.push(t)
+        p = tok_after(t)
+    }
+}
+
+struct Words { priv sql: str, priv toks: Vec<Token>, priv at: u64 }
+
+fn Words.is(w: Words, word: str) -> bool { w.at < w.toks.len() && tok_is(w.sql, w.toks[w.at], word) }
+fn Words.punct(w: Words, c: u8) -> bool { w.at < w.toks.len() && tok_punct(w.sql, w.toks[w.at], c) }
+fn Words.eat(mut w: Words, word: str) -> bool { if w.is(word) { w.at += 1; true } else { false } }
+fn Words.off(w: Words) -> u64 { if w.at < w.toks.len() { w.toks[w.at].off } else { w.sql.len() } }
+fn Words.name(mut w: Words) -> str {
+    if w.at >= w.toks.len() { return "" }
+    let text = span_text(w.sql, w.toks[w.at])
+    w.at += 1
+    text
+}
+/// `[schema.]name`; the schema is `main` or empty.
+fn Words.target(mut w: Words) -> (str, str) {
+    let first = w.name()
+    if !w.punct('.') { return ("", first) }
+    w.at += 1
+    ("$first.", w.name())
+}
+/// Skips to the next `word` outside parentheses.
+fn Words.skip_to(mut w: Words, word: str) -> bool {
+    let depth = 0u64
+    while w.at < w.toks.len() {
+        if w.punct('(') { depth += 1 }
+        else if w.punct(')') { if depth == 0 { return false }; depth -= 1 }
+        else if depth == 0 && w.is(word) { return true }
+        w.at += 1
+    }
+    false
+}
+
+priv fn skip_equals(mut w: Words) -> bool {
+    while w.at < w.toks.len() { if w.punct('=') { return true }; w.at += 1 }
+    false
+}
+
+priv fn has_table(s: Schema, name: str) -> bool { s.table_index(name) is .Some || s.fts_index(name) is .Some || builtin_source(name) }
+priv fn has_index(s: Schema, name: str) -> bool { find_name(s.indexes.view_of(), |i| name_eq(i.name, name)) is .Some }
+
+priv fn explain_change(x: Explain, mut w: Words) -> (str, i32) {
+    let s = x.schema
+    let insert = w.is("INSERT") || w.is("REPLACE")
+    let update = w.is("UPDATE")
+    w.at += 1
+    if w.eat("OR") { w.at += 1 }
+    if insert && !w.eat("INTO") || (!insert && !update && !w.eat("FROM")) { return ("", 0i32) }
+    let (place, name) = w.target()
+    if name.len() == 0 { return (near_text(w.sql, w.off()), 0i32) }
+    if !has_table(s, name) && s.view_index(name) is .None { return ("no such table: $place$name", 0i32) }
+    let table = s.table_index(name)
+    let shown: Vec<str> = if s.view_index(name) is .Some(i) { read_names(nested_scope(x, 0, true), "SELECT * FROM \"${s.views[i].name}\"") ?? [] } else { [] }
+    if w.eat("AS") { w.at += 1 }
+    if insert {
+        let wanted: Option<u64> = .None
+        if w.punct('(') {
+            let n = 0u64
+            w.at += 1
+            while w.at < w.toks.len() && !w.punct(')') {
+                if w.punct(',') { w.at += 1; continue }
+                let col = w.name()
+                n += 1
+                if table is .Some(i) && s.tables[i].col_index(col) is .None && !is_rowid_name(col) {
+                    return ("table $name has no column named $col", 0i32)
+                }
+                if shown.len() != 0 && !shown.any(|c| name_eq(c, col)) { return ("table $name has no column named $col", 0i32) }
+                if s.fts_index(name) is .Some(i) && s.fts[i].shape.col_index(col) is .None && !is_rowid_name(col) {
+                    return ("table $name has no column named $col", 0i32)
+                }
+            }
+            w.at += 1
+            wanted = .Some(n)
+        }
+        let from = w.off()
+        if w.is("DEFAULT") { return ("", 0i32) }
+        let body = w.sql[from..w.sql.len()].clone()
+        // The rows end where an upsert or RETURNING starts.
+        if w.is("VALUES") || w.is("SELECT") || w.is("WITH") {
+            let end = Words { sql: w.sql.clone(), toks: w.toks.clone(), at: w.at }
+            let clause = w.sql.len()
+            while end.skip_to("ON") {
+                let at = end.off()
+                end.at += 1
+                if end.is("CONFLICT") { clause = at; break }
+            }
+            end.at = w.at
+            if end.skip_to("RETURNING") && end.off() < clause { clause = end.off() }
+            body = w.sql[from..clause].clone()
+        }
+        let (bad, code) = explain_read(x, body)
+        if bad.len() != 0 { return (bad, code) }
+        if read_names(x, body) is .Some(names) {
+            if wanted is .Some(n) { if n != names.len() { return ("${names.len()} values for $n columns", 0i32) } }
+            else if shown.len() != 0 {
+                if shown.len() != names.len() { return ("table $name has ${shown.len()} columns but ${names.len()} values were supplied", 0i32) }
+            }
+            else if table is .Some(i) {
+                let n = 0u64
+                for c in s.tables[i].cols { if !c.generated { n += 1 } }
+                if n != names.len() { return ("table $name has $n columns but ${names.len()} values were supplied", 0i32) }
+            } else if s.fts_index(name) is .Some(i) {
+                let n = s.fts[i].cols.len()
+                if n != names.len() { return ("table $name has $n columns but ${names.len()} values were supplied", 0i32) }
+            }
+        }
+        if s.fts_index(name) is .Some && w.skip_to("ON") {
+            w.at += 1
+            if w.is("CONFLICT") { return ("UPSERT not implemented for virtual table \"$name\"", 0i32) }
+        }
+        return ("", 0i32)
+    }
+    if s.fts_index(name) is .Some {
+        let tail = Words { sql: w.sql.clone(), toks: w.toks.clone(), at: w.at }
+        if tail.skip_to("RETURNING") { return ("${if update { "UPDATE" } else { "DELETE" }} RETURNING is not available on virtual tables", 0i32) }
+    }
+    let alias = ""
+    if update && !w.is("SET") && !w.is("INDEXED") && !w.is("NOT") { alias = " ${w.name()}" }
+    if !update {
+        let rest = w.sql[w.off()..w.sql.len()].clone()
+        let q = Words { sql: w.sql.clone(), toks: w.toks.clone(), at: w.at }
+        if q.skip_to("RETURNING") { rest = w.sql[w.off()..q.off()].clone() }
+        return explain_read(x, "SELECT 1 FROM $place\"$name\" $rest")
+    }
+    if !w.skip_to("SET") { return ("", 0i32) }
+    w.at += 1
+    let values: str = ""
+    loop {
+        if w.punct('(') {
+            let left = split_items(w.sql, w.off() + 1, find_close_paren(w.sql, w.off())).len()
+            if !skip_equals(mut w) { return ("", 0i32) }
+            w.at += 1
+            let right: u64 = 1
+            if w.punct('(') {
+                let inside = w.sql[(w.off() + 1)..find_close_paren(w.sql, w.off())].clone()
+                right = if w.toks.len() > w.at + 1 && starts_query(w.sql, w.toks[w.at + 1]) {
+                    if read_names(x, inside) is .Some(names) { names.len() } else { return ("", 0i32) }
+                } else { split_items(w.sql, w.off() + 1, find_close_paren(w.sql, w.off())).len() }
+            }
+            return (if left == right { "" } else { "$left columns assigned $right values" }, 0i32)
+        }
+        let col = w.name()
+        if table is .Some(i) && s.tables[i].col_index(col) is .None && !is_rowid_name(col) { return ("no such column: $col", 0i32) }
+        if shown.len() != 0 && !shown.any(|c| name_eq(c, col)) { return ("no such column: $col", 0i32) }
+        if s.fts_index(name) is .Some(i) && s.fts[i].shape.col_index(col) is .None && !is_rowid_name(col) { return ("no such column: $col", 0i32) }
+        if !w.punct('=') { return (near_text(w.sql, w.off()), 0i32) }
+        w.at += 1
+        let from = w.off()
+        let depth = 0u64
+        while w.at < w.toks.len() {
+            if w.punct('(') { depth += 1 } else if w.punct(')') { if depth > 0 { depth -= 1 } }
+            if depth == 0 && (w.punct(',') || w.is("WHERE") || w.is("FROM") || w.is("RETURNING")) { break }
+            w.at += 1
+        }
+        if values.len() != 0 { values.push(", ") }
+        values.push(w.sql[from..w.off()])
+        if !w.punct(',') { break }
+        w.at += 1
+    }
+    let sources = "$place\"$name\"$alias"
+    if w.is("FROM") {
+        let from = w.at + 1
+        if !w.skip_to("WHERE") { return ("", 0i32) }
+        sources = "$sources, ${w.sql[w.toks[from].off..w.off()]}"
+    }
+    let start = w.off()
+    let end = if w.skip_to("RETURNING") { w.off() } else { w.sql.len() }
+    explain_read(x, "SELECT $values FROM $sources ${w.sql[start..end]}")
+}
+
+/// What SQLite says about an index expression that uses something an index can't hold.
+priv fn index_expr_fault(text: str) -> str {
+    if schema_has_dot(text) is .Some { return "the \".\" operator prohibited in index expressions" }
+    let .Ok(q) = (try parse_schema_expr(text)) else {
+        for t in words_of(text) {
+            if tok_is(text, t, "SELECT") { return "subqueries prohibited in index expressions" }
+            if t.len > 0 && (text.byte(t.off) == '?' || text.byte(t.off) == ':' || text.byte(t.off) == '@') { return "parameters prohibited in index expressions" }
+        }
+        return ""
+    }
+    if q.subqueries.len() != 0 { return "subqueries prohibited in index expressions" }
+    if q.parameter is .Some { return "parameters prohibited in index expressions" }
+    let toks = words_of(text)
+    for i in 1..toks.len() {
+        if !tok_punct(text, toks[i], '(') { continue }
+        let name = std.text.ascii_lower_str(span_text(text, toks[i - 1]))
+        let close = find_close_paren(text, toks[i].off)
+        let one = split_items(text, toks[i].off + 1, close).len() == 1
+        if listed(" count sum total avg group_concat string_agg json_group_array json_group_object ", name) || (one && (name == "max" || name == "min")) {
+            return "misuse of aggregate function ${name}()"
+        }
+    }
+    for node in q.exprs {
+        if node.kind is .Call(c) && !schema_call_allowed(q, c) { return "non-deterministic functions prohibited in index expressions" }
+    }
+    ""
+}
+
+priv fn explain_create(x: Explain, mut w: Words, e: Error) -> (str, i32) {
+    let s = x.schema
+    w.at += 1
+    if w.eat("VIRTUAL") {
+        let _ = w.eat("TABLE")
+        if w.eat("IF") { w.at += 2 }
+        let (_, name) = w.target()
+        if s.table_index(name) is .Some || s.fts_index(name) is .Some { return ("table $name already exists", 0i32) }
+        if s.view_index(name) is .Some { return ("view $name already exists", 0i32) }
+        return (fts_explain_ddl(w.sql), 0i32)
+    }
+    let _ = w.eat("TEMP") || w.eat("TEMPORARY")
+    let unique = w.eat("UNIQUE")
+    if w.is("INDEX") {
+        w.at += 1
+        if w.eat("IF") { w.at += 2 }
+        let (_, name) = w.target()
+        if !w.eat("ON") { return (near_text(w.sql, w.off()), 0i32) }
+        let (place, table) = w.target()
+        let _ = (place, unique)
+        if s.view_index(table) is .Some { return ("views may not be indexed", 0i32) }
+        if s.fts_index(table) is .Some { return ("virtual tables may not be indexed", 0i32) }
+        if s.table_index(table) is .None { return ("no such table: main.$table", 0i32) }
+        if has_table(s, name) { return ("there is already a table named $name", 0i32) }
+        if has_index(s, name) { return ("index $name already exists", 0i32) }
+        if !w.punct('(') { return (near_text(w.sql, w.off()), 0i32) }
+        let open = w.off()
+        let close = find_close_paren(w.sql, open)
+        if close >= w.sql.len() { return ("incomplete input", 0i32) }
+        let (word, code) = unknown_word(w.sql[(open + 1)..close].clone())
+        if word.len() != 0 { return (word, code) }
+        let terms = split_items(w.sql, open + 1, close)
+        for (from, to) in terms {
+            // A term may end in a direction, which isn't part of the expression.
+            let end = to
+            let last = token_before(w.sql, to)
+            if tok_is(w.sql, last, "ASC") || tok_is(w.sql, last, "DESC") { end = last.off }
+            let banned = index_expr_fault(w.sql[from..end].trim())
+            if banned.len() != 0 { return (banned, 0i32) }
+            let (bad, code) = explain_read(x, "SELECT ${w.sql[from..end]} FROM \"$table\"")
+            if bad.len() != 0 { return (bad, code) }
+        }
+        w.at = 0
+        while w.at < w.toks.len() && w.off() <= close { w.at += 1 }
+        if w.is("WHERE") { return explain_read(x, "SELECT 1 FROM \"$table\" ${w.sql[w.off()..w.sql.len()]}") }
+        return ("", 0i32)
+    }
+    if w.is("TABLE") || w.is("VIEW") {
+        let view = w.is("VIEW")
+        w.at += 1
+        if w.eat("IF") { w.at += 2 }
+        let (_, name) = w.target()
+        if s.table_index(name) is .Some { return ("table $name already exists", 0i32) }
+        if s.view_index(name) is .Some { return ("view $name already exists", 0i32) }
+        if has_index(s, name) { return ("there is already an index named $name", 0i32) }
+        if !view && w.punct('(') {
+            let open = w.off()
+            let close = find_close_paren(w.sql, open)
+            if close >= w.sql.len() { return ("incomplete input", 0i32) }
+            let names: Vec<str> = []
+            for (from, _) in split_items(w.sql, open + 1, close) {
+                let t = lex_at(w.sql, from)
+                if ddl_word_in(w.sql, t, DDL_NAME_WORDS) { continue }
+                let col = span_text(w.sql, t)
+                for n in names { if name_eq(n, col) { return ("duplicate column name: $col", 0i32) } }
+                names.push(col)
+            }
+        }
+        if w.eat("AS") { return explain_read(x, w.sql[w.off()..w.sql.len()].clone()) }
+        return ("", 0i32)
+    }
+    if w.is("TRIGGER") { return (explain_trigger(x, mut w, e), 0i32) }
+    ("", 0i32)
+}
+
+priv fn explain_drop(x: Explain, mut w: Words) -> str {
+    let s = x.schema
+    w.at += 1
+    let kind = w.name()
+    if w.eat("IF") { w.at += 1 }
+    if at_reserved_word(w) { return near_text(w.sql, w.off()) }
+    let (place, name) = w.target()
+    if name.len() == 0 { return "incomplete input" }
+    if name_eq(kind, "TABLE") {
+        if s.view_index(name) is .Some { return "use DROP VIEW to delete view $name" }
+        if !has_table(s, name) { return "no such table: $place$name" }
+        if std.text.starts_with(std.text.ascii_lower_str(name), "sqlite_") { return "table $name may not be dropped" }
+        return ""
+    }
+    if name_eq(kind, "VIEW") {
+        if s.table_index(name) is .Some { return "use DROP TABLE to delete table $name" }
+        return if s.view_index(name) is .None { "no such view: $place$name" } else { "" }
+    }
+    if name_eq(kind, "INDEX") {
+        if !has_index(s, name) { return "no such index: $place$name" }
+        return if std.text.starts_with(name, "sqlite_autoindex_") { "index associated with UNIQUE or PRIMARY KEY constraint cannot be dropped" } else { "" }
+    }
+    if name_eq(kind, "TRIGGER") { return "no such trigger: $place$name" }
+    near_text(w.sql, w.toks[1].off)
+}
+
+priv fn explain_alter(x: Explain, mut w: Words, e: Error) -> str {
+    let s = x.schema
+    w.at = 2
+    let (place, name) = w.target()
+    let .Some(ti) = s.table_index(name) else {
+        if s.fts_index(name) is .Some { return if w.is("RENAME") { "" } else { "virtual tables may not be altered" } }
+        if s.view_index(name) is .None { return "no such table: $place$name" }
+        if w.eat("DROP") { return "cannot drop column from view \"$name\"" }
+        if w.eat("RENAME") { return if w.is("TO") { "view $name may not be altered" } else { "cannot rename columns of view \"$name\"" } }
+        return "Cannot add a column to a view"
+    }
+    let t = s.tables[ti]
+    if w.eat("DROP") {
+        let _ = w.eat("COLUMN")
+        let col = w.name()
+        let .Some(ci) = t.col_index(col) else { return "no such column: \"$col\"" }
+        if t.cols[ci].pk { return "cannot drop PRIMARY KEY column: \"$col\"" }
+        if t.cols.len() == 1 { return "cannot drop column \"$col\": no other columns exist" }
+        if e is .Sql && count_name(t.sql, col) > 1 { return "error in table $name after drop column: no such column: $col" }
+        for ix in s.indexes {
+            if !name_eq(ix.table, name) { continue }
+            if ix.sql.len() == 0 {
+                if index_names_column(t, ix, ci) { return "cannot drop UNIQUE column: \"$col\"" }
+                continue
+            }
+            if mentions_name(ix.sql, col) { return "error in index ${ix.name} after drop column: no such column: $col" }
+        }
+        // Any view that no longer reads.
+        let left = x.schema.clone()
+        if (try left.tables[ti].cols.remove(ci)) is .Err { return "" }
+        for v in s.views {
+            let y = Explain { schema: left.clone(), ctes: [], in_view: true, depth: 0 }
+            let bad = missing_column(y, v.sql, [])
+            if bad.len() != 0 { return "error in view ${v.name} after drop column: $bad" }
+        }
+        if e is .Sql || e is .NotFound { return "error in table $name after drop column: no such column: $col" }
+        return ""
+    }
+    if w.eat("RENAME") {
+        if w.eat("TO") {
+            let to = w.name()
+            if admit_prefix(to, "sqlite_") { return "object name reserved for internal use: $to" }
+            if has_table(s, to) || has_index(s, to) || s.view_index(to) is .Some { return "there is already another table or index with this name: $to" }
+            return ""
+        }
+        let _ = w.eat("COLUMN")
+        let col = w.name()
+        if t.col_index(col) is .None { return "no such column: \"$col\"" }
+        let _ = w.eat("TO")
+        let to = w.name()
+        if t.col_index(to) is .Some && !name_eq(col, to) { return "error in table $name after rename: duplicate column name: $to" }
+        return ""
+    }
+    if w.eat("ADD") {
+        let _ = w.eat("COLUMN")
+        let col = w.name()
+        if t.col_index(col) is .Some { return "duplicate column name: $col" }
+        let null_default = true
+        while w.at < w.toks.len() {
+            if w.is("PRIMARY") { return "Cannot add a PRIMARY KEY column" }
+            if w.is("UNIQUE") { return "Cannot add a UNIQUE column" }
+            if w.is("DEFAULT") { w.at += 1; null_default = w.is("NULL"); continue }
+            if w.is("NOT") {
+                w.at += 1
+                let rest = Words { sql: w.sql.clone(), toks: w.toks.clone(), at: w.at }
+                if null_default && !(rest.skip_to("DEFAULT")) { return "Cannot add a NOT NULL column with default value NULL" }
+            }
+            w.at += 1
+        }
+        return ""
+    }
+    ""
+}
+
+priv fn mentions_name(sql: str, name: str) -> bool { count_name(sql, name) != 0 }
+
+priv fn count_name(sql: str, name: str) -> u64 {
+    let n = 0u64
+    let p = 0u64
+    loop {
+        let t = lex_at(sql, p)
+        if t.kind == TK_END || t.kind == TK_BAD { return n }
+        if is_ident_token(t) && name_eq(span_text(sql, t), name) { n += 1 }
+        p = tok_after(t)
+    }
+}
+
+/// SQLite reads `"word"` as text when nothing has that name. Answers the statement with such
+/// words written as text, or None when it has none, which is known without parsing nearly always.
+priv fn quoted_words_as_text(schema: Schema, sql: str) -> Option<str> {
+    if std.bytes.find_byte(sql, 0, sql.len(), '"') == sql.len() { return .None }
+    let words: Vec<str> = []
+    let p = 0u64
+    let prev = Token { kind: TK_END, off: 0, len: 0 }
+    loop {
+        let t = lex_at(sql, p)
+        if t.kind == TK_END || t.kind == TK_BAD { break }
+        p = tok_after(t)
+        let next = lex_at(sql, p)
+        if t.kind == TK_QUOTED && sql.byte(t.off) == '"' && !tok_punct(sql, prev, '.') && !tok_punct(sql, next, '.') &&
+            !tok_punct(sql, next, '(') && !tok_is(sql, prev, "AS") {
+            let word = span_text(sql, t)
+            let known = has_table(schema, word) || schema.view_index(word) is .Some || count_name(sql, word) != 1
+            for table in schema.tables { if !known && table.col_index(word) is .Some && mentions_name(sql, table.name) { known = true } }
+            if !known { words.push(word) }
+        }
+        prev = t
+    }
+    if words.len() == 0 { return .None }
+    let out = sql.clone()
+    let changed = false
+    for word in words {
+        let (said, _) = explain_failure(schema, out, .NotFound)
+        if said != "no such column: $word" { continue }
+        let q = 0u64
+        loop {
+            let t = lex_at(out, q)
+            if t.kind == TK_END || t.kind == TK_BAD { break }
+            q = tok_after(t)
+            if t.kind == TK_QUOTED && span_text(out, t) == word {
+                out = "${out[0..t.off]}'${std.text.replace(word, "'", "''")}'${out[q..out.len()]}"
+                changed = true
+                break
+            }
+        }
+    }
+    if changed { .Some(out.clone()) } else { .None }
+}
+
+/// The text to run for `sql`, see `quoted_words_as_text`.
+priv fn resolve_quotes(mut s: Session, sql: str) -> Option<str> needs { std.sys.Fs } fails { Error } {
+    if std.bytes.find_byte(sql, 0, sql.len(), '"') == sql.len() { return .None }
+    let t = lex_at(sql, 0)
+    if !is_read(sql, t) && !is_dml(sql, t) { return .None }
+    fresh_catalog(mut s)?
+    let .Some(cat) = s.catalog else { return .None }
+    match quoted_words_as_text(cat.schema, sql) { .Some(text) => .Some(text.clone()), .None => .None }
+}
+
+/// Whether one of the index's keys is the column.
+priv fn index_names_column(t: Table, ix: DbIndex, column: u64) -> bool {
+    for i in 0..ix.layout.keys.len() { if ix.layout.keys[i].column.to_u64() == column { return true } }
+    let _ = t
+    false
+}
+
+/// SQLite's message for `sql`, which failed with `e`, and its extended code when it has one of its own.
+@cold
+priv fn explain_failure(schema: Schema, sql: str, e: Error) -> (str, i32) {
+    if e is .Constraint && !tok_is(sql, lex_at(sql, 0), "CREATE") { return ("", 0i32) }
+    if e is .Io | .Full | .Busy | .Corrupt | .IntegerOverflow | .ResourceLimit { return ("", 0i32) }
+    if (try change_form(sql, default_hash_key())).ok() is .Some(.Some(plain)) { return explain_failure(schema, plain, e) }
+    let w = Words { sql: sql.clone(), toks: words_of(sql), at: 0 }
+    if w.toks.len() == 0 { return ("", 0i32) }
+    let x = Explain { schema: schema.clone(), ctes: [], in_view: false, depth: 0 }
+    if e is .Transaction {
+        if w.is("BEGIN") { return ("cannot start a transaction within a transaction", 0i32) }
+        if w.is("COMMIT") || w.is("END") { return ("cannot commit - no transaction is active", 0i32) }
+        if w.is("ROLLBACK") || w.is("RELEASE") {
+            let named = w.eat("RELEASE") || w.skip_to("TO")
+            if !named { return ("cannot rollback - no transaction is active", 0i32) }
+            let _ = w.eat("TO")
+            let _ = w.eat("SAVEPOINT")
+            return ("no such savepoint: ${w.name()}", 0i32)
+        }
+        return ("", 0i32)
+    }
+    let last = w.toks[w.toks.len() - 1]
+    let text = sql[0..tok_after(last)].clone()
+    let after = lex_at(sql, tok_after(last))
+    if after.kind == TK_BAD { return (near_text(sql, after.off), 0i32) }
+    let read = w.is("SELECT") || w.is("WITH") || w.is("VALUES")
+    let (said, code) = if read { explain_read(x, text) }
+        else if w.is("INSERT") || w.is("REPLACE") || w.is("UPDATE") || w.is("DELETE") { explain_change(x, mut w) }
+        else if w.is("CREATE") { explain_create(x, mut w, e) }
+        else if w.is("DROP") { (explain_drop(x, mut w), 0i32) }
+        else if w.is("ALTER") { (explain_alter(x, mut w, e), 0i32) }
+        else { ("", 0i32) }
+    if said.len() != 0 { return (said, code) }
+    if e is .Sql(at) {
+        if read { return (if mentions_json(text) { "malformed JSON" } else { "" }, 0i32) }
+        if at > 0 || !listed(" insert replace update delete create drop alter pragma begin commit end rollback savepoint release vacuum analyze reindex attach detach explain ", raw_text(sql, w.toks[0])) {
+            return (near_text(text, at), 0i32)
+        }
+    }
+    ("", 0i32)
+}
+
+priv fn mentions_json(sql: str) -> bool { std.text.contains(std.text.ascii_lower_str(sql), "json") || std.text.contains(sql, "->") }
+
+/// Puts SQLite's words for a statement that failed on the pager, unless the failure already has its text.
+@cold
+priv fn word_failure(mut s: Session, sql: str, e: Error) {
+    if s.pager.err_text.len() != 0 { return }
+    if e is .Sql(at) && at == MATCH_AT { set_err_text(mut s.pager, "unable to use function MATCH in the requested context"); return }
+    let .Some(cat) = s.catalog else { return }
+    let (text, code) = explain_failure(cat.schema, sql, e)
+    if text.len() == 0 { return }
+    if code != 0 { s.pager.err_ext = code }
+    // A name that is taken is an ordinary error to SQLite, not a constraint.
+    if e is .Constraint { s.pager.err_ext = 0; s.pager.err_primary = ABI_SQL }
+    set_err_text(mut s.pager, text)
+}

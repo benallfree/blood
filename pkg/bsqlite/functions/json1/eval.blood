@@ -322,6 +322,30 @@ priv fn eval_json(q: Query, row: RowView, f: JsonFn, args: [ExprId], mut tmp: st
         }
         return Val.Int(0)
     }
+    if f is .JsonHasValue {
+        let x: Val = arg_at(q, row, args, 0, mut tmp)?
+        let doc: Val = arg_at(q, row, args, 1, mut tmp)?
+        let rel = j_tvf_eval(.JsonEach, [owned_of(doc, row.buf(q, tmp))], false, false, MAX_RETAINED)?
+        if rel.rows.len() == 0 { return Val.Int(0) }
+        if x is .Null { return Val.Null }
+        let aff: Affinity = q.facts[args[0].raw].aff
+        let coll: Collation = expr_coll(q, args[0])
+        let unknown: bool = false
+        let mark: u64 = tmp.len()
+        for r in rel.rows {
+            tmp.truncate(mark)
+            // The columns are rowid, key, value.
+            let item: Val = match r.vals[2] {
+                .Null => { unknown = true; continue }
+                .Int(n) => .Int(n),
+                .Real(f) => .Real(f),
+                .Text(t) => computed(t.view_of(), true, mut tmp)?,
+                .Blob(b) => computed(b.view_of(), false, mut tmp)?,
+            }
+            if compare(x, aff, item, .None, coll, row.buf(q, tmp)) is .Some(.Equal) { return Val.Int(1) }
+        }
+        return if unknown { Val.Null } else { Val.Int(0) }
+    }
     if f is .JsonErrorPosition {
         let x: Val = arg_at(q, row, args, 0, mut tmp)?
         if x is .Null { return Val.Null }

@@ -590,7 +590,7 @@ priv fn statement_with_key(sql: str, params: [OwnedVal], hash_key: std.crypto.Si
 /// Precondition: `s` was loaded or constructed with the same `hash_key`.
 priv fn dispatch_with_key(mut p: Pager, s: Schema, sql: str, params: [OwnedVal], mode: Run, hash_key: std.crypto.SipKey, mut rel: Relation, mut out: Output) -> Outcome needs { std.sys.Fs } fails { Error } {
     let q = statement_with_key(sql, params, hash_key)?
-    let env: Scope = Scope { tables: [], retained: 0, statements: 0, params, hash_key }
+    let env: Scope = Scope { tables: [], retained: p.retained_base, statements: 0, params, hash_key }
     run_query(mut p, mut q, s, mut env, mode, mut rel, mut out)?
 }
 
@@ -681,7 +681,7 @@ priv fn typed_query(mut db: Database, sql: str, params: [OwnedVal], mut rel: Rel
     let q = statement_with_key(sql, params, db.session.hash_key)?
     let remember = params.len > 0 && sql.len <= 4096 && q.sources.len() == 1 && q.sources[0].sql.len == 0 &&
         q.ctes.len() == 0 && q.arms.len() == 0 && q.subqueries.len() == 0
-    let env = Scope { tables: [], retained: 0, statements: 0, params, hash_key: db.session.hash_key }
+    let env = Scope { tables: [], retained: db.session.pager.retained_base, statements: 0, params, hash_key: db.session.hash_key }
     let result = run_query(mut db.session.pager, mut q, cat.schema, mut env, Run { destination: .Typed, trusted_indexes: db.session.trusted }, mut rel, mut out)?
     if db.session.pager.fast_paths && remember && (result.plan is .RowidSeek || result.plan is .RowidRange) {
         // The answer is already complete. A plan that cannot be built

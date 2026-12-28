@@ -1,0 +1,118 @@
+namespace bsqlite
+
+// An index key that is an expression becomes a hidden VIRTUAL generated column
+// at the end of the table's columns. The row writer then computes, compares and
+// maintains it like any other generated column. The column's name can't be
+// written in SQL and `.Internal` keeps it out of name lookup and `*`.
+
+priv struct IndexTerm {
+    /// The key's column, or None for an expression.
+    priv column: Option<u32>,
+    /// The expression's text and where it starts and ends in the statement.
+    priv text: str,
+    priv from: u64,
+    priv to: u64,
+    priv coll: Option<Collation>,
+    priv desc: bool,
+}
+
+priv fn is_index_expr(c: ColSpec) -> bool { c.visibility is .Internal && c.generated_virtual }
+
+/// How many of the table's columns its CREATE TABLE declares. The hidden ones follow them.
+priv fn declared_cols(t: Table) -> u64 {
+    let n = t.cols.len()
+    while n > 0 && is_index_expr(t.cols[n - 1]) { n -= 1 }
+    n
+}
+
+/// Split one item of an index's key list into its expression, COLLATE and direction.
+priv fn index_term(b: [u8], item: (u64, u64), t: Table) -> IndexTerm fails { Error } {
+    let toks: Vec<Token> = []
+    let at = item.0
+    while at < item.1 {
+        let tok = lex_at(b, at)
+        if tok.kind == TK_END || tok.off >= item.1 { break }
+        if tok.kind == TK_BAD { fail Error.Sql { at: tok.off } }
+        toks.push(tok)
+        at = tok_after(tok)
+    }
+    let n = toks.len()
+    let desc = false
+    if n > 1 && (tok_is(b, toks[n - 1], "ASC") || tok_is(b, toks[n - 1], "DESC")) {
+        desc = tok_is(b, toks[n - 1], "DESC")
+        n -= 1
+    }
+    let coll: Option<Collation> = .None
+    if n > 2 && tok_is(b, toks[n - 2], "COLLATE") && is_ident_token(toks[n - 1]) {
+        let c = collation(span_text(b, toks[n - 1]))
+        if c is .Unknown { fail Error.Unsupported }
+        coll = .Some(c)
+        n -= 2
+    }
+    if n == 0 { fail Error.Sql { at: item.1 } }
+    if n == 1 && (toks[0].kind == TK_STR || index_column_token(b, toks[0])) {
+        if t.col_index(span_text(b, toks[0])) is .Some(ci) {
+            return IndexTerm { column: .Some(ci.to_u32()), text: "", from: toks[0].off, to: tok_after(toks[0]), coll, desc }
+        }
+        // TRUE, FALSE and a "word" that names no column are constants. Any other single word must name a column.
+        let constant = tok_is(b, toks[0], "TRUE") || tok_is(b, toks[0], "FALSE") || (toks[0].kind == TK_QUOTED && b[toks[0].off] == '"')
+        if !constant { fail Error.Sql { at: toks[0].off } }
+    }
+    let end = tok_after(toks[n - 1])
+    let text = raw_text(b, Token { kind: TK_IDENT, off: toks[0].off, len: end - toks[0].off })
+    IndexTerm { column: .None, text, from: toks[0].off, to: end, coll, desc }
+}
+
+/// The key list of a CREATE INDEX statement.
+priv fn index_items(b: [u8]) -> Vec<(u64, u64)> fails { Error } {
+    let .Some(open) = find_open_paren(b, 0) else { fail Error.Sql { at: b.len() } }
+    match split_paren_items(b, open, 2_000) {
+        .Items { items, .. } => items,
+        .TooMany => fail Error.Unsupported,
+        .Unclosed => fail Error.Sql { at: open },
+    }
+}
+
+/// The hidden column of `t` that computes `text`.
+priv fn index_expr_column(t: Table, text: str) -> Option<u32> {
+    for i in 0..t.cols.len() {
+        if is_index_expr(t.cols[i]) && t.cols[i].generated_expr == text { return .Some(i.to_u32()) }
+    }
+    .None
+}
+
+/// The hidden columns the index `sql` needs that `t` doesn't have yet.
+priv fn missing_index_columns(t: Table, sql: str) -> Vec<ColSpec> fails { Error } {
+    let out: Vec<ColSpec> = []
+    for item in index_items(sql)? {
+        let term = index_term(sql, item, t)?
+        if term.column is .Some || index_expr_column(t, term.text) is .Some { continue }
+        let dup = for c in out { if c.generated_expr == term.text { break true } } else { false }
+        if dup { continue }
+        let q = bind_schema_expr(t, term.text)?
+        out.push(ColSpec {
+            name: "\u{1}${t.cols.len() + out.len()}", decl: "", affinity: .None, visibility: .Internal, pk: false,
+            integer_pk: false, not_null: false, slot: -1, dflt: .None, generated: true, generated_expr: term.text.clone(),
+            generated_virtual: true, coll: expr_coll(q, q.cols[0].expr),
+        })
+    }
+    out
+}
+
+/// Add the hidden columns index `sql` needs. Answers how many were added.
+priv fn add_index_columns(mut t: Table, sql: str) -> u64 fails { Error } {
+    let more = missing_index_columns(t, sql)?
+    let n = more.len()
+    if n == 0 { return 0 }
+    t.cols.append_move(move more)
+    populate_generated(mut t)?
+    n
+}
+
+/// `add_index_columns` with the writer's per-column rules kept in step.
+priv fn add_index_rules(mut t: Table, sql: str, mut required: Vec<bool>, mut strict: Vec<StrictClass>) fails { Error } {
+    for _ in 0..add_index_columns(mut t, sql)? {
+        required.push(false)
+        if strict.len() != 0 { strict.push(.Any) }
+    }
+}

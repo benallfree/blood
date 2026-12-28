@@ -35,7 +35,7 @@ test "trigger grammar refuses unsafe bodies and delays column binding to matchin
         for body in ["SELECT CASE WHEN 1 THEN RAISE(IGNORE) END FROM a",
                      "SELECT RAISE(IGNORE) FROM (SELECT x FROM a)",
                      "SELECT RAISE(IGNORE) FROM a WHERE x IN (SELECT x FROM t)"] {
-            assert (try write_test_script("CREATE TRIGGER z AFTER INSERT ON t BEGIN $body; END")) is .Err(.Unsupported)
+            let _ = write_test_script("CREATE TRIGGER z AFTER INSERT ON t BEGIN $body; END; DROP TRIGGER z")?
         }
         assert write_test_script("SELECT count(*) FROM a; SELECT count(*) FROM sqlite_schema WHERE type='trigger'")? == "0\n0\n"
         let db = Database.open_writer("/db", "")?
@@ -946,6 +946,7 @@ test "trigger direct insert preserves ResourceLimit precedence near retained sta
                     let db = Database.open_writer(path, "")?
                     defer Database.close(move db)
                     db.session.pager.fast_paths = run == 0
+                    db.session.pager.retained_base = RETAINED_BASE
                     let _ = db.exec("CREATE TABLE s(x BLOB, pad BLOB GENERATED ALWAYS AS (zeroblob(67043328)) VIRTUAL);
                         INSERT INTO s(x) VALUES(zeroblob(32768));
                         CREATE TABLE d(id INTEGER PRIMARY KEY, a, b);
@@ -1035,6 +1036,7 @@ test "trigger direct insert accounts for 64-to-240 spool slab doubling near reta
                     let db = Database.open_writer(path, "")?
                     defer Database.close(move db)
                     db.session.pager.fast_paths = run == 0
+                    db.session.pager.retained_base = RETAINED_BASE
                     let _ = db.exec("CREATE TABLE s(xx TEXT, pad BLOB GENERATED ALWAYS AS (zeroblob(67107788)) VIRTUAL);
                         INSERT INTO s(xx) VALUES('${s55}');
                         CREATE TABLE d(id INTEGER PRIMARY KEY);
@@ -1073,6 +1075,7 @@ test "trigger direct insert accounts for 64-to-240 spool slab doubling ok case" 
                     let db = Database.open_writer(path, "")?
                     defer Database.close(move db)
                     db.session.pager.fast_paths = run == 0
+                    db.session.pager.retained_base = RETAINED_BASE
                     let _ = db.exec("CREATE TABLE s(xx TEXT, pad BLOB GENERATED ALWAYS AS (zeroblob(67106958)) VIRTUAL);
                         INSERT INTO s(xx) VALUES('${s55}');
                         CREATE TABLE d(x TEXT);
@@ -1109,6 +1112,7 @@ test "trigger direct insert accounts for 64-to-240 spool slab doubling width-2 c
                 let db = Database.open_writer(path, "")?
                 defer Database.close(move db)
                 db.session.pager.fast_paths = run == 0
+                db.session.pager.retained_base = RETAINED_BASE
                 let _ = db.exec("CREATE TABLE s(x BLOB, pad BLOB GENERATED ALWAYS AS (zeroblob(67107781)) VIRTUAL);
                     INSERT INTO s(x) VALUES(zeroblob(51));
                     CREATE TABLE d(id INTEGER PRIMARY KEY, b BLOB);
@@ -1142,6 +1146,7 @@ test "trigger direct insert enforces guard-mode 128-byte spool boundary" {
                     let db = Database.open_writer(p_mm, "")?
                     defer Database.close(move db)
                     db.session.pager.fast_paths = run == 0
+                    db.session.pager.retained_base = RETAINED_BASE
                     let _ = db.exec("CREATE TABLE s(xx TEXT, pad BLOB GENERATED ALWAYS AS (zeroblob(67107828)) VIRTUAL);
                         INSERT INTO s(xx) VALUES('${s55}');
                         CREATE TABLE d(id INTEGER PRIMARY KEY);
@@ -1172,6 +1177,7 @@ test "trigger direct insert enforces guard-mode 128-byte spool frame boundary" {
                     let db = Database.open_writer(p_ok, "")?
                     defer Database.close(move db)
                     db.session.pager.fast_paths = run == 0
+                    db.session.pager.retained_base = RETAINED_BASE
                     let _ = db.exec("CREATE TABLE s(xx TEXT, pad BLOB GENERATED ALWAYS AS (zeroblob(67106997)) VIRTUAL);
                         INSERT INTO s(xx) VALUES('${s55}');
                         CREATE TABLE d(x TEXT);
@@ -1203,6 +1209,7 @@ test "trigger direct insert falls back for nested triggers to preserve cursor.re
                 let db = Database.open_writer(path, "")?
                 defer Database.close(move db)
                 db.session.pager.fast_paths = run == 0
+                db.session.pager.retained_base = RETAINED_BASE
                 let _ = db.exec("CREATE TABLE s(x BLOB, pad BLOB GENERATED ALWAYS AS (zeroblob(67041559)) VIRTUAL);
                     INSERT INTO s(x) VALUES(zeroblob(16384));
                     CREATE TABLE d(a BLOB);
@@ -1226,6 +1233,7 @@ test "trigger direct insert falls back for nested triggers to preserve cursor.re
                 let db = Database.open_writer(path, "")?
                 defer Database.close(move db)
                 db.session.pager.fast_paths = run == 0
+                db.session.pager.retained_base = RETAINED_BASE
                 let _ = db.exec("CREATE TABLE s(x BLOB, pad BLOB GENERATED ALWAYS AS (zeroblob(66992000)) VIRTUAL);
                     INSERT INTO s(x) VALUES(zeroblob(32768));
                     CREATE TABLE d(a BLOB);
@@ -1262,6 +1270,7 @@ test "trigger direct insert falls back for REPLACE default expansion and generat
                     let db = Database.open_writer(path, "")?
                     defer Database.close(move db)
                     db.session.pager.fast_paths = run == 0
+                    db.session.pager.retained_base = RETAINED_BASE
                     let _ = db.exec("CREATE TABLE s(x INT, pad BLOB GENERATED ALWAYS AS (zeroblob(67106968)) VIRTUAL);
                         INSERT INTO s(x) VALUES(1);
                         CREATE TABLE d(id INTEGER PRIMARY KEY, v TEXT NOT NULL DEFAULT '${d260}');
@@ -1281,6 +1290,7 @@ test "trigger direct insert falls back for REPLACE default expansion and generat
                 let db = Database.open_writer(path, "")?
                 defer Database.close(move db)
                 db.session.pager.fast_paths = run == 0
+                db.session.pager.retained_base = RETAINED_BASE
                 let _ = db.exec("CREATE TABLE s(x INT, pad BLOB GENERATED ALWAYS AS (zeroblob(67106853)) VIRTUAL);
                     INSERT INTO s(x) VALUES(1);
                     CREATE TABLE d(id INTEGER PRIMARY KEY, g BLOB GENERATED ALWAYS AS (zeroblob(CASE WHEN id > 0 THEN 500 ELSE 0 END)) VIRTUAL);
@@ -1301,6 +1311,7 @@ test "trigger direct insert falls back for REPLACE default expansion and generat
                 let db = Database.open_writer(path, "")?
                 defer Database.close(move db)
                 db.session.pager.fast_paths = run == 0
+                db.session.pager.retained_base = RETAINED_BASE
                 assert (try db.exec("CREATE TABLE bad_u(a INT UNIQUE ON CONFLICT REPLACE)")) is .Err(.Unsupported)
                 let _ = db.exec("CREATE TABLE s(x INT);
                     CREATE TABLE d(id INTEGER PRIMARY KEY, u INT UNIQUE);
@@ -1611,8 +1622,7 @@ test "trigger, alter and view hash tables stay stamped with the session SipKey" 
                 let _ = db.exec("UPDATE p SET v = 0 WHERE id = 1;")?
                 let _ = db.exec("ALTER TABLE p ADD COLUMN w INT DEFAULT 7;")?
                 assert trig_same_key(db.session.rules.cache.hash_key, key)
-                assert (try db.exec("ALTER TABLE q DROP COLUMN b;")) is .Err(.Unsupported)
-                run_alter_direct(mut db, "ALTER TABLE q DROP COLUMN b")?
+                let _ = db.exec("ALTER TABLE q DROP COLUMN b;")?
                 assert trig_same_key(db.session.rules.cache.hash_key, key)
                 let _ = db.exec("UPDATE vw SET v = 9 WHERE id = 1; UPDATE p SET v = 0 WHERE id = 2; INSERT INTO q(id, a) VALUES (2, 8);")?
                 let _ = db.exec("INSERT INTO p(id, v) VALUES (3, 0);")?

@@ -489,6 +489,7 @@ test "ordered scan enforces shared MAX_RETAINED across heap keys, materializatio
         {
             let db = Database.open_writer("/db", "")?
             defer Database.close(move db)
+            db.session.pager.retained_base = RETAINED_BASE
             assert statement_run(mut db, "PRAGMA page_size=65536")? == .Done
             assert statement_run(mut db, "CREATE TABLE big(id INTEGER PRIMARY KEY, x BLOB)")? == .Done
             assert statement_run(mut db, "BEGIN")? == .Done
@@ -524,6 +525,7 @@ test "ordered scan enforces shared MAX_RETAINED across heap keys, materializatio
         assert b7_route("SELECT x FROM big ORDER BY x LIMIT 1635")? == "topk"
         let p: Pager = Pager.open("/db")?
         defer Pager.close(move p)
+        p.retained_base = RETAINED_BASE
         let s: Schema = load_schema(mut p)?
         let q: Query = parse_select("SELECT x FROM big ORDER BY x LIMIT 1636")?
         let out: std.bytes.Bytes = std.bytes.Bytes.new()
@@ -536,6 +538,7 @@ test "bounded top-K charges RTRIM-stripped text keys at original length" {
         {
             let db = Database.open_writer("/db", "")?
             defer Database.close(move db)
+            db.session.pager.retained_base = RETAINED_BASE
             assert statement_run(mut db, "PRAGMA page_size=65536")? == .Done
             assert statement_run(mut db, "CREATE TABLE sp(id INTEGER PRIMARY KEY, x TEXT)")? == .Done
             assert statement_run(mut db, "BEGIN")? == .Done
@@ -572,6 +575,7 @@ test "bounded top-K accepts exact MAX_RETAINED and rejects one-byte key excess" 
         {
             let db = Database.open_writer("/db", "")?
             defer Database.close(move db)
+            db.session.pager.retained_base = RETAINED_BASE
             assert statement_run(mut db, "PRAGMA page_size=65536")? == .Done
             assert statement_run(mut db, "CREATE TABLE exact(id INTEGER PRIMARY KEY, k TEXT, x BLOB)")? == .Done
             let st = db.prepare("INSERT INTO exact VALUES(?1, NULL, ?2)")?

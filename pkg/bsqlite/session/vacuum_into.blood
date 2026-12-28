@@ -1,0 +1,58 @@
+namespace bsqlite
+
+priv const VACUUM_COPY_BYTES: u64 = 1_048_576
+
+/// VACUUM INTO: copy the snapshot this connection reads into a new file, then compact that file.
+/// The source is only read, so its writers carry on meanwhile. The copy is a rollback-journal
+/// database, as SQLite's is, whatever the source's mode.
+priv fn vacuum_into(mut s: Session, path: str) needs { std.sys.Fs } fails { Error } {
+    if in_transaction(s.pager) {
+        set_err_text(mut s.pager, "cannot VACUUM from within a transaction")
+        fail Error.Sql { at: 0 }
+    }
+    let there = regular_stat(path)?
+    if there is .Some(st) && st.len != 0 {
+        set_err_text(mut s.pager, "output file already exists")
+        fail Error.Sql { at: 0 }
+    }
+    ensure_fresh_session(mut s)?
+    defer { release_session_locks(mut s) }
+    let fd = try { std.sys.Fs.open(path, if there is .Some { .ReadWrite } else { .CreateNew })? } catch { e => fail io_to_err(e) }
+    let copied = try copy_snapshot(mut s.pager, fd)
+    std.sys.close_quiet(move fd)
+    if copied is .Err(e) {
+        let _ = try std.sys.Fs.remove(path)
+        fail e
+    }
+    if copied is .Ok(0) { return }
+    let out = Database.open_writer_trusted(path, "")?
+    let packed = try out.exec("VACUUM")
+    out.close()
+    if packed is .Err(e) { fail e }
+}
+
+/// Write every page of the pager's snapshot to `fd`. Answers the page count.
+priv fn copy_snapshot(mut p: Pager, fd: std.os.Fd) -> u64 needs { std.sys.Fs } fails { Error } {
+    let pages = page_count(p)
+    let size = p.pool.geometry.size
+    let page = std.bytes.Bytes.with_capacity(size)
+    let buf = std.bytes.Bytes.with_capacity(VACUUM_COPY_BYTES + size)
+    let zeros: Vec<u8> = Vec.filled(size, 0u8)
+    for n in 1..pages + 1 {
+        if n == lock_page(p.pool.geometry) { buf.push_bytes(zeros.view_of()) } else {
+            let _ = page_into(mut p, n.to_u32(), mut page)?
+            let bytes = page.view_of()
+            if n == 1 {
+                // Bytes 18 and 19 choose the journal: 1 is a rollback journal, 2 is WAL.
+                buf.push_bytes(bytes[0..18])
+                buf.push_bytes([1u8, 1u8])
+                buf.push_bytes(bytes[20..size])
+            } else { buf.push_bytes(bytes[0..size]) }
+        }
+        if buf.len() >= VACUUM_COPY_BYTES || n == pages {
+            try { std.sys.Fs.write_all(fd, buf.view_of())? } catch { e => fail io_to_err(e) }
+            buf.clear()
+        }
+    }
+    pages
+}

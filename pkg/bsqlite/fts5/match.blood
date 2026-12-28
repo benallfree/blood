@@ -1,0 +1,607 @@
+/// Finds the rows an FTS5 query matches and where in them its phrases are.
+namespace bsqlite
+
+/// The rows a query matches, in rowid order, and what the auxiliary functions need about them.
+priv struct FtsMatchResult {
+    priv ids: Vec<i64> = [],
+    priv places: Option<FtsPlaces> = .None,
+    priv retained: u64 = 0,
+}
+
+/// Where each phrase of a query is, for the rows the query matches.
+priv struct FtsPlaces {
+    priv phrases: Vec<FtsPhrase>,
+    /// Per phrase the number of rows of the table that have it, matched or not.
+    priv n_hit: Vec<u64>,
+    /// Per phrase its places as `(column << 32) | position`, only where it counts for the match.
+    /// Without full detail the places are empty and come from the row's text.
+    priv hits: Vec<Vec<FtsTokenHit>>,
+}
+
+priv struct FtsEval {
+    priv ids: Vec<Vec<i64>>,
+    priv n_hit: Vec<u64>,
+    priv hits: Vec<Vec<FtsTokenHit>>,
+    priv retained: u64,
+}
+
+priv fn fts_cmp_hit(a: FtsTokenHit, b: FtsTokenHit) -> std.Ordering { a.rowid.cmp(b.rowid) }
+priv fn fts_cmp_u64(a: u64, b: u64) -> std.Ordering { a.cmp(b) }
+
+priv fn fts_phrase_cols(ph: FtsPhrase) -> FtsCols {
+    match ph.cols { .Some(list) => .Only(list.view_of()), .None => .Any }
+}
+
+priv fn fts_lookup_token(
+    mut p: Pager,
+    sh: FtsShadows,
+    segs: [FtsSeg],
+    key: [u8],
+    is_prefix: bool,
+    cols: FtsCols,
+    want_pos: bool,
+    mut d: Decode,
+) -> Vec<FtsTokenHit> needs { std.sys.Fs } fails { Error } {
+    let keep_pos = want_pos || cols is .Only
+    let raw: Vec<FtsRawPosting> = []
+    let retained: u64 = 0
+    let si: u64 = 0
+    while si < segs.len {
+        fts_scan_segment(mut p, sh, segs[si], si.to_u32(), key, is_prefix, keep_pos, mut retained, mut raw, mut d)?
+        si += 1
+    }
+    if raw.len() == 0 { return [] }
+    raw.sort_by(fts_cmp_raw)
+    let hits: Vec<FtsTokenHit> = []
+    let has_prev = false
+    let prev_term: Vec<u8> = []
+    let prev_rowid: i64 = 0
+    for r in move raw {
+        let same_key = has_prev && r.rowid == prev_rowid &&
+            (std.slice.cmp<u8>(r.term.view_of(), prev_term.view_of()) is .Equal)
+        if same_key { continue }
+        has_prev = true
+        prev_term = r.term
+        prev_rowid = r.rowid
+        // In FTS5 v4, bit 0 marks an override/delete of older segments; an entry
+        // is live whenever its position list is non-empty (e.g. merged UPDATEs).
+        if !r.has_pos { continue }
+        let positions: Vec<u64> = []
+        if keep_pos {
+            let ok = fts_decode_poslist(r.poslist.view_of(), sh.detail, cols, want_pos, mut retained, mut positions)?
+            if !ok { continue }
+        }
+        charge(mut retained, 48)?
+        if retained > MAX_RETAINED { fail Error.ResourceLimit }
+        hits.push(FtsTokenHit { rowid: r.rowid, positions })
+    }
+    if hits.len() <= 1 { return hits }
+    hits.sort_by(fts_cmp_hit)
+    let merged: Vec<FtsTokenHit> = []
+    for h in move hits {
+        if merged.len() > 0 && merged[merged.len() - 1].rowid == h.rowid {
+            if want_pos {
+                for ps in h.positions { merged[merged.len() - 1].positions.push(ps) }
+            }
+        } else {
+            merged.push(move h)
+        }
+    }
+    if want_pos {
+        let mi: u64 = 0
+        while mi < merged.len() {
+            merged[mi].positions.sort_by(fts_cmp_u64)
+            mi += 1
+        }
+    }
+    merged
+}
+
+@derive(Copy)
+priv enum CursorStep { Next, SkipTerm }
+
+/// Check `other_bytes + hold + tomb_ret <= MAX_RETAINED` and return `(base, budget)`
+/// where `base = other_bytes + hold` and `budget = base + tomb_ret`.
+priv fn cursor_step_budget(other_bytes: u64, hold: u64, tomb_ret: u64) -> (u64, u64) fails { Error } {
+    let base = 0u64
+    charge(mut base, other_bytes)?
+    charge(mut base, hold)?
+    let budget = base
+    charge(mut budget, tomb_ret)?
+    (base, budget)
+}
+
+/// Advance or skip one cursor while keeping `cursor_bytes` and `tomb_ret` exact
+/// without rescanning sibling cursors.
+priv fn step_bounded_cursor(
+    mut p: Pager,
+    sh: FtsShadows,
+    mut sc: FtsSegCursor,
+    bound: TermBound,
+    pos_mode: PoslistMode,
+    step: CursorStep,
+    hold: u64,
+    mut cursor_bytes: u64,
+    mut tomb_ret: u64,
+    mut d: Decode,
+) needs { std.sys.Fs } fails { Error } {
+    let other = cursor_bytes - fts_sc_bytes(sc)
+    let (base, budget) = cursor_step_budget(other, hold, tomb_ret)?
+    match step {
+        .Next => fts_sc_next(mut p, sh, mut sc, bound, pos_mode, mut budget, mut d)?,
+        .SkipTerm => skip_segment_term(mut p, sh, mut sc, bound, pos_mode, mut budget, mut d)?,
+    }
+    let next_tomb = budget - base
+    let next_self = fts_sc_bytes(sc)
+    let used = budget
+    charge(mut used, next_self)?
+    tomb_ret = next_tomb
+    cursor_bytes = other + next_self
+}
+
+/// Merge `pending` into the sorted, distinct `best` vector, keeping at most
+/// the `cap` smallest rowids. `live_bytes` counts all currently retained
+/// memory, including `best` and `pending` before deduplication.
+priv fn merge_pending_ids(mut best: Vec<i64>, mut pending: Vec<i64>, cap: u64, live_bytes: u64) fails { Error } {
+    if pending.len() == 0 { return }
+    let drop_buf = pending.len() > 8_192
+    pending.sort_unstable()
+    pending.dedup()
+    if best.len() == 0 {
+        if pending.len() > cap { pending.truncate(cap) }
+        if !drop_buf || pending.len() > pending.cap() / 2 {
+            best = std.mem.replace(mut pending, [])
+            return
+        }
+    }
+    let limit = if best.len() >= cap || pending.len() >= cap - best.len() {
+        cap
+    } else {
+        best.len() + pending.len()
+    }
+    if limit > MAX_RETAINED / 8u64 { fail Error.ResourceLimit }
+    let used = 0u64
+    charge(mut used, live_bytes)?
+    charge(mut used, limit * 8u64)?
+    let merged: Vec<i64> = Vec.with_capacity(limit)
+    let i = 0u64
+    let j = 0u64
+    while merged.len() < cap && (i < best.len() || j < pending.len()) {
+        let next = if i < best.len() && (j >= pending.len() || best[i] <= pending[j]) {
+            let v = best[i]
+            i += 1
+            v
+        } else {
+            let v = pending[j]
+            j += 1
+            v
+        }
+        if merged.len() == 0 || merged[merged.len() - 1] != next {
+            merged.push(next)
+        }
+    }
+    best = move merged
+    if drop_buf { pending = [] } else { pending.clear() }
+}
+
+/// Stream the smallest `cap` live matching rowids for a single exact or prefix
+/// token across `segs` (ordered newest first), stopping once no remaining
+/// posting can beat the current `cap`-th rowid.
+priv fn lookup_token_bounded(
+    mut p: Pager,
+    sh: FtsShadows,
+    segs: [FtsSeg],
+    bound: TermBound,
+    cols: FtsCols,
+    preds: [FtsRowidPred],
+    cap: u64,
+    base_retained: u64,
+    mut d: Decode,
+) -> Vec<i64> needs { std.sys.Fs } fails { Error } {
+    if cap == 0 { return [] }
+    let (lo, hi) = if preds.len() > 0 {
+        let .Some(bounds) = fts_preds_bounds(preds) else { return [] }
+        bounds
+    } else {
+        (std.i64.MIN, std.i64.MAX)
+    }
+    let _ = cursor_step_budget(0, base_retained, 0)?
+    let pos_mode = if cols is .Only { PoslistMode.Keep } else { PoslistMode.Skip }
+    let tomb_ret = 0u64
+    // Live cursor buffers plus Vec<FtsSegCursor> backing-capacity growth.
+    let cursor_bytes = 0u64
+    let cursor_elem = std.mem.size_of<FtsSegCursor>()
+    let cursors: Vec<FtsSegCursor> = []
+    let si = 0u64
+    while si < segs.len() {
+        let (base, budget) = cursor_step_budget(cursor_bytes, base_retained, tomb_ret)?
+        let sc = fts_sc_open(mut p, sh, segs[si], si.to_u32(), bound, pos_mode, mut budget, mut d)?
+        tomb_ret = budget - base
+        if !sc.done {
+            let sc_bytes = fts_sc_bytes(sc)
+            let cap0 = cursors.cap()
+            let .Some(grow) = vec_grow_delta_bytes(cursors.len(), cap0, 1, cursor_elem) else {
+                fail Error.ResourceLimit
+            }
+            let used = budget
+            charge(mut used, sc_bytes)?
+            charge(mut used, grow)?
+            cursors.push(move sc)
+            cursor_bytes += sc_bytes + vec_cap_delta(cap0, cursors.cap(), cursor_elem)
+        }
+        si += 1
+    }
+    let best: Vec<i64> = []
+    let pending: Vec<i64> = []
+    let unused_pos: Vec<u64> = []
+    loop {
+        let pick: Option<u64> = .None
+        let ci = 0u64
+        while ci < cursors.len() {
+            if !cursors[ci].done {
+                match pick {
+                    .None => pick = .Some(ci),
+                    .Some(bi) => if fts_sc_better(cursors[ci], cursors[bi]) { pick = .Some(ci) },
+                }
+            }
+            ci += 1
+        }
+        let .Some(bi) = pick else { break }
+        let win_rowid = cursors[bi].rowid
+        let ids_bytes = (best.len() + pending.len()) * 8u64
+        let past_cap = best.len() == cap && win_rowid >= best[cap - 1]
+        if past_cap || win_rowid > hi {
+            if bound is .Exact { break }
+            let skip_term = cursors[bi].cur_term.clone()
+            let hold = 0u64
+            charge(mut hold, base_retained)?
+            charge(mut hold, ids_bytes)?
+            charge(mut hold, skip_term.len())?
+            let oi = 0u64
+            while oi < cursors.len() {
+                if !cursors[oi].done &&
+                    (std.slice.cmp<u8>(cursors[oi].cur_term.view_of(), skip_term.view_of()) is .Equal) {
+                    step_bounded_cursor(
+                        mut p, sh, mut cursors[oi], bound, pos_mode, .SkipTerm,
+                        hold, mut cursor_bytes, mut tomb_ret, mut d,
+                    )?
+                }
+                oi += 1
+            }
+            continue
+        }
+        let live = cursors[bi].has_pos && win_rowid >= lo
+        if live && (cols is .Only) {
+            let pos_ret = 0u64
+            live = fts_decode_poslist(cursors[bi].poslist.view_of(), sh.detail, cols, false, mut pos_ret, mut unused_pos)?
+        }
+        if live && preds.len() > 0 {
+            live = fts_rowid_matches_preds(win_rowid, preds)
+        }
+        if live {
+            let (_, used) = cursor_step_budget(cursor_bytes, base_retained, tomb_ret)?
+            charge(mut used, ids_bytes)?
+            charge(mut used, 8u64)?
+            if bound is .Exact {
+                best.push(win_rowid)
+                if best.len() == cap { break }
+            } else {
+                pending.push(win_rowid)
+                if pending.len() >= cap {
+                    merge_pending_ids(mut best, mut pending, cap, used)?
+                }
+            }
+        }
+        let win_term = cursors[bi].cur_term.clone()
+        let hold = 0u64
+        charge(mut hold, base_retained)?
+        charge(mut hold, (best.len() + pending.len()) * 8u64)?
+        charge(mut hold, win_term.len())?
+        step_bounded_cursor(
+            mut p, sh, mut cursors[bi], bound, pos_mode, .Next,
+            hold, mut cursor_bytes, mut tomb_ret, mut d,
+        )?
+        let oi = 0u64
+        while oi < cursors.len() {
+            if oi != bi && !cursors[oi].done && cursors[oi].rowid == win_rowid &&
+                (std.slice.cmp<u8>(cursors[oi].cur_term.view_of(), win_term.view_of()) is .Equal) {
+                step_bounded_cursor(
+                    mut p, sh, mut cursors[oi], bound, pos_mode, .Next,
+                    hold, mut cursor_bytes, mut tomb_ret, mut d,
+                )?
+            }
+            oi += 1
+        }
+    }
+    if pending.len() > 0 {
+        let (_, end_used) = cursor_step_budget(cursor_bytes, base_retained, tomb_ret)?
+        charge(mut end_used, (best.len() + pending.len()) * 8u64)?
+        merge_pending_ids(mut best, mut pending, cap, end_used)?
+    }
+    best
+}
+
+/// The rows with a phrase and the positions its first tokens are at.
+priv fn fts_phrase_hits(
+    mut p: Pager, sh: FtsShadows, segs: [FtsSeg], phrase: FtsPhrase, places: bool, mut d: Decode,
+) -> Vec<FtsTokenHit> needs { std.sys.Fs } fails { Error } {
+    let m = phrase.tokens.len()
+    if m == 0 { return [] }
+    let cols = fts_phrase_cols(phrase)
+    let want_pos = m > 1 || places || phrase.first
+    let cur = fts_lookup_token(mut p, sh, segs, phrase.tokens[0].view_of(), phrase.prefixes[0], cols, want_pos, mut d)?
+    let ti: u64 = 1
+    while ti < m && cur.len() > 0 {
+        let nxt = fts_lookup_token(mut p, sh, segs, phrase.tokens[ti].view_of(), phrase.prefixes[ti], cols, true, mut d)?
+        let joined: Vec<FtsTokenHit> = []
+        let a: u64 = 0
+        let b: u64 = 0
+        while a < cur.len() && b < nxt.len() {
+            if cur[a].rowid < nxt[b].rowid { a += 1 }
+            else if cur[a].rowid > nxt[b].rowid { b += 1 }
+            else {
+                let keep: Vec<u64> = []
+                let npos = nxt[b].positions.view_of()
+                let at: u64 = 0
+                for sp in cur[a].positions {
+                    // Positions are below 2^31, so this stays in the column.
+                    while at < npos.len && npos[at] < sp + ti { at += 1 }
+                    if at < npos.len && npos[at] == sp + ti { keep.push(sp) }
+                }
+                if keep.len() > 0 { joined.push(FtsTokenHit { rowid: cur[a].rowid, positions: move keep }) }
+                a += 1
+                b += 1
+            }
+        }
+        cur = move joined
+        ti += 1
+    }
+    if !phrase.first { return cur }
+    let start: Vec<FtsTokenHit> = []
+    for h in move cur {
+        let keep: Vec<u64> = []
+        for sp in h.positions { if (sp & 0xffff_ffffu64) == 0 { keep.push(sp) } }
+        if keep.len() > 0 { start.push(FtsTokenHit { rowid: h.rowid, positions: move keep }) }
+    }
+    start
+}
+
+priv fn fts_intersect_ids(a: [i64], b: [i64]) -> Vec<i64> {
+    let out: Vec<i64> = []
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < a.len && j < b.len {
+        if a[i] < b[j] { i += 1 }
+        else if a[i] > b[j] { j += 1 }
+        else { out.push(a[i]); i += 1; j += 1 }
+    }
+    out
+}
+
+priv fn fts_subtract_ids(a: [i64], b: [i64]) -> Vec<i64> {
+    let out: Vec<i64> = []
+    let j: u64 = 0
+    for id in a {
+        while j < b.len && b[j] < id { j += 1 }
+        if j >= b.len || b[j] != id { out.push(id) }
+    }
+    out
+}
+
+priv fn fts_union_ids(a: [i64], b: [i64]) -> Vec<i64> {
+    let out: Vec<i64> = Vec.with_capacity(std.num.max(a.len, b.len))
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < a.len || j < b.len {
+        if j >= b.len || (i < a.len && a[i] < b[j]) { out.push(a[i]); i += 1 }
+        else {
+            if i < a.len && a[i] == b[j] { i += 1 }
+            out.push(b[j])
+            j += 1
+        }
+    }
+    out
+}
+
+/// One phrase of a NEAR group while its places are walked.
+priv struct FtsNearWalk { priv at: u64, priv out: Vec<u64> }
+
+priv const FTS_NO_PLACE: i64 = 0x4000_0000_0000_0000
+
+priv fn fts_place(positions: Vec<u64>, at: u64) -> i64 { if at < positions.len() { positions[at].to_i64() } else { FTS_NO_PLACE } }
+
+/// Keeps the places where all phrases of a NEAR group are close together. `sizes` are the
+/// phrases' numbers of tokens. An empty answer means the row doesn't match.
+priv fn fts_near_places(places: [Vec<u64>], sizes: [u64], near: i64) -> Vec<Vec<u64>> {
+    let n = places.len
+    let walk: Vec<FtsNearWalk> = []
+    for i in 0..n {
+        if places[i].len() == 0 { return [] }
+        walk.push(FtsNearWalk { at: 0, out: [] })
+    }
+    let ended = false
+    while !ended {
+        // Move the phrases on until all of them are within reach of the last one.
+        let last = fts_place(places[0], walk[0].at)
+        loop {
+            let together = true
+            for i in 0..n {
+                let low = last - sizes[i].to_i64() - near
+                let here = fts_place(places[i], walk[i].at)
+                if here >= low && here <= last { continue }
+                together = false
+                while here < low && !ended {
+                    walk[i].at += 1
+                    if walk[i].at >= places[i].len() { ended = true }
+                    here = fts_place(places[i], walk[i].at)
+                }
+                if ended { break }
+                if here > last { last = here }
+            }
+            if together || ended { break }
+        }
+        if ended { break }
+        for i in 0..n {
+            let here = places[i][walk[i].at]
+            let had = walk[i].out.len()
+            if had == 0 || walk[i].out[had - 1] != here { walk[i].out.push(here) }
+        }
+        let next: u64 = 0
+        for i in 1..n {
+            if fts_place(places[i], walk[i].at + 1) < fts_place(places[next], walk[next].at + 1) { next = i }
+        }
+        walk[next].at += 1
+        if walk[next].at >= places[next].len() { ended = true }
+    }
+    if walk[0].out.len() == 0 { return [] }
+    [w.out.clone() for w in walk]
+}
+
+/// Keeps the hits whose rows are in `ids`. Both are in rowid order.
+priv fn fts_keep_hits(move hits: Vec<FtsTokenHit>, ids: [i64]) -> Vec<FtsTokenHit> {
+    if hits.len() == ids.len { return hits }
+    let out: Vec<FtsTokenHit> = Vec.with_capacity(ids.len)
+    let i: u64 = 0
+    for h in move hits {
+        while i < ids.len && ids[i] < h.rowid { i += 1 }
+        if i < ids.len && ids[i] == h.rowid { out.push(move h) }
+    }
+    out
+}
+
+priv fn fts_eval_near(mut p: Pager, sh: FtsShadows, segs: [FtsSeg], x: FtsExpr, node: FtsNode, places: bool, mut ev: FtsEval, mut d: Decode) -> Vec<i64> needs { std.sys.Fs } fails { Error } {
+    let full = sh.detail is .Full
+    let ids: Vec<i64> = []
+    for k in 0..node.count {
+        let pi = node.first + k
+        let hits = fts_phrase_hits(mut p, sh, segs, x.phrases[pi], full && (places || node.count > 1), mut d)?
+        ev.n_hit[pi] = hits.len()
+        let mine: Vec<i64> = Vec.with_capacity(hits.len())
+        for h in hits { mine.push(h.rowid) }
+        ids = if k == 0 { move mine } else { fts_intersect_ids(ids.view_of(), mine.view_of()) }
+        if ids.len() == 0 { return [] }
+        if places || node.count > 1 {
+            for h in hits { charge(mut ev.retained, 32 + 8 * h.positions.len())? }
+            ev.hits[pi] = move hits
+        }
+    }
+    if node.count == 1 { return ids }
+    for k in 0..node.count {
+        let had = std.mem.replace(mut ev.hits[node.first + k], [])
+        ev.hits[node.first + k] = fts_keep_hits(move had, ids.view_of())
+    }
+    let sizes: Vec<u64> = []
+    for k in 0..node.count { sizes.push(x.phrases[node.first + k].tokens.len()) }
+    let close: Vec<i64> = []
+    for r in 0..ids.len() {
+        let row: Vec<Vec<u64>> = []
+        for k in 0..node.count { row.push(std.mem.replace(mut ev.hits[node.first + k][r].positions, [])) }
+        let kept = fts_near_places(row.view_of(), sizes.view_of(), node.near)
+        if kept.len() == 0 { continue }
+        close.push(ids[r])
+        for k in 0..node.count { ev.hits[node.first + k][r].positions = kept[k].clone() }
+    }
+    for k in 0..node.count {
+        let had = std.mem.replace(mut ev.hits[node.first + k], [])
+        ev.hits[node.first + k] = fts_keep_hits(move had, close.view_of())
+    }
+    close
+}
+
+/// Fills in the rows that node `at` and those below it match.
+priv fn fts_eval_node(mut p: Pager, sh: FtsShadows, segs: [FtsSeg], x: FtsExpr, at: u64, places: bool, mut ev: FtsEval, mut d: Decode) needs { std.sys.Fs } fails { Error } {
+    let node = x.nodes[at]
+    let ids: Vec<i64> = []
+    match node.kind {
+        .Nothing => (),
+        .Near => ids = fts_eval_near(mut p, sh, segs, x, node, places, mut ev, mut d)?,
+        _ => {
+            for i in 0..node.children.len() {
+                let child = node.children[i]
+                fts_eval_node(mut p, sh, segs, x, child, places, mut ev, mut d)?
+                let theirs = ev.ids[child].view_of()
+                ids = if i == 0 { own_ids(theirs) }
+                    else if node.kind == .And { fts_intersect_ids(ids.view_of(), theirs) }
+                    else if node.kind == .Or { fts_union_ids(ids.view_of(), theirs) }
+                    else { fts_subtract_ids(ids.view_of(), theirs) }
+                if ids.len() == 0 && node.kind != .Or { break }
+            }
+        }
+    }
+    charge(mut ev.retained, 8 * ids.len())?
+    ev.ids[at] = move ids
+}
+
+priv fn own_ids(ids: [i64]) -> Vec<i64> {
+    let out: Vec<i64> = Vec.with_capacity(ids.len)
+    for id in ids { out.push(id) }
+    out
+}
+
+/// Leaves the phrases only the hits that count: the phrase's own node and all above it match the row.
+priv fn fts_drop_dead_hits(x: FtsExpr, at: u64, live: [i64], mut ev: FtsEval) {
+    let node = x.nodes[at]
+    match node.kind {
+        .Nothing => (),
+        .Near => for k in 0..node.count {
+            let had = std.mem.replace(mut ev.hits[node.first + k], [])
+            ev.hits[node.first + k] = fts_keep_hits(move had, live)
+        },
+        _ => for i in 0..node.children.len() {
+            let child = node.children[i]
+            let theirs: Vec<i64> = if node.kind == .Not && i != 0 { [] } else { fts_intersect_ids(live, ev.ids[child].view_of()) }
+            fts_drop_dead_hits(x, child, theirs.view_of(), mut ev)
+        },
+    }
+}
+
+/// The segments of the index, newest first.
+priv fn fts_live_segments(st: FtsStruct) -> Vec<FtsSeg> {
+    let segs: Vec<FtsSeg> = []
+    for lvl in st.levels {
+        let k = lvl.segs.len()
+        while k > 0 {
+            k -= 1
+            if lvl.segs[k].pgno_first != 0 && lvl.segs[k].pgno_first <= lvl.segs[k].pgno_last { segs.push(lvl.segs[k]) }
+        }
+    }
+    segs
+}
+
+/// The rows `x` matches. `asc_cap` allows an early stop: only the first so many rowids that pass
+/// `preds` are asked for. It's not used when `places` are wanted, which need whole counts.
+priv fn fts_eval_expr(
+    mut p: Pager, ft: FtsTable, sh: FtsShadows, x: FtsExpr, base_retained: u64,
+    preds: [FtsRowidPred], asc_cap: Option<u64>, places: bool,
+) -> FtsMatchResult needs { std.sys.Fs } fails { Error } {
+    let d = decode_new()
+    let st = fts_read_struct(mut p, sh, mut d)?
+    if (ft.content is .ContentlessDelete) && !st.is_v2 { fail .Corrupt }
+    let segs = fts_live_segments(st)
+    if segs.len() == 0 { return FtsMatchResult {} }
+    let root = x.nodes[x.root]
+    if !places && asc_cap is .Some(cap) && root.kind == .Near && root.count == 1 {
+        let phrase = x.phrases[root.first]
+        if phrase.tokens.len() == 1 && !phrase.first {
+            let key = phrase.tokens[0].view_of()
+            let bound = if phrase.prefixes[0] { TermBound.Prefix(key) } else { TermBound.Exact(key) }
+            return FtsMatchResult {
+                ids: lookup_token_bounded(mut p, sh, segs.view_of(), bound, fts_phrase_cols(phrase), preds, cap, base_retained, mut d)?,
+            }
+        }
+    }
+    let ev = FtsEval {
+        ids: [], n_hit: Vec.filled(x.phrases.len(), 0), hits: [], retained: base_retained,
+    }
+    for _ in 0..x.nodes.len() { ev.ids.push([]) }
+    for _ in 0..x.phrases.len() { ev.hits.push([]) }
+    fts_eval_node(mut p, sh, segs.view_of(), x, x.root, places, mut ev, mut d)?
+    let ids = std.mem.replace(mut ev.ids[x.root], [])
+    if !places || ids.len() == 0 { return FtsMatchResult { ids: move ids } }
+    ev.ids[x.root] = own_ids(ids.view_of())
+    fts_drop_dead_hits(x, x.root, ids.view_of(), mut ev)
+    FtsMatchResult {
+        ids: move ids, retained: ev.retained - base_retained,
+        places: .Some(FtsPlaces { phrases: x.phrases.clone(), n_hit: ev.n_hit.clone(), hits: std.mem.replace(mut ev.hits, []) }),
+    }
+}

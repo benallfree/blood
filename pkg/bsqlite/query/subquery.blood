@@ -1323,7 +1323,7 @@ priv fn order_term_is_const(q: Query, e: ExprId, depth: u32) -> bool {
             true
         }
         .Call(c) => {
-            if c.func is .Core(.Random | .RandomBlob | .Changes | .TotalChanges | .LastInsertRowid | .Bm25 | .FtsBm25) {
+            if c.func is .Core(.Random | .RandomBlob | .Raise | .Changes | .TotalChanges | .LastInsertRowid | .Bm25 | .FtsBm25 | .Highlight | .FtsHighlight | .Snippet | .FtsSnippet) {
                 return false
             }
             if !expr_args_in_bounds(q.args.len(), c.first.to_u64(), c.count.to_u64()) { return false }
@@ -1641,7 +1641,7 @@ priv fn expr_has_nondet(q: Query, e: ExprId, depth: u32) -> bool {
             false
         }
         .Call(c) => {
-            if c.func is .Core(.Random | .RandomBlob | .Bm25) { return true }
+            if c.func is .Core(.Random | .RandomBlob | .Raise | .Bm25 | .Highlight | .Snippet) { return true }
             if !expr_args_in_bounds(q.args.len(), c.first.to_u64(), c.count.to_u64()) { return true }
             for k in 0..c.count.to_u64() { if expr_has_nondet(q, q.args[c.first.to_u64() + k], depth + 1) { return true } }
             false
@@ -1870,7 +1870,7 @@ priv fn sub_needed_in_expr(mut q: Query, row: RowView, e: ExprId, target: ExprId
 
 priv fn query_exprs_nondet(q: Query) -> bool {
     for node in q.exprs {
-        if node.kind is .Call(c) && c.func is .Core(.Random | .RandomBlob) { return true }
+        if node.kind is .Call(c) && c.func is .Core(.Random | .RandomBlob | .Raise) { return true }
     }
     false
 }
@@ -2479,7 +2479,65 @@ priv fn enclosing_sub_slot(q: Query, sub: Subquery, cur: ExprId) -> Option<ExprI
     .None
 }
 
-priv fn sub_needed_for_proj(mut q: Query, row: RowView, target: ExprId, done: [bool], mut tmp: std.bytes.Bytes, mut pinned: Vec<(u32, ExprKind, JsonLit)>) -> SubNeed fails { Error } {
+/// True when `target` is reached from `WHERE` and from no other clause.
+priv fn sub_only_in_filter(q: Query, target: ExprId) -> bool {
+    let .Some(fe) = q.filter else { return false }
+    let root: ExprId = enclosing_sub_target(q, target)
+    if !expr_reaches(q, fe, root, 0) { return false }
+    for src in q.sources {
+        if src.on is .Some(oe) && expr_reaches(q, oe, root, 0) { return false }
+        for ae in src.tvf_args { if expr_reaches(q, ae, root, 0) { return false } }
+    }
+    for c in q.cols { if expr_reaches(q, c.expr, root, 0) { return false } }
+    for e in q.group_by { if expr_reaches(q, e, root, 0) { return false } }
+    if q.having is .Some(he) && expr_reaches(q, he, root, 0) { return false }
+    for ok in q.order { if expr_reaches(q, ok.expr, root, 0) { return false } }
+    for a in q.agg_args {
+        if a.arg is .Some(e) && expr_reaches(q, e, root, 0) { return false }
+        if a.separator is .Some(e) && expr_reaches(q, e, root, 0) { return false }
+        if a.filter is .Some(e) && expr_reaches(q, e, root, 0) { return false }
+    }
+    true
+}
+
+priv fn and_terms(q: Query, e: ExprId, depth: u32, mut out: Vec<ExprId>) {
+    if depth < MAX_EXPR_DEPTH && q.exprs[e.raw].collate is .None && q.exprs[e.raw].kind is .And(a, b) {
+        and_terms(q, a, depth + 1, mut out)
+        and_terms(q, b, depth + 1, mut out)
+        return
+    }
+    out.push(e)
+}
+
+priv fn join_term(mut q: Query, whole: Option<ExprId>, e: ExprId) -> Option<ExprId> {
+    let .Some(prev) = whole else { return .Some(e) }
+    let a: ExprFacts = q.facts[prev.raw]
+    let b: ExprFacts = q.facts[e.raw]
+    let both: ExprId = push_node(mut q, ExprKind.And(prev, e))
+    q.facts.push(ExprFacts { depth: std.num.max(a.depth, b.depth) + 1, need: std.num.max(a.need, b.need) })
+    .Some(both)
+}
+
+/// Move the `WHERE` terms that wait for a per-row subquery to `row_filter`, so index
+/// selection and the scan see only terms whose value is known.
+priv fn split_row_filter(mut q: Query) {
+    let .Some(fe) = q.filter else { return }
+    let roots: Vec<ExprId> = []
+    for sub in q.subqueries { if sub.per_row { roots.push(enclosing_sub_target(q, sub.target)) } }
+    let terms: Vec<ExprId> = []
+    and_terms(q, fe, 0, mut terms)
+    let keep: Option<ExprId> = .None
+    let hold: Option<ExprId> = .None
+    for e in terms {
+        let waits: bool = for r in roots { if expr_reaches(q, e, r, 0) { break true } } else { false }
+        if waits { hold = join_term(mut q, hold, e) } else { keep = join_term(mut q, keep, e) }
+    }
+    if hold is .None { return }
+    q.filter = keep
+    q.row_filter = hold
+}
+
+priv fn sub_needed_for_roots(mut q: Query, row: RowView, roots: [ExprId], target: ExprId, done: [bool], mut tmp: std.bytes.Bytes, mut pinned: Vec<(u32, ExprKind, JsonLit)>) -> SubNeed fails { Error } {
     let chain: Vec<(ExprId, ExprId)> = []
     let cur: ExprId = target
     let steps: u64 = 0
@@ -2496,8 +2554,8 @@ priv fn sub_needed_for_proj(mut q: Query, row: RowView, target: ExprId, done: [b
         steps += 1
     }
     let in_proj: SubNeed = .Skip
-    for ci in 0..q.cols.len() {
-        let rc = sub_needed_in_expr(mut q, row, q.cols[ci].expr, cur, done, mut tmp, mut pinned, 0)?
+    for re in roots {
+        let rc = sub_needed_in_expr(mut q, row, re, cur, done, mut tmp, mut pinned, 0)?
         if rc is .Defer(_) { return rc }
         if rc is .Need { in_proj = .Need; break }
     }
@@ -2538,6 +2596,15 @@ priv fn reset_per_row_state(
 
 priv fn run_correlated_rows(mut p: Pager, mut q: Query, t: TableRef, s: Schema, mut env: Scope, ids: [u64], index: Option<IndexPlan>, mode: Run, mut rel: Relation, mut out: Output) -> Outcome needs { std.sys.Fs } fails { Error } {
     let mat = relation()
+    let hold: Option<ExprId> = q.row_filter
+    q.row_filter = .None
+    let filter_roots: Vec<ExprId> = if hold is .Some(he) { [he] } else { [] }
+    let proj_roots: Vec<ExprId> = []
+    for c in q.cols { proj_roots.push(c.expr) }
+    let in_filter: Vec<bool> = []
+    for sub in q.subqueries {
+        in_filter.push(hold is .Some(he) && expr_reaches(q, he, enclosing_sub_target(q, sub.target), 0))
+    }
     // Compute while q.order is still unpinned so pinning absorbed constants cannot mask subtype stripping.
     let order_strips: bool = order_strips_tvf_subtype(q, t)
     let scan_out: Outcome = {
@@ -2571,7 +2638,7 @@ priv fn run_correlated_rows(mut p: Pager, mut q: Query, t: TableRef, s: Schema, 
             } else { false }
             if hit { break true }
         } else { false }
-        if !q.distinct && !order_uses_per_row {
+        if !q.distinct && !order_uses_per_row && !q.has_agg && hold is .None {
             q_scan.limit = q.limit
             q_scan.offset = q.offset
             if q.order.len() == 0 && q.offset == 0 && q.skip_proj > 0 { q_scan.skip_proj = q.skip_proj }
@@ -2627,6 +2694,7 @@ priv fn run_correlated_rows(mut p: Pager, mut q: Query, t: TableRef, s: Schema, 
     q.defer_filter = .None
     q.stream = false
     let acc = accumulator_with_key(q, mode.header, env.hash_key)
+    count_kept(mut acc, p.retained_base)
     let base_lits = q.lits.len()
     let base_sets = q.sets.len()
     let saved_o = std.mem.replace(mut env.outer, .None)
@@ -2696,15 +2764,20 @@ priv fn run_correlated_rows(mut p: Pager, mut q: Query, t: TableRef, s: Schema, 
             let done: Vec<bool> = Vec.filled(q.subqueries.len(), false)
             let in_stack: Vec<bool> = Vec.filled(q.subqueries.len(), false)
             let stack: Vec<u64> = []
+            let passed: bool = true
             let sub_res = try {
+              // WHERE first: a row that it rejects never runs the projection's subqueries.
+              for filtering in [true, false] {
+                if filtering && hold is .None { continue }
+                if !passed { break }
                 for root_si in 0..q.subqueries.len() {
-                    if !q.subqueries[root_si].per_row || done[root_si] { continue }
+                    if !q.subqueries[root_si].per_row || done[root_si] || in_filter[root_si] != filtering { continue }
                     in_stack[root_si] = true
                     stack.push(root_si)
                     while stack.len() > 0 {
                         let si: u64 = stack[stack.len() - 1]
                         let target = q.subqueries[si].target
-                        let need: SubNeed = sub_needed_for_proj(mut q, rv, target, done.view_of(), mut acc.tmp, mut pinned)?
+                        let need: SubNeed = sub_needed_for_roots(mut q, rv, if filtering { filter_roots.view_of() } else { proj_roots.view_of() }, target, done.view_of(), mut acc.tmp, mut pinned)?
                         if need is .Defer(sj) && sj < done.len() && q.subqueries[sj].per_row && !done[sj] && !in_stack[sj] {
                             in_stack[sj] = true
                             stack.push(sj)
@@ -2755,11 +2828,22 @@ priv fn run_correlated_rows(mut p: Pager, mut q: Query, t: TableRef, s: Schema, 
                 }
                     }
                 }
+                if filtering && hold is .Some(he) {
+                    let _ = pin_absorbed_consts(mut q, he, mut pinned, 0)
+                    acc.tmp.clear()
+                    passed = predicate(q, rv, he, mut acc.tmp)? is .True
+                    acc.tmp.clear()
+                }
+              }
             }
             restore_temp_desc(mut env, move saved_row_td)
             if sub_res is .Err(se) { fail se }
             if env.statements > max_stmts { max_stmts = env.statements }
             if env.spec_work > max_spec { max_spec = env.spec_work }
+            if !passed {
+                reset_per_row_state(mut q, mut env, mut pinned, base_lits, base_sets, mut set_charge, saved_orefs)
+                continue
+            }
             for ci in 0..q.cols.len() { let _ = pin_absorbed_consts(mut q, q.cols[ci].expr, mut pinned, 0) }
             for oi in 0..q.order.len() { let _ = pin_absorbed_consts(mut q, q.order[oi].expr, mut pinned, 0) }
             emit(mut p, q, rv, no_tail(), mut acc, mut out)?

@@ -1054,22 +1054,24 @@ test "dropin json5 line terminators null arg evaluation unicode and soundex pari
     }
 }
 
-test "table-valued functions in FROM fail Unsupported rather than Sql or Corrupt" {
+test "an unknown table-valued function in FROM is a missing table, and json_each takes a schema name" {
     provide { std.sys.MemFs } {
         let db = Database.open_writer("/tvf_err.db", "")?
         defer Database.close(move db)
         let _ = db.exec("CREATE TABLE t(data TEXT)")?
         let _ = db.exec("INSERT INTO t VALUES('{\"content\":[1,2]}')")?
-        assert (try db.exec("SELECT c.value FROM t, generate_series(1, 3) AS c")) is .Err(.Unsupported)
-        assert (try db.exec("SELECT * FROM main.json_each('[1,2]')")) is .Err(.Unsupported)
-        assert (try db.exec("SELECT * FROM temp.json_each('[1,2]')")) is .Err(.Unsupported)
+        assert (try db.exec("SELECT c.value FROM t, generate_series(1, 3) AS c")) is .Err(.NotFound)
+        assert db.session.pager.err_text == "no such table: generate_series"
+        assert connection_int(mut db, "SELECT sum(value) FROM main.json_each('[1,2]')")? == 3
+        assert connection_int(mut db, "SELECT sum(value) FROM temp.json_each('[1,2]')")? == 3
         let view_sql: str = "CREATE VIEW v AS SELECT c.value FROM t, generate_series(1, 3) AS c"
-        assert (try db.exec(view_sql)) is .Err(.Unsupported)
-        // Stored-view admission uses catalog_error(bind_view(sql)); verify it stays Unsupported, not Corrupt.
+        // A view's sources are looked up when it is read, so the view itself is accepted.
+        let _ = db.exec(view_sql)?
+        assert (try db.exec("SELECT * FROM v")) is .Err(.NotFound)
         let admitted: Result<CommonTable, Error> = try {
             Result<CommonTable, Error>.Ok(bind_view(view_sql)?)
         } catch { e => Result<CommonTable, Error>.Err(catalog_error(e)) }
-        assert admitted is .Err(.Unsupported)
+        assert admitted is .Ok
         // Parenthesized subqueries still parse; invalid `AS (` stays a syntax error.
         assert (try db.exec("SELECT * FROM (SELECT 1)")) is .Ok
         assert (try db.exec("SELECT * FROM t AS (a)")) is .Err(.Sql { .. })

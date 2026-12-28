@@ -210,7 +210,7 @@ priv fn join_probe_rowid(mut p: Pager, mut q: Query, t: TableRef, schema: Schema
     if !load_rowid_state(mut p, schema.tables[tidx], scans[sp.source], target, sp.start, mut probes[k], mut tuple)? {
         return false
     }
-    join_step(mut tuple)?
+    join_step(mut p, mut tuple)?
     let matched: bool = if res is .None && sp.on_filters.len() == 0 && sp.post_filters.len() == 0 {
         if k + 1 == steps.len {
             emit_join_row(mut p, q, t, tuple, mut acc, mut out)?
@@ -245,7 +245,7 @@ priv fn join_probe_index(mut p: Pager, mut q: Query, t: TableRef, schema: Schema
             for j in 0..n_hits {
                 if acc.stopped { break }
                 let _ = load_rowid_fast(mut p, table, sscan, rowids[j], sp.start, true, mut probes[k], mut tuple)?
-                join_step(mut tuple)?
+                join_step(mut p, mut tuple)?
                 if join_try_loaded(mut p, mut q, t, schema, env, ids, scans, steps, k, res, mut tuple, mut probes, mut acc, mut out)? {
                     matched = true
                 }
@@ -282,7 +282,7 @@ priv fn join_probe_index(mut p: Pager, mut q: Query, t: TableRef, schema: Schema
         let table: Table = schema.tables[ip.table_idx]
         ps.ic.reopen(p, ip.root, .Some(plan), true, 0)
         while !acc.stopped && step_probe_index(mut p, plan, table, scans[sp.source], sp.start, ip.primary, ip.slots.view_of(), mut ps, mut tuple)? {
-            join_step(mut tuple)?
+            join_step(mut p, mut tuple)?
             if join_try_loaded(mut p, mut q, t, schema, env, ids, scans, steps, k, res, mut tuple, mut probes, mut acc, mut out)? {
                 matched = true
             }
@@ -425,7 +425,7 @@ priv fn join_next_step(mut p: Pager, mut q: Query, t: TableRef, schema: Schema, 
                         let pos: u64 = cur.to_u64()
                         cur = lookup.next[pos]
                         if lookup.keys[pos] != target {
-                            join_step(mut tuple)?
+                            join_step(mut p, mut tuple)?
                             continue
                         }
                         let at: u64 = if lookup.rows.len() > 0 { lookup.rows[pos].to_u64() } else { pos }
@@ -446,7 +446,7 @@ priv fn join_next_step(mut p: Pager, mut q: Query, t: TableRef, schema: Schema, 
                             let pos: u64 = cur.to_u64()
                             cur = lookup.next[pos]
                             if lookup.keys0[pos] != t0 || lookup.keys1[pos] != t1 {
-                                join_step(mut tuple)?
+                                join_step(mut p, mut tuple)?
                                 continue
                             }
                             let at: u64 = if lookup.rows.len() > 0 { lookup.rows[pos].to_u64() } else { pos }

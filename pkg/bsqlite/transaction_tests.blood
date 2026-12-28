@@ -166,7 +166,7 @@ test "transaction: only transaction verbs can report a transaction state error" 
             assert (try write_test_script(sql)) is .Err(.NotFound)
         }
         for sql in ["ATTACH 'other.db' AS other", "DETACH other",
-            "EXPLAIN SELECT 1", "VACUUM INTO 'x'", "ANALYZE", "CREATE VIEW v AS SELECT 1 FROM other.t"] {
+            "EXPLAIN SELECT 1", "CREATE VIEW v AS SELECT 1 FROM other.t"] {
             let refused: bool = try { let _ = write_test_script(sql)?; false } catch { e => e is .Unsupported }
             assert refused
         }
@@ -180,7 +180,7 @@ test "transaction: only transaction verbs can report a transaction state error" 
         }
         assert !std.sys.Fs.exists("/db")?
         assert !std.sys.Fs.exists("/db-wal")?
-        assert write_test_script("CREATE VIEW v AS SELECT 1")? == ""
+        assert write_test_script("CREATE VIEW v AS SELECT 1; ANALYZE")? == ""
         assert write_test_script("SELECT * FROM v")? == "1\n"
     }
 }
@@ -219,13 +219,10 @@ test "transaction: malformed or unsupported pragma queries never emit partial ou
             assert !std.sys.Fs.exists("/db-wal")?
         }
         for sql in [
-            "PRAGMA not_supported",
             "PRAGMA temp.journal_mode",
-            "PRAGMA journal_mode=PERSIST",
-            "PRAGMA synchronous=FAST",
-            "PRAGMA wal_checkpoint(UNKNOWN)",
-            "SELECT 1; PRAGMA not_supported",
-            "PRAGMA journal_mode; PRAGMA wal_checkpoint(UNKNOWN)",
+            "PRAGMA other.journal_mode",
+            "SELECT 1; PRAGMA temp.synchronous",
+            "PRAGMA journal_mode; PRAGMA temp.user_version",
         ] {
             let unsupported: bool = try { let _ = write_test_script(sql)?; false } catch { e => e is .Unsupported }
             assert unsupported
@@ -233,6 +230,11 @@ test "transaction: malformed or unsupported pragma queries never emit partial ou
             assert !std.sys.Fs.exists("/db")?
             assert !std.sys.Fs.exists("/db-wal")?
         }
+        // SQLite answers an unknown PRAGMA with nothing, and an unknown word with a setting it has.
+        assert write_test_script("PRAGMA not_supported; SELECT 1; PRAGMA not_supported")? == "1\n"
+        assert write_test_script("PRAGMA journal_mode=PERSIST; PRAGMA journal_mode=bogus")? == "delete\ndelete\n"
+        assert write_test_script("PRAGMA synchronous=FAST; PRAGMA synchronous")? == "1\n"
+        assert write_test_script("PRAGMA wal_checkpoint(UNKNOWN)")? == "0\t-1\t-1\n"
         assert write_test_script("PRAGMA synchronous; PRAGMA main.wal_autocheckpoint")? == "2\n1000\n"
         assert !std.sys.Fs.exists("/db")?
         assert write_test_script("PRAGMA synchronous; PRAGMA synchronous=1; PRAGMA synchronous")? == "2\n1\n"

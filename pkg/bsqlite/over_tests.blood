@@ -519,6 +519,7 @@ test "over: GROUPS 0 without ORDER BY, RANGE parity, names, aliases, COLLATE, of
         assert tp_rows(mut db, "SELECT CASE WHEN id = 1 THEN abs(-9223372036854775808) ELSE id END, ROW_NUMBER() OVER () FROM t WHERE id <= 2 LIMIT 1 OFFSET 1") == "2,2"
         assert tp_rows(mut db, "SELECT CASE WHEN id = 1 THEN abs(-9223372036854775808) ELSE id END, ROW_NUMBER() OVER (ORDER BY id DESC) FROM t WHERE id <= 2 LIMIT 1") == "2,1"
 
+        db.session.pager.retained_base = RETAINED_BASE
         // Single shared MAX_RETAINED budget across sort keys, LAG scratch, and output
         assert (try db.query("SELECT LAG(zeroblob(40000000), 0) OVER (ORDER BY zeroblob(40000000), id) FROM t WHERE id <= 3")) is .Err(.ResourceLimit)
     }

@@ -366,7 +366,7 @@ priv struct CompiledJoin {
 }
 
 priv fn may_join_plan(q: Query, schema: Schema) -> bool {
-    if q.sources.len() < 2 || q.arms.len() > 0 || q.ctes.len() > 0 { return false }
+    if q.sources.len() < 2 || q.arms.len() > 0 || q.ctes.len() > 0 || last_right_join(q) is .Some { return false }
     if q.subqueries.len() > 0 || has_win_syntax(q) || q.value_rows.len() > 0 || q.sets.len() > 0 || q.outer is .Some { return false }
     for i in 0..q.sources.len() {
         if q.sources[i].sql.len > 0 || !(q.sources[i].tvf_kind is .None) || q.sources[i].hint is .Force { return false }
@@ -1076,6 +1076,7 @@ priv fn plan_and_run_relations(
 }
 
 priv fn scan_relations(mut p: Pager, mut q: Query, t: TableRef, schema: Schema, mut env: Scope, ids: [u64], mut acc: Acc, mut out: Output) -> Plan needs { std.sys.Fs } fails { Error } {
+    if last_right_join(q) is .Some(last) { return scan_after_right_join(mut p, mut q, t, schema, mut env, ids, last, mut acc, mut out)? }
     let n: u64 = ids.len
     let starts: Vec<u64> = Vec.with_capacity(n)
     let widths: Vec<u64> = Vec.with_capacity(n)

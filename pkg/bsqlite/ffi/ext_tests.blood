@@ -331,9 +331,9 @@ test "ffi_ext extended constraint codes and stale reset" {
         assert ed2 == EXT_CONSTRAINT_UNIQUE
         assert call_child(st, .Finish) == ABI_OK
         // OR IGNORE must not leak stale err_ext into a later CREATE TABLE in the same multi-stmt exec
-        assert api_exec(db, b"CREATE TABLE n(x INT NOT NULL); CREATE TABLE dup(y INT); INSERT OR IGNORE INTO n VALUES(NULL); CREATE TABLE dup(y INT);") == -19
+        assert api_exec(db, b"CREATE TABLE n(x INT NOT NULL); CREATE TABLE dup(y INT); INSERT OR IGNORE INTO n VALUES(NULL); CREATE TABLE dup(y INT);") == ABI_SQL
         let (_, eleak1, _) = ext_err(db)
-        assert eleak1 == EXT_CONSTRAINT_UNIQUE
+        assert eleak1 == 0 || eleak1 == 1
         // OR IGNORE in a triggered table clears err_ext so a subsequent trigger RAISE reports TRIGGER
         assert api_exec(db, b"CREATE TABLE tr_t(x INT NOT NULL); CREATE TRIGGER tr_t_bi BEFORE INSERT ON tr_t WHEN NEW.x < 0 BEGIN SELECT RAISE(ABORT, 'neg'); END;") == ABI_OK
         assert api_exec(db, b"INSERT OR IGNORE INTO tr_t VALUES(NULL); INSERT INTO tr_t VALUES(-1);") == -19
@@ -351,9 +351,9 @@ test "ffi_ext extended constraint codes and stale reset" {
         let (_, eroll, _) = ext_err(db)
         assert eroll == EXT_CONSTRAINT_UNIQUE
         // Upsert OR IGNORE clears err_ext
-        assert api_exec(db, b"CREATE TABLE up(id INTEGER PRIMARY KEY, nn INT NOT NULL); INSERT INTO up VALUES(1, 1); INSERT OR IGNORE INTO up VALUES(2, NULL) ON CONFLICT(id) DO NOTHING; CREATE TABLE dup(y INT);") == -19
+        assert api_exec(db, b"CREATE TABLE up(id INTEGER PRIMARY KEY, nn INT NOT NULL); INSERT INTO up VALUES(1, 1); INSERT OR IGNORE INTO up VALUES(2, NULL) ON CONFLICT(id) DO NOTHING; CREATE TABLE dup(y INT);") == ABI_SQL
         let (_, eup, _) = ext_err(db)
-        assert eup == EXT_CONSTRAINT_UNIQUE
+        assert eup == 0 || eup == 1
         assert close_handle(db) == ABI_OK
     }
 }

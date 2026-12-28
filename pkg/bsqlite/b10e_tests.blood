@@ -85,10 +85,11 @@ test "b10e: PRAGMA trusted_schema default, metadata, boolean forms, and invalid 
         assert (try db.exec("PRAGMA temp.trusted_schema")) is .Err(.Unsupported)
         assert b10e_read_i64(mut db, "PRAGMA trusted_schema")? == 1
 
-        // Locked: temp_store = MEMORY stays refused.
-        assert (try db.exec("PRAGMA temp_store = MEMORY")) is .Err(.Unsupported)
-        assert (try db.exec("PRAGMA temp_store = 2")) is .Err(.Unsupported)
-        assert b10e_read_i64(mut db, "PRAGMA temp_store")? == 0
+        // temp_store = MEMORY is kept and answered.
+        let _ = db.exec("PRAGMA temp_store = MEMORY")?
+        assert b10e_read_i64(mut db, "PRAGMA temp_store")? == 2
+        let _ = db.exec("PRAGMA temp_store = 0; PRAGMA temp_store = 2")?
+        assert b10e_read_i64(mut db, "PRAGMA temp_store")? == 2
     }
 }
 
@@ -147,7 +148,7 @@ test "b10e: PRAGMA trusted_schema = OFF allows INNOCUOUS schema expressions and 
         assert (try db.exec("SELECT bm25(a) FROM t")) is .Err(.Sql)
         assert (try db.exec("SELECT sqlite_log(1, 'x')")) is .Err(.Sql { .. })
         assert (try db.exec("SELECT percentile(a, 50) FROM t")) is .Err(.Sql { .. })
-        assert (try db.exec("CREATE VIRTUAL TABLE vt USING fts5(x, prefix='2')")) is .Err(.Unsupported)
+        assert (try db.exec("CREATE VIRTUAL TABLE vt USING rtree(id, x0, x1)")) is .Err(.Unsupported)
     }
 }
 

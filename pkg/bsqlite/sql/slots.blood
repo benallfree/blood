@@ -2,8 +2,15 @@ namespace bsqlite
 
 /// Source coordinates live in the *original* SQL. Two identical subqueries
 /// can have different anonymous slots; their SQL bytes are not their identity.
+/// `kind` is `.Value` for a parameter. A trigger's NEW.x and OLD.x also carry the
+/// column's collation, and a RAISE its number in the command.
 @derive(Copy)
-priv struct SlotUse { priv at: u64, priv end: u64, priv slot: ParamId }
+priv struct SlotUse {
+    priv at: u64, priv end: u64, priv slot: ParamId, priv kind: UseKind = .Value, priv coll: Option<Collation> = .None,
+    priv aff: Affinity = .None,
+}
+@derive(Copy, Eq)
+priv enum UseKind { Value, RowColumn, RowId, Raise }
 priv struct SlotPlan { priv count: u32, priv uses: Vec<SlotUse> }
 
 /// Whether `t` is a single-byte parameter prefix (`?`, `:`, `@`, `$`).

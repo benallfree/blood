@@ -498,7 +498,7 @@ test "wal shm map: EXCLUSIVE then journal_mode=WAL on a rollback database keeps 
         assert wr_text(mut o, "PRAGMA integrity_check", "ok")?
     }
 }
-test "wal shm map: fullfsync, temp_store, mmap_size and synchronous pragmas answer and keep their settings, refusing temp_store=MEMORY" {
+test "wal shm map: fullfsync, temp_store, mmap_size and synchronous pragmas answer and keep their settings" {
     provide { std.sys.MemFs } {
         wr_seed("/db", "/")?
         let db = Database.open_writer("/db", "/")?
@@ -509,10 +509,11 @@ test "wal shm map: fullfsync, temp_store, mmap_size and synchronous pragmas answ
         let _ = db.exec("PRAGMA fullfsync=OFF")?
         assert wr_pragma(mut db, "PRAGMA fullfsync")? == 0
         assert wr_pragma(mut db, "PRAGMA temp_store")? == 0
-        // Large sorts spill to a file whatever the setting, so MEMORY is refused.
-        assert (try db.exec("PRAGMA temp_store=MEMORY")) is .Err(.Unsupported)
-        assert (try db.exec("PRAGMA temp_store=2")) is .Err(.Unsupported)
-        assert wr_pragma(mut db, "PRAGMA temp_store")? == 0
+        // MEMORY is kept and answered, though large sorts still spill to a file.
+        let _ = db.exec("PRAGMA temp_store=MEMORY")?
+        assert wr_pragma(mut db, "PRAGMA temp_store")? == 2
+        let _ = db.exec("PRAGMA temp_store=0; PRAGMA temp_store=2")?
+        assert wr_pragma(mut db, "PRAGMA temp_store")? == 2
         let _ = db.exec("PRAGMA temp_store=1")?
         assert wr_pragma(mut db, "PRAGMA temp_store")? == 1
         let _ = db.exec("PRAGMA temp_store=DEFAULT")?
@@ -525,7 +526,7 @@ test "wal shm map: fullfsync, temp_store, mmap_size and synchronous pragmas answ
         assert wr_pragma(mut db, "PRAGMA synchronous")? == 1
         assert wr_pragma(mut db, "PRAGMA mmap_size")? == 0
         assert wr_pragma(mut db, "PRAGMA mmap_size=268435456")? == 0
-        assert (try db.exec("PRAGMA mmap_size=big")) is .Err(.Sql { .. })
+        assert wr_pragma(mut db, "PRAGMA mmap_size=big")? == 0
         // A virtual Fs records locking_mode without any lease change to make.
         assert wr_text(mut db, "PRAGMA locking_mode=bogus", "normal")?
         assert db.session.pager.busy_timeout_ms == 0 && guard_deadline(db.session.pager) == 0

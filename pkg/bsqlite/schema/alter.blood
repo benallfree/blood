@@ -26,6 +26,8 @@ priv struct AlterRule {
     priv table: TableId, priv dependencies: bool = false, priv rejected: bool = false,
     priv label: Option<str> = .None, priv renamed: bool = false, priv reference_default: bool = false,
     priv non_constant_default: bool = false, priv stored_added: bool = false,
+    /// SQLite's words for a rejected change, when they are known.
+    priv fault: str = "",
     priv rename_from: str = "", priv rename_to: str = "", priv drop_column: bool = false,
 }
 
@@ -180,7 +182,7 @@ priv fn null_rule(t: Table, sites: DefinitionSites, col: ColumnId, suffix: str) 
 
 priv fn drop_segment(t: Table, sites: DefinitionSites, col: ColumnId) -> str fails { Error } {
     let i = col.raw.to_u64()
-    if t.cols.len() == 1 || t.cols[i].pk { fail Error.Sql { at: sites.segments[i].0 } }
+    if declared_cols(t) == 1 || t.cols[i].pk { fail Error.Sql { at: sites.segments[i].0 } }
     let remaining: u64 = 0
     for j in 0..t.cols.len() {
         if j != i && !t.cols[j].generated { remaining += 1 }
@@ -190,14 +192,14 @@ priv fn drop_segment(t: Table, sites: DefinitionSites, col: ColumnId) -> str fai
         if site.column == .Some(i) && tok_is(t.sql, site.keyword, "UNIQUE") { fail Error.Sql { at: site.keyword.off } }
     }
     let (start, end) = sites.segments[i]
-    if i + 1 == t.cols.len() { return sql_splice(t.sql, start - 1, end, "")? }
+    if i + 1 == declared_cols(t) { return sql_splice(t.sql, start - 1, end, "")? }
     let next = lex_at(t.sql, sites.segments[i + 1].0)
     sql_splice(t.sql, lex_at(t.sql, start).off, next.off, "")?
 }
 
 priv fn add_definition(t: Table, sites: DefinitionSites, text: str, mut rule: AlterRule,
                   mut rewrite: RowRewrite, hash_key: std.crypto.SipKey) -> str fails { Error } {
-    let n = t.cols.len()
+    let n = declared_cols(t)
     let end = sites.segments[n - 1].1
     let next = sql_splice(t.sql, end, end, ", $text")?
     // A single column, not a splice of multiple definitions or a tail.
@@ -309,6 +311,9 @@ priv fn plan_alter(cat: Catalog, rows: [SchemaLine], sql: str) -> SchemaDelta fa
             let mapping: Vec<ColumnId> = []
             for i in 0..t.cols.len() { if i != col.raw.to_u64() { mapping.push(ColumnId { raw: i.to_u32() }) } }
             rule.dependencies = true
+            let .Some(objects) = cat.objects else { fail Error.Corrupt }
+            rule.rejected = objects.state is .InvalidView
+            rule.fault = objects.fault.clone()
             rewrite = .Rebuild(rule.table, mapping)
             drop_segment(t, sites, col)?
         }

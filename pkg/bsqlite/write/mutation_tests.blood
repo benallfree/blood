@@ -778,8 +778,9 @@ test "mutation bare VACUUM and VACUUM main compact and clear coverage" {
         assert mt_run(dir, "VACUUM main;")? == ""
 
         // Invalid targets and inside-transaction VACUUM remain rejected.
-        assert mt_fails(dir, "VACUUM INTO 'x'")? is .Unsupported
-        assert mt_fails(dir, "VACUUM main INTO 'x'")? is .Unsupported
+        assert mt_run(dir, "VACUUM INTO '$dir/copy.db'; VACUUM main INTO '$dir/copy2.db'")? == ""
+        assert std.sys.Fs.read("$dir/copy.db")? == std.sys.Fs.read("$dir/copy2.db")?
+        assert mt_fails(dir, "VACUUM INTO '$dir/copy.db'")? is .Io | .Usage | .Unsupported | .Sql
         assert mt_fails(dir, "VACUUM temp")? is .Unsupported
         assert mt_fails(dir, "VACUUM foo")? is .Unsupported
         assert mt_fails(dir, "VACUUM main foo")? is .Sql
@@ -2582,9 +2583,8 @@ test "mutation UPDATE AS alias scoping, prepared paths, subqueries, RETURNING an
             "UPDATE items AS x SET x.x = 999 WHERE x.id = 1",
             "UPDATE items SET items.x = 999 WHERE id = 1",
             "UPDATE items SET main.items.x = 999 WHERE id = 1",
-            "UPDATE items AS i SET x = 999 FROM other WHERE i.id = other.k",
-            "DELETE FROM items AS i WHERE i.id = 1",
-            "CREATE TRIGGER tr_bad AFTER INSERT ON items BEGIN UPDATE plain AS p SET b = 1 WHERE p.a = NEW.id; END",
+            "UPDATE items SET x = 999 FROM items",
+            "UPDATE items AS i SET x = 999 FROM other, items AS i",
         ] {
             assert (try db.exec(bad_sql)) is .Err(.Sql)
         }
@@ -2593,6 +2593,20 @@ test "mutation UPDATE AS alias scoping, prepared paths, subqueries, RETURNING an
         assert connection_int(mut db, "SELECT x * 1000 + y FROM items WHERE id = 2")? == 200020i64
         assert connection_int(mut db, "SELECT x * 1000 + y FROM items WHERE id = 3")? == 31309i64
         assert connection_int(mut db, "SELECT count(*) FROM items")? == 3i64
+
+        // UPDATE FROM, and aliases in DELETE and in a trigger's UPDATE, as SQLite reads them.
+        let _ = db.exec("BEGIN; UPDATE items AS i SET x = 999 FROM other WHERE i.id = other.k")?
+        assert connection_int(mut db, "SELECT count(*) FROM items WHERE x = 999")? ==
+            connection_int(mut db, "SELECT count(*) FROM items WHERE id IN (SELECT k FROM other)")?
+        assert connection_int(mut db, "SELECT count(*) FROM items WHERE x = 999")? > 0
+        let _ = db.exec("DELETE FROM items AS i WHERE i.id = 1")?
+        assert connection_int(mut db, "SELECT count(*) FROM items WHERE id = 1")? == 0
+        assert (try db.exec("DELETE FROM items AS i WHERE items.id = 2")) is .Err(.NotFound)
+        let _ = db.exec("CREATE TABLE at(a, b); INSERT INTO at VALUES(9, 0), (8, 0);
+            CREATE TRIGGER tr_as AFTER INSERT ON items BEGIN UPDATE at AS p SET b = 1 WHERE p.a = NEW.id; END;
+            INSERT INTO items(id) VALUES(9)")?
+        assert connection_int(mut db, "SELECT sum(a * b) FROM at")? == 9
+        let _ = db.exec("ROLLBACK")?
 
         // Exact syntax error offset for qualified LHS (matches SQLite `near "."`).
         assert (try db.exec("UPDATE items AS i SET i.x = 999 WHERE i.id = 1")) is .Err(.Sql { at: 23 })
@@ -2626,9 +2640,9 @@ test "mutation UPDATE AS alias scoping, prepared paths, subqueries, RETURNING an
         // Nested derived-table subquery correlating with outer alias + empty table valid correlated subquery.
         let _ = db.exec("UPDATE items AS i SET y = 700 WHERE EXISTS (SELECT 1 FROM (SELECT k FROM other WHERE v = 333) AS s WHERE s.k = i.id)")?
         assert connection_int(mut db, "SELECT y FROM items WHERE id = 3")? == 700i64
-        // Pre-existing unsupported nested correlated WHERE-EXISTS stays Error.Unsupported (no mutation).
-        assert (try db.exec("UPDATE items AS i SET y = 999 WHERE EXISTS (SELECT 1 FROM other o WHERE o.v = 333 AND EXISTS (SELECT 1 FROM other o2 WHERE o2.k = i.id AND o2.k = o.k))")) is .Err(.Unsupported)
-        assert connection_int(mut db, "SELECT y FROM items WHERE id = 3")? == 700i64
+        // A nested WHERE EXISTS that names both outer rows runs once per row.
+        assert (try db.exec("UPDATE items AS i SET y = 999 WHERE EXISTS (SELECT 1 FROM other o WHERE o.v = 333 AND EXISTS (SELECT 1 FROM other o2 WHERE o2.k = i.id AND o2.k = o.k))")) is .Ok
+        assert connection_int(mut db, "SELECT y FROM items WHERE id = 3")? == 999i64
         let _ = db.exec("UPDATE empty_t AS e SET x = 1 WHERE EXISTS (SELECT 1 FROM other o WHERE o.k = e.id)")?
 
         // Prepared UPDATE paths: FastUpdate, FastUpdateScan, FastUpdateChecked, deferred subquery with params, and unaliased UPDATE.

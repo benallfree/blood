@@ -1,0 +1,259 @@
+namespace bsqlite
+
+// Every answer here is SQLite 3.55.0's. ERR stands for a statement it refuses.
+
+/// Runs statements in order, comparing each one's rows, or "" for one that has none.
+priv fn nf_check(cases: [(str, str)]) needs { std.sys.Fs } fails { Error } {
+    let db = Database.open_writer("/nf.db", "")?
+    defer Database.close(move db)
+    let wrong = ""
+    for case in cases {
+        let first = lex_at(case.0, 0)
+        let got = if std.text.contains(case.0, "RETURNING") {
+            match (try db.returning(case.0)) { .Ok(rows) => tpd_fmt(rows), .Err(_) => "ERR" }
+        } else if (is_read(case.0, first) && !std.text.contains(case.0, "UPDATE t")) || tok_is(case.0, first, "PRAGMA") {
+            match (try db.query(case.0)) { .Ok(rows) => tpd_fmt(rows), .Err(_) => "ERR" }
+        } else if (try db.exec(case.0)) is .Err { "ERR" } else { "" }
+        if got != case.1 { wrong.push("${case.0} gave ${got}. ") }
+    }
+    assert wrong == ""
+}
+
+test "NATURAL, RIGHT and FULL joins give SQLite's rows" {
+    provide { std.sys.MemFs } {
+    nf_check([
+        ("CREATE TABLE a(id INT, x TEXT); INSERT INTO a VALUES(1,'a1'),(2,'a2'),(3,'a3'),(NULL,'an'); CREATE TABLE b(id INT, y TEXT); INSERT INTO b VALUES(2,'b2'),(3,'b3'),(3,'b33'),(4,'b4'),(NULL,'bn'); CREATE TABLE c(id INT, z TEXT); INSERT INTO c VALUES(3,'c3'),(4,'c4'),(5,'c5'); CREATE TABLE e(id INT, w TEXT)", ""),
+        ("SELECT a.id, x, b.id, y FROM a RIGHT JOIN b ON a.id=b.id ORDER BY y", "2,a2,2,b2;3,a3,3,b3;3,a3,3,b33;NULL,NULL,4,b4;NULL,NULL,NULL,bn"),
+        ("SELECT a.id, x, b.id, y FROM a FULL JOIN b ON a.id=b.id ORDER BY x, y", "NULL,NULL,4,b4;NULL,NULL,NULL,bn;1,a1,NULL,NULL;2,a2,2,b2;3,a3,3,b3;3,a3,3,b33;NULL,an,NULL,NULL"),
+        ("SELECT * FROM a NATURAL FULL JOIN b ORDER BY id, x, y", "NULL,NULL,bn;NULL,an,NULL;1,a1,NULL;2,a2,b2;3,a3,b3;3,a3,b33;4,NULL,b4"),
+        ("SELECT * FROM a FULL JOIN b USING(id) WHERE x IS NULL ORDER BY y", "4,NULL,b4;NULL,NULL,bn"),
+        ("SELECT id, x, y, z FROM a FULL JOIN b USING(id) FULL JOIN c USING(id) ORDER BY id, x, y, z", "NULL,NULL,bn,NULL;NULL,an,NULL,NULL;1,a1,NULL,NULL;2,a2,b2,NULL;3,a3,b3,c3;3,a3,b33,c3;4,NULL,b4,c4;5,NULL,NULL,c5"),
+        ("SELECT * FROM a FULL JOIN b USING(id), (SELECT 1 AS id) AS o ORDER BY id DESC, x, y", "ERR"),
+        ("SELECT * FROM a NATURAL LEFT JOIN b NATURAL RIGHT JOIN c ORDER BY id, y", "3,a3,b3,c3;3,a3,b33,c3;4,NULL,NULL,c4;5,NULL,NULL,c5"),
+        ("SELECT count(*), count(x), count(y) FROM a FULL JOIN b ON a.id=b.id AND a.id>2", "8,5,5"),
+        ("SELECT x, w FROM a RIGHT JOIN e ON 1", ""),
+        ("SELECT x, w FROM e FULL JOIN a ON 1 ORDER BY x", "a1,NULL;a2,NULL;a3,NULL;an,NULL"),
+        ("SELECT x, w FROM e RIGHT JOIN a USING(id) WHERE a.id=2", "a2,NULL"),
+        ("SELECT * FROM a FULL JOIN b USING(id) UNION SELECT 9, 'x', 'y' ORDER BY id DESC, x, y", "9,x,y;4,NULL,b4;3,a3,b3;3,a3,b33;2,a2,b2;1,a1,NULL;NULL,NULL,bn;NULL,an,NULL"),
+        ("SELECT * FROM a FULL JOIN b USING(id) ORDER BY id COLLATE NOCASE DESC, x, y LIMIT 3", "4,NULL,b4;3,a3,b3;3,a3,b33"),
+        ("SELECT a.id, count(y) FROM a LEFT JOIN b ON a.id=b.id RIGHT JOIN c ON c.id=b.id GROUP BY a.id ORDER BY 1", "NULL,0;3,2"),
+        ("SELECT y FROM b WHERE EXISTS(SELECT 1 FROM a RIGHT JOIN c ON a.id=c.id WHERE c.id=b.id AND a.id IS NULL)", "b4"),
+    ])?
+    }
+}
+
+test "ordered and JSON aggregates give SQLite's text" {
+    provide { std.sys.MemFs } {
+    nf_check([
+        ("CREATE TABLE t(g INT, n INT, s TEXT); INSERT INTO t VALUES(1,3,'c'),(1,1,'a'),(2,NULL,'z'),(1,2,'b'),(2,5,NULL),(2,4,'a')", ""),
+        ("SELECT g, group_concat(s, '-' ORDER BY n DESC) FROM t GROUP BY g ORDER BY g", "1,c-b-a;2,a-z"),
+        ("SELECT group_concat(s ORDER BY g DESC, s), group_concat(s ORDER BY s DESC NULLS FIRST) FROM t", "a,z,a,b,c,z,c,b,a,a"),
+        ("SELECT string_agg(s, '' ORDER BY n) FILTER (WHERE n>1), sum(n ORDER BY s) FROM t", "bca,15"),
+        ("SELECT group_concat(DISTINCT s ORDER BY s DESC) FROM t", "z,c,b,a"),
+        ("SELECT g, json_group_array(n ORDER BY n DESC) FROM t GROUP BY g ORDER BY g", "1,[3,2,1];2,[5,4,null]"),
+        ("SELECT json_group_array(s ORDER BY n), json_group_object(s, n ORDER BY n) FILTER (WHERE s IS NOT NULL) FROM t", "[\"z\",\"a\",\"b\",\"c\",\"a\",null],{\"z\":null,\"a\":1,\"b\":2,\"c\":3,\"a\":4}"),
+        ("SELECT json_group_array(json_array(g, s) ORDER BY n) FROM t WHERE n IS NOT NULL", "[[1,\"a\"],[1,\"b\"],[1,\"c\"],[2,\"a\"],[2,null]]"),
+        ("SELECT json_group_array(n), json_group_object(s, n), group_concat(s ORDER BY n) FROM t WHERE 0", "[],{},NULL"),
+        ("SELECT json_group_array(DISTINCT g) FROM t", "[1,2]"),
+        ("SELECT g FROM t GROUP BY g HAVING json_group_array(s ORDER BY s)='[\"a\",\"b\",\"c\"]'", "1"),
+        ("SELECT json_group_object(DISTINCT s, n) FROM t", "ERR"),
+    ])?
+    }
+}
+
+test "CREATE TABLE AS keeps names, types and rows as SQLite does" {
+    provide { std.sys.MemFs } {
+    nf_check([
+        ("CREATE TABLE t(a INTEGER PRIMARY KEY, b VARCHAR(10), c REAL, d); INSERT INTO t VALUES(1,'x',1.5,'q'),(2,'y',2,NULL)", ""),
+        ("CREATE TABLE u AS SELECT a, b AS name, c, d, a+1, 'k' AS k FROM t WHERE a<>0", ""),
+        ("SELECT * FROM u ORDER BY a", "1,x,1.5,q,2,k;2,y,2.0,NULL,3,k"),
+        ("SELECT sql FROM sqlite_schema WHERE name='u'", "CREATE TABLE u(\n  a INT,\n  name TEXT,\n  c REAL,\n  d,\n  \"a+1\",\n  k\n)"),
+        ("SELECT name, type, pk FROM pragma_table_info('u')", "a,INT,0;name,TEXT,0;c,REAL,0;d,,0;a+1,,0;k,,0"),
+        ("CREATE TABLE u AS SELECT 1", "ERR"),
+        ("CREATE TABLE IF NOT EXISTS u AS SELECT 1", ""),
+        ("SELECT count(*) FROM u", "2"),
+        ("CREATE TABLE w AS WITH r(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM r WHERE n<4) SELECT n, n*n AS sq FROM r", ""),
+        ("SELECT * FROM w", "1,1;2,4;3,9;4,16"),
+        ("CREATE TABLE v AS SELECT a FROM t UNION SELECT 7 ORDER BY 1 DESC", ""),
+        ("SELECT * FROM v", "7;2;1"),
+        ("CREATE TABLE z AS SELECT * FROM t WHERE 0", ""),
+        ("SELECT count(*) FROM z", "0"),
+        ("INSERT INTO z VALUES('1',2,3,4)", ""),
+        ("SELECT typeof(a), typeof(b), typeof(c) FROM z", "integer,text,real"),
+        ("CREATE TABLE bad AS SELECT nope FROM t", "ERR"),
+    ])?
+    }
+}
+
+test "UPDATE FROM and row-value SET change the rows SQLite changes" {
+    provide { std.sys.MemFs } {
+    nf_check([
+        ("CREATE TABLE t(id INTEGER PRIMARY KEY, a, b); INSERT INTO t VALUES(1,1,1),(2,2,2),(3,3,3); CREATE TABLE s(id INT, v, w); INSERT INTO s VALUES(1,10,100),(3,30,300),(9,90,900)", ""),
+        ("UPDATE t SET a=s.v FROM s WHERE s.id=t.id", ""),
+        ("SELECT * FROM t", "1,10,1;2,2,2;3,30,3"),
+        ("UPDATE t SET a=q.v, b=q.n FROM (SELECT id, v+1 AS v, count(*) AS n FROM s GROUP BY id) AS q WHERE q.id=t.id AND q.id>1 RETURNING id, a, b", "3,31,1"),
+        ("SELECT * FROM t", "1,10,1;2,2,2;3,31,1"),
+        ("UPDATE t AS x SET b=y.a FROM t AS y WHERE y.id=x.id+1", ""),
+        ("SELECT * FROM t", "1,10,2;2,2,31;3,31,1"),
+        ("UPDATE t SET a=s.v+s2.w FROM s JOIN s AS s2 ON s2.id=s.id WHERE s.id=t.id", ""),
+        ("SELECT * FROM t", "1,110,2;2,2,31;3,330,1"),
+        ("UPDATE t SET a=0 FROM s WHERE 0", ""),
+        ("UPDATE t SET a=0 FROM t", "ERR"),
+        ("UPDATE t SET a=0 FROM s, t AS t", ""),
+        ("WITH c(id,v) AS (SELECT 2, 'c') UPDATE t SET a=c.v FROM c WHERE c.id=t.id", ""),
+        ("SELECT * FROM t", "1,0,2;2,c,31;3,0,1"),
+        ("UPDATE t SET (a, b) = (b, a) WHERE id=1", ""),
+        ("UPDATE t SET (a, b) = (SELECT v, w FROM s WHERE s.id=t.id) WHERE id>=2", ""),
+        ("SELECT * FROM t", "1,2,0;2,NULL,NULL;3,30,300"),
+        ("UPDATE t SET (a) = (7), b=8 WHERE id=2", ""),
+        ("UPDATE t SET (b, a) = (SELECT 1, 2 UNION ALL SELECT 3, 4) WHERE id=3", ""),
+        ("SELECT * FROM t", "1,2,0;2,7,8;3,2,1"),
+        ("CREATE TRIGGER g AFTER INSERT ON s BEGIN UPDATE t AS x SET a=q.w, b=new.v FROM s AS q WHERE q.id=x.id AND x.id=new.id AND q.v=new.v; UPDATE t SET (a, b)=(SELECT b, new.w) WHERE id=new.id+1; END", ""),
+        ("INSERT INTO s VALUES(1,-1,-2)", ""),
+        ("SELECT * FROM t", "1,-2,-1;2,8,-2;3,2,1"),
+        ("UPDATE t SET (a, b) = (1, 2, 3)", "ERR"),
+        ("UPDATE t SET (a, b) = (SELECT 1)", "ERR"),
+        ("SELECT * FROM t", "1,-2,-1;2,8,-2;3,2,1"),
+    ])?
+    }
+}
+
+test "an error in a subquery is raised only where it is reached" {
+    provide { std.sys.MemFs } {
+    nf_check([
+        ("CREATE TABLE t(a); INSERT INTO t VALUES(1),(2); CREATE TABLE r(k); INSERT INTO r VALUES(5)", ""),
+        ("SELECT CASE WHEN a>5 THEN (SELECT abs(-9223372036854775808)) ELSE a END FROM t", "1;2"),
+        ("SELECT CASE WHEN a=2 THEN (SELECT abs(-9223372036854775808)) ELSE a END FROM t", "ERR"),
+        ("SELECT iif(0,(SELECT abs(-9223372036854775808)),3), coalesce(4,(SELECT abs(-9223372036854775808)))", "3,4"),
+        ("SELECT a FROM t WHERE 0 AND (SELECT abs(-9223372036854775808))", ""),
+        ("UPDATE t SET a=CASE WHEN a>5 THEN (SELECT abs(-9223372036854775808)) ELSE a+1 END", ""),
+        ("SELECT a FROM t", "2;3"),
+        ("UPDATE t SET a=CASE WHEN a=3 THEN (SELECT abs(-9223372036854775808)) ELSE a+1 END", "ERR"),
+        ("SELECT a FROM t", "2;3"),
+        ("CREATE TRIGGER g BEFORE INSERT ON t BEGIN SELECT CASE WHEN new.a<0 THEN (SELECT RAISE(ABORT,'negative')) END; SELECT iif(new.a IN (SELECT k FROM r),(SELECT RAISE(ABORT,'taken')),0); SELECT CASE WHEN new.a=6 THEN (SELECT RAISE(IGNORE)) END; END", ""),
+        ("INSERT INTO t VALUES(8)", ""),
+        ("INSERT INTO t VALUES(-1)", "ERR"),
+        ("INSERT INTO t VALUES(5)", "ERR"),
+        ("INSERT INTO t VALUES(6)", ""),
+        ("SELECT a FROM t", "2;3;8"),
+    ])?
+    }
+}
+
+test "INSERT VALUES takes subqueries in any row" {
+    provide { std.sys.MemFs } {
+    nf_check([
+        ("CREATE TABLE t(k INTEGER PRIMARY KEY, n); CREATE TABLE one(k); INSERT INTO one VALUES(5)", ""),
+        ("INSERT INTO t VALUES(1,(SELECT 5)),((SELECT 2),6)", ""),
+        ("INSERT INTO t VALUES((SELECT max(k)+1 FROM t),(SELECT count(*) FROM t)),(10,(SELECT count(*) FROM t))", ""),
+        ("SELECT * FROM t", "1,5;2,6;3,2;10,2"),
+        ("INSERT INTO t(n) VALUES(1 IN (SELECT k FROM t)),(5 IN one),(EXISTS(SELECT 1 FROM t WHERE k=10)) RETURNING k, n", "11,1;12,1;13,1"),
+        ("REPLACE INTO t VALUES(1,(SELECT n FROM t WHERE k=2))", ""),
+        ("INSERT OR IGNORE INTO t VALUES(1,(SELECT 0)),(20,(SELECT k FROM t WHERE 0))", ""),
+        ("SELECT * FROM t", "1,6;2,6;3,2;10,2;11,1;12,1;13,1;20,NULL"),
+        ("INSERT INTO t VALUES(30,(SELECT 1,2))", "ERR"),
+        ("INSERT INTO t VALUES((SELECT 30))", "ERR"),
+        ("INSERT INTO t VALUES(30,(SELECT nope))", "ERR"),
+        ("INSERT INTO t VALUES(30,'(SELECT 1)')", ""),
+        ("SELECT count(*), max(n) FROM t", "9,(SELECT 1)"),
+    ])?
+    }
+}
+
+test "DO UPDATE takes subqueries over the stored row and excluded" {
+    provide { std.sys.MemFs } {
+    nf_check([
+        ("CREATE TABLE t(k PRIMARY KEY, n, m); INSERT INTO t VALUES(1,1,0),(2,5,0),(3,7,0)", ""),
+        ("INSERT INTO t(k,n) VALUES(1,0),(3,0),(2,0) ON CONFLICT DO UPDATE SET n=(SELECT max(n)+1 FROM t)", ""),
+        ("SELECT * FROM t", "1,8,0;2,8,0;3,8,0"),
+        ("INSERT INTO t(k,n) VALUES(1,0),(3,0),(2,0) ON CONFLICT DO UPDATE SET n=(SELECT max(n)+1 FROM t WHERE k<>excluded.k)", ""),
+        ("SELECT * FROM t", "1,9,0;2,11,0;3,10,0"),
+        ("INSERT INTO t AS x VALUES(1,50,2),(4,40,3) ON CONFLICT(k) DO UPDATE SET (n, m)=(SELECT excluded.n+x.n, count(*) FROM t WHERE t.k>x.k) WHERE EXISTS(SELECT 1 FROM t WHERE t.k=excluded.m) RETURNING k, n, m", "1,59,2;4,40,3"),
+        ("INSERT INTO t VALUES(2,9,9) ON CONFLICT(k) DO UPDATE SET n=0 WHERE excluded.n IN (SELECT n FROM t)", ""),
+        ("SELECT * FROM t", "1,59,2;2,11,0;3,10,0;4,40,3"),
+        ("INSERT INTO t VALUES(2,9,9) ON CONFLICT(k) DO UPDATE SET n=CASE WHEN 0 THEN (SELECT abs(-9223372036854775808)) ELSE (SELECT n FROM (SELECT excluded.n+1 AS n)) END RETURNING n", "10"),
+        ("INSERT INTO t VALUES(2,9,9) ON CONFLICT(k) DO UPDATE SET n=(SELECT excluded.nope)", "ERR"),
+        ("INSERT INTO t VALUES(77,9,9) ON CONFLICT(k) DO UPDATE SET n=(SELECT nope FROM t)", "ERR"),
+        ("SELECT count(*) FROM t", "4"),
+        ("CREATE TABLE log(a, c); CREATE UNIQUE INDEX li ON log(a); CREATE TRIGGER g AFTER INSERT ON t BEGIN INSERT INTO log VALUES((SELECT new.n),(SELECT count(*) FROM t)) ON CONFLICT(a) DO UPDATE SET c=c+(SELECT new.m+excluded.c); END", ""),
+        ("INSERT INTO t VALUES(8,1,1),(9,1,5),(10,2,0)", ""),
+        ("SELECT * FROM log", "1,16;2,7"),
+    ])?
+    }
+}
+
+test "a quoted word that names no column is text in an index, CHECK or generated column" {
+    provide { std.sys.MemFs } {
+    nf_check([
+        ("CREATE TABLE t(a TEXT, true INT, c AS (\"-\"||a), CHECK(a<>\"bad\")); INSERT INTO t VALUES('x',5),('y',6)", ""),
+        ("CREATE INDEX i1 ON t(true)", ""),
+        ("CREATE INDEX i2 ON t(FALSE)", ""),
+        ("CREATE INDEX i3 ON t(\"nope\" COLLATE NOCASE DESC)", ""),
+        ("CREATE INDEX i4 ON t(\"it's\"||a)", ""),
+        ("CREATE INDEX i5 ON t('a')", ""),
+        ("CREATE INDEX i6 ON t(a) WHERE a<>\"nope\"", ""),
+        ("CREATE INDEX i7 ON t([nope])", "ERR"),
+        ("CREATE INDEX i8 ON t(`nope`)", "ERR"),
+        ("CREATE INDEX i9 ON t(nope)", "ERR"),
+        ("CREATE INDEX i10 ON t('nope')", "ERR"),
+        ("CREATE UNIQUE INDEX i11 ON t(\"one\")", "ERR"),
+        ("INSERT INTO t VALUES('bad',7)", "ERR"),
+        ("INSERT INTO t VALUES('z',7)", ""),
+        ("UPDATE t SET a='q' WHERE true=6", ""),
+        ("DELETE FROM t WHERE a='x'", ""),
+        ("SELECT a, c FROM t ORDER BY a", "q,-q;z,-z"),
+        ("SELECT name FROM sqlite_schema WHERE type='index' ORDER BY name", "i1;i2;i3;i4;i5;i6"),
+        ("PRAGMA integrity_check", "ok"),
+    ])?
+    }
+}
+
+test "MATCH outside FTS5 fails only for a row that evaluates it" {
+    provide { std.sys.MemFs } {
+    nf_check([
+        ("CREATE TABLE t(a TEXT, b INT); INSERT INTO t VALUES('q',1),('r',2);", ""),
+        ("SELECT count(*) FROM t WHERE a MATCH 'x'", "ERR"),
+        ("SELECT a FROM t WHERE b=1 AND a MATCH 'x'", "ERR"),
+        ("SELECT a FROM t WHERE b=1 OR a MATCH 'x'", "ERR"),
+        ("SELECT a FROM t WHERE b>0 OR a MATCH 'x'", "q;r"),
+        ("SELECT a FROM t ORDER BY a MATCH 'x'", "ERR"),
+        ("SELECT b, count(*) FROM t GROUP BY a MATCH 'x'", "ERR"),
+        ("SELECT max(a MATCH 'x') FROM t", "ERR"),
+        ("SELECT a FROM t LIMIT (1 MATCH 2)", "ERR"),
+        ("UPDATE t SET b=9 WHERE a MATCH 'x'", "ERR"),
+        ("UPDATE t SET b=9 WHERE b>50 AND a MATCH 'x'", ""),
+        ("DELETE FROM t WHERE a MATCH 'x'", "ERR"),
+        ("UPDATE t SET b=(a MATCH 'x')", "ERR"),
+        ("INSERT INTO t VALUES('x' MATCH 'y', 1)", "ERR"),
+        ("SELECT (SELECT a MATCH 'x' FROM t)", "ERR"),
+        ("SELECT a FROM (SELECT a FROM t) WHERE a MATCH 'x'", "ERR"),
+        ("CREATE TRIGGER g AFTER INSERT ON t WHEN new.b>5 BEGIN UPDATE t SET b=0 WHERE new.a MATCH 'x'; END;", ""),
+        ("INSERT INTO t VALUES('s',3)", ""),
+        ("INSERT INTO t VALUES('s',30)", "ERR"),
+        ("SELECT * FROM t", "q,1;r,2;s,3"),
+        ("CREATE VIEW w AS SELECT a FROM t", ""),
+        ("SELECT * FROM w(1)", "ERR"),
+        ("SELECT * FROM main.w(1)", "ERR"),
+    ])?
+    }
+}
+
+test "table functions take a schema name, and arguments on anything else are refused" {
+    provide { std.sys.MemFs } {
+    nf_check([
+        ("CREATE TABLE t(a); INSERT INTO t VALUES('[1,2]'); CREATE VIEW w AS SELECT a FROM t", ""),
+        ("SELECT value FROM main.json_each('[4,5]')", "4;5"),
+        ("SELECT value FROM temp.json_tree('[4,5]') WHERE atom=5", "5"),
+        ("SELECT j.value FROM t, main.json_each(t.a) AS j", "1;2"),
+        ("SELECT main.json_each.value FROM main.json_each('[1,2]')", "1;2"),
+        ("SELECT name FROM main.pragma_table_info('t')", "a"),
+        ("SELECT * FROM t(1)", "ERR"),
+        ("SELECT * FROM main.t(1)", "ERR"),
+        ("SELECT * FROM w(1)", "ERR"),
+        ("WITH c(x) AS (SELECT 1) SELECT * FROM c(1)", "ERR"),
+        ("CREATE VIEW v AS SELECT * FROM nofn(1)", ""),
+        ("SELECT * FROM v", "ERR"),
+        ("SELECT * FROM main.nofn(1)", "ERR"),
+    ])?
+    }
+}

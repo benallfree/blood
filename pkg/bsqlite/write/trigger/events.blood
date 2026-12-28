@@ -12,6 +12,8 @@ priv struct EventFrame {
     priv old: Option<WriteRow>, priv new: Option<WriteRow>, priv caller: Option<ObjectRef>,
     priv mentioned: Vec<str> = [], priv automatic: bool = false, priv silent: bool = false,
     priv internal: bool = false,
+    /// The trigger command whose ON CONFLICT clauses decide this row, and its bound values.
+    priv upsert: Option<(ObjectRef, u32)> = .None, priv bindings: Vec<OwnedVal> = [],
 }
 priv enum RaiseAction { Ignore, Fail(str), Abort(str), Rollback(str) }
 priv enum TriggerFlow { Continue, Raise(RaiseAction) }
@@ -87,6 +89,11 @@ priv fn frame_size(event: EventFrame) -> u64 {
     if event.old is .Some(a) { retained += event_bytes(a) }
     if event.new is .Some(b) { retained += event_bytes(b) }
     retained
+}
+
+priv fn fail_too_deep(mut p: Pager) fails { Error } {
+    set_err_text(mut p, "triggers nested too deep")
+    fail Error.Sql { at: 0 }
 }
 
 priv fn push_event(mut stack: TriggerStack, move event: EventFrame, mode: Option<ConflictPolicy>, floor: u64) fails { Error } {
@@ -211,12 +218,16 @@ priv fn recount_event(mut frame: EventResume, mut budget: CallBudget) fails { Er
 /// IGNORE skips the row, FAIL retains the completed prefix, ROLLBACK
 /// unwinds the transaction. DO NOTHING and false DO UPDATE predicates
 /// do not represent constraint failures and never call this function.
-priv fn reject_effect(mut p: Pager, mode: Option<ConflictPolicy>) -> TriggerFlow fails { Error } {
+priv fn reject_effect(mut p: Pager, cat: Catalog, table: TableId, mode: Option<ConflictPolicy>) -> TriggerFlow fails { Error } {
     if mode == .Some(.Ignore) { p.err_ext = 0; return .Continue }
-    if mode == .Some(.Fail) { return .Raise(.Fail("")) }
-    if mode == .Some(.Rollback) { return .Raise(.Rollback("")) }
-    if p.err_ext == 0 { p.err_ext = EXT_CONSTRAINT_UNIQUE }
-    fail Error.Constraint
+    if mode == .Some(.Fail) || mode == .Some(.Rollback) {
+        set_err_text(mut p, constraint_text(cat, table, p.err_site, p.err_ext))
+        if mode == .Some(.Fail) { return .Raise(.Fail("")) }
+        return .Raise(.Rollback(""))
+    }
+    let ext = if p.err_ext == 0 { EXT_CONSTRAINT_UNIQUE } else { p.err_ext }
+    fail_row(mut p, cat, table, ext)?
+    .Continue
 }
 
 /// The position guard belongs to a recursive victim DELETE program. Foreign
@@ -243,7 +254,7 @@ priv fn check_effect(mut p: Pager, cat: Catalog, table: TableId, facts: Evidence
         work.conflicts.clear()
         let rules = cat.tables[table.raw]
         let rej = mu_accepts(mut p, cat.schema.tables[table.raw], rules, row, live_sql(p))?
-        if rej != 0 { fail_constraint(mut p, rej)? }
+        if rej != 0 { fail_row(mut p, cat, table, rej)? }
         let primary = cat.trees[rules.primary.raw]
         let old: Option<Key> = if frame.event.old is .Some(before) {
             mu_locator(primary, before, mut work.key_buf.bytes)?
@@ -265,7 +276,10 @@ priv fn check_effect(mut p: Pager, cat: Catalog, table: TableId, facts: Evidence
             let pos = 0u64
             while pos < order.len() && order[pos] != hit.tree { pos += 1 }
             if pos == order.len() { fail Error.Corrupt }
-            if pos < frame.checked_keys.to_u64() { fail_constraint(mut p, key_conflict_ext(cat, table, cat.trees[hit.tree.raw]))? }
+            if pos < frame.checked_keys.to_u64() {
+                p.err_site = .Tree(hit.tree)
+                fail_row(mut p, cat, table, key_conflict_ext(cat, table, cat.trees[hit.tree.raw]))?
+            }
             frame.checked_keys = (pos + 1).to_u32()
             frame.protected = frame.event.verb == .Update && !(cat.trees[hit.tree.raw].kind is .Rowids)
                 && recursive && replacement_guard(cat, frame.event.target)
@@ -368,31 +382,39 @@ priv fn drive_event(mut p: Pager, cat: Catalog, mut facts: Evidence, mut state: 
         stack.budget.work += 1
         if stack.budget.work > 100_000_000 { fail Error.ResourceLimit }
         if dest is .Virtual(vid) {
-            if frame.mode is .Some(m) && m != .Abort {
-                fail Error.Unsupported
-            }
             let fi = fts_slot(cat, vid)?
-            let sets_last = false
-            let changed = false
-            let rid: i64 = 0i64
+            let wrote: FtsWrite = .Nothing
+            let sets_last = frame.event.verb != .Delete
             match frame.event.verb {
                 .Insert => {
-                    let .Some(row) = std.mem.replace(mut frame.event.new, .None) else { fail Error.Corrupt }
-                    rid = fts_apply_insert(mut p, cat, fi, mut work.fts, row, frame.event.automatic, mut facts, mut tmp)?
-                    changed = true
-                    sets_last = true
+                    let .Some(row) = frame.event.new else { fail Error.Corrupt }
+                    wrote = fts_apply_insert(mut p, cat, fi, mut work.fts, row, frame.event.automatic, frame.mode, mut facts, mut tmp)?
                 }
                 .Update => {
-                    let .Some(old) = std.mem.replace(mut frame.event.old, .None) else { fail Error.Corrupt }
-                    let .Some(row) = std.mem.replace(mut frame.event.new, .None) else { fail Error.Corrupt }
-                    rid = row.id
-                    changed = fts_apply_update(mut p, cat, cat.schema.fts[fi], old.id, row, mut facts, mut tmp)?
-                    sets_last = changed
+                    let .Some(old) = frame.event.old else { fail Error.Corrupt }
+                    let .Some(row) = frame.event.new else { fail Error.Corrupt }
+                    wrote = fts_apply_update(mut p, cat, cat.schema.fts[fi], old.id, row, frame.mode, mut facts, mut tmp)?
                 }
                 .Delete => {
-                    let .Some(row) = std.mem.replace(mut frame.event.old, .None) else { fail Error.Corrupt }
-                    changed = fts_apply_delete(mut p, cat, cat.schema.fts[fi], row.id, mut facts, mut tmp)?
+                    let .Some(row) = frame.event.old else { fail Error.Corrupt }
+                    if fts_apply_delete(mut p, cat, cat.schema.fts[fi], row.id, mut facts, mut tmp)? { wrote = .Done(row.id) }
                 }
+            }
+            if wrote is .Clash {
+                set_err_text(mut p, "constraint failed")
+                if frame.mode == .Some(.Fail) { return .Raise(.Fail("")) }
+                if frame.mode == .Some(.Rollback) { return .Raise(.Rollback("")) }
+                fail Error.Constraint
+            }
+            let changed = wrote is .Done
+            let rid = if wrote is .Done(n) { n } else { 0i64 }
+            if changed && !nested && returning is .Some {
+                if frame.event.new is .Some(row) {
+                    let shown = row.clone()
+                    shown.id = rid
+                    frame.event.new = .Some(move shown)
+                }
+                event_result(mut p, cat.schema.fts[fi].shape, mut work, mut frame, returning, header, mut out)?
             }
             if changed {
                 if !nested {
@@ -430,7 +452,7 @@ priv fn drive_event(mut p: Pager, cat: Catalog, mut facts: Evidence, mut state: 
         }
         if frame.stage == .Before || frame.stage == .After {
             let at: FireAt = if dest is .View { .Instead } else if frame.stage == .Before { .Before } else { .After }
-            let result = run_triggers(mut p, cat, state, facts, mut frame, at, mut stack, mut work)?
+            let result = run_triggers(mut p, cat, state, mut facts, mut tmp, mut frame, at, mut stack, mut work)?
             match move result {
                 .Submit(child, policy) => {
                     stack.frames.push(move frame)
@@ -468,13 +490,20 @@ priv fn drive_event(mut p: Pager, cat: Catalog, mut facts: Evidence, mut state: 
             let prep_rev = p.mutation
             prepare_effect(mut p, cat, table, mut frame, mut tmp.decode, mut stack.budget)?
             mu_advance_seq(mut facts, cat, prep_rev, p.mutation)
-            if !nested && frame.event.verb == .Insert && upsert is .Some(plan) {
+            let plan: Option<UpsertPlan> = if !nested { upsert } else if frame.event.upsert is .Some((id, at)) {
+                trigger_unit(state.cache, id)?.steps[at].upsert
+            } else { .None }
+            if frame.event.verb == .Insert && plan is .Some(plan) {
                 let .Some(row) = frame.event.new else { fail Error.Corrupt }
-                let choice = arbitrate_upsert(mut p, cat, table, plan, row, bindings, mut facts, mut tmp)?
+                let given: [OwnedVal] = if nested { frame.event.bindings.view_of() } else { bindings }
+                let choice = if nested {
+                    let held = open_upsert_queries(mut p, cat, table, plan)?
+                    arbitrate_upsert(mut p, cat, table, plan, row, given, mut held, mut facts, mut tmp)?
+                } else { arbitrate_upsert(mut p, cat, table, plan, row, given, mut work.upserts, mut facts, mut tmp)? }
                 match move choice {
                     .Rejected(rej) => {
                         p.err_ext = rej
-                        let flow = reject_effect(mut p, frame.mode)?
+                        let flow = reject_effect(mut p, cat, table, frame.mode)?
                         if flow is .Raise { return flow }
                         frame.stage = .Done
                     }
@@ -483,7 +512,7 @@ priv fn drive_event(mut p: Pager, cat: Catalog, mut facts: Evidence, mut state: 
                     .Update(old, next, i) => {
                         let arm = plan.arms[i]
                         let .Assign(fields, _, _) = arm.effect else { fail Error.Corrupt }
-                        let update = row_event(frame.event.target, .Update(move old, move next), fields.clone(), .None)
+                        let update = row_event(frame.event.target, .Update(move old, move next), fields.clone(), frame.event.caller)
                         update.mentioned = arm.mentioned.clone()
                         depart_event(mut stack, frame)
                         push_event(mut stack, move update, .Some(.Abort), p.work.spool_top)?
@@ -501,7 +530,7 @@ priv fn drive_event(mut p: Pager, cat: Catalog, mut facts: Evidence, mut state: 
                 mu_batch(mut p, cat, table, .All, mut facts, mut tmp)?
             }
             if frame.stage == .Check && check_effect(mut p, cat, table, facts, state.recursive, mut frame, mut work)? is .Skip {
-                let flow = reject_effect(mut p, frame.mode)?
+                let flow = reject_effect(mut p, cat, table, frame.mode)?
                 if flow is .Raise { return flow }
                 frame.stage = .Done
             }
@@ -601,7 +630,7 @@ priv fn drive_event(mut p: Pager, cat: Catalog, mut facts: Evidence, mut state: 
 priv fn run_event(mut p: Pager, cat: Catalog, mut facts: Evidence, mut state: RuleState, mut work: StatementWork,
              mut tmp: TreeWork, move event: EventFrame, mode: Option<ConflictPolicy>, upsert: Option<UpsertPlan>,
              bindings: [OwnedVal], returning: Option<Query>, header: bool, mut out: Output) needs { std.sys.Fs } fails { Error } {
-    let stack = TriggerStack {}
+    let stack = TriggerStack { budget: CallBudget { bytes: p.retained_base } }
     let result = drive_event(mut p, cat, mut facts, mut state, mut work, mut tmp, move event, mode, upsert, bindings,
                              returning, header, mut out, mut stack)?
     if result is .Raise {

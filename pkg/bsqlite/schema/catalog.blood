@@ -38,7 +38,9 @@ priv struct SqlObjects {
     priv triggers: Vec<TriggerRule> = [],
     priv references: Vec<ReferenceRule> = [],
     priv order: Vec<CatalogEntry>, priv names: Vec<NameUse> = [],
-    priv joins: Vec<(ObjectRef, ColumnId)> = [], priv state: BindingState = .Deferred,
+    priv joins: Vec<(ObjectRef, ColumnId, ObjectRef)> = [], priv state: BindingState = .Deferred,
+    /// Why a view or trigger can't be bound, when `state` says so.
+    priv fault: str = "",
     priv bytes: CatalogBytes = CatalogBytes {},
 }
 priv struct SchemaLine { priv id: ObjectRef, priv kind: str, priv name: str, priv owner: str, priv root: u32, priv sql: Option<str> }
@@ -154,8 +156,11 @@ priv fn edit_catalog_rows(mut p: Pager, edits: [LineEdit], mut tmp: TreeWork) ne
 priv fn execute_delta(mut s: Session, move delta: SchemaDelta) needs { std.sys.Fs } fails { Error } {
     if delta.stamp != s.layout { fail Error.Corrupt }
     let projected: Option<Catalog> = if delta.alter is .Some(rule) {
-        if rule.rejected { fail Error.Sql { at: 0 } }
         let .Some(before) = s.catalog else { fail Error.Corrupt }
+        if rule.rejected {
+            if rule.fault.len() != 0 { set_err_text(mut s.pager, rule.fault.clone()) }
+            fail Error.Sql { at: 0 }
+        }
         if rule.non_constant_default && !alter_table_empty(mut s.pager, before, rule.table)? { fail Error.Sql { at: 0 } }
         if rule.stored_added && !alter_table_empty(mut s.pager, before, rule.table)? { fail Error.Sql { at: 0 } }
         let after = project_alter(mut s.pager, before, delta.edits.view_of(), rule, s.hash_key)?

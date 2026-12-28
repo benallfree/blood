@@ -1,0 +1,123 @@
+/// DO UPDATE clauses that hold subqueries.
+namespace bsqlite
+
+// SET and WHERE are kept as an UPDATE of the conflicting row. excluded.x is read
+// as a parameter, numbered after the statement's own, so a subquery can use it at
+// any depth. A subquery that reads neither row runs once for the whole statement.
+
+priv struct UpsertQueries {
+    priv query: Query, priv alias: str, priv reads: Vec<RegisterRead>,
+    /// The number of the first excluded.x parameter.
+    priv base: u32,
+    priv correlated: Vec<bool> = [], priv validated: bool = false,
+}
+
+priv struct ProposedUses { priv slots: SlotPlan, priv base: u32, priv reads: Vec<RegisterRead> }
+
+/// Numbers every excluded.x in an ON CONFLICT tail that holds a subquery.
+priv fn proposed_uses(t: Table, alias: str, sql: [u8], toks: [Token], slots: SlotPlan) -> Option<ProposedUses> fails { Error } {
+    if !holds_query(sql, toks) { return .None }
+    let out = ProposedUses { slots: SlotPlan { count: slots.count, uses: [] }, base: slots.count, reads: [] }
+    let own = 0u64
+    let shadowed = name_eq(alias, "excluded")
+    let i = 0u64
+    while i < toks.len {
+        let word = toks[i]
+        while own < slots.uses.len() && slots.uses[own].at <= word.off {
+            out.slots.uses.push(slots.uses[own])
+            own += 1
+        }
+        i += 1
+        if shadowed || !is_ident_token(word) || !name_eq(span_text(sql, word), "excluded") { continue }
+        if i >= 2 && tok_punct(sql, toks[i - 2], '.') { continue }
+        // A table called excluded inside a subquery would hide the new row.
+        if i + 1 >= toks.len || !tok_punct(sql, toks[i], '.') || !is_ident_token(toks[i + 1]) { fail Error.Unsupported }
+        let target = target_column(t, span_text(sql, toks[i + 1]))?
+        let id = register_id(mut out.reads, .Proposed, target)
+        let site = SlotUse { at: word.off, end: tok_after(toks[i + 1]), slot: ParamId { raw: out.base + id.to_u32() }, kind: .RowId }
+        if target is .Column(c) {
+            site.kind = .RowColumn
+            site.coll = .Some(t.cols[c.raw].coll)
+            site.aff = t.cols[c.raw].affinity
+        }
+        out.slots.uses.push(site)
+        i += 2
+    }
+    .Some(move out)
+}
+
+priv fn holds_query(sql: [u8], toks: [Token]) -> bool {
+    for i in 1..toks.len {
+        if tok_punct(sql, toks[i - 1], '(') && is_read(sql, toks[i]) { return true }
+        if tok_is(sql, toks[i - 1], "IN") && is_ident_token(toks[i]) { return true }
+    }
+    false
+}
+
+/// The stored-row shape bind_upsert checks, with a null where each subquery goes.
+priv fn without_queries(q: Query) -> Query {
+    let plain = q.clone()
+    for sub in q.subqueries { plain.exprs[sub.target.raw].kind = .Lit(.Null) }
+    plain.subqueries.clear()
+    plain
+}
+
+/// Checks the names in every arm's subqueries, so a wrong one fails before any row.
+priv fn attach_upsert_flags(mut p: Pager, cat: Catalog, table: TableId, mut plan: UpsertPlan) needs { std.sys.Fs } fails { Error } {
+    let flags: Vec<Vec<bool>> = []
+    for arm in plan.arms {
+        flags.push(if arm.queries is .Some(held) {
+            validate_deferred_query(mut p, cat, cat.schema.tables[table.raw], .Some(held.alias.clone()), held.query)?
+        } else { [] })
+    }
+    for i in 0..plan.arms.len() {
+        if plan.arms[i].queries is .Some(held) {
+            let checked = held.clone()
+            checked.correlated = flags[i].clone()
+            checked.validated = true
+            plan.arms[i].queries = .Some(move checked)
+        }
+    }
+}
+
+/// One list of subquery results per arm, empty until a conflict needs them.
+priv fn open_upsert_queries(mut p: Pager, cat: Catalog, table: TableId, plan: UpsertPlan) -> Vec<Vec<SubCacheEntry>> needs { std.sys.Fs } fails { Error } {
+    let out: Vec<Vec<SubCacheEntry>> = []
+    let some = for arm in plan.arms { if arm.queries is .Some { break true } } else { false }
+    if !some { return out }
+    for arm in plan.arms {
+        let .Some(held) = arm.queries else { out.push([]); continue }
+        let flags = if held.validated { held.correlated.clone() }
+            else { validate_deferred_query(mut p, cat, cat.schema.tables[table.raw], .Some(held.alias.clone()), held.query)? }
+        out.push(init_sub_cache(flags.view_of()))
+    }
+    out
+}
+
+priv fn apply_upsert_queries(mut p: Pager, cat: Catalog, t: Table, held: UpsertQueries, targets: [Target], stored: WriteRow,
+                             proposed: WriteRow, bindings: [OwnedVal], mut cache: Vec<SubCacheEntry>,
+                             mut scratch: std.bytes.Bytes) -> UpsertChoice needs { std.sys.Fs } fails { Error } {
+    if held.base.to_u64() > bindings.len || cache.len() != held.query.subqueries.len() { fail Error.Corrupt }
+    let values = copy_owned_values(bindings[0..held.base.to_u64()])
+    for read in held.reads {
+        values.push(match read.target { .Rowid => .Int(proposed.id), .Column(c) => reference_value(t, proposed, c) })
+    }
+    let q = held.query.clone()
+    resolve_operands(mut q, values.view_of())?
+    for i in 0..q.subqueries.len() {
+        q.subqueries[i].values = copy_owned_values(values.view_of())
+        // The values of the last conflict are part of what was kept.
+        cache[i].resolved_write = .None
+        let reads_row = for site in q.subqueries[i].uses { if site.slot.raw >= held.base { break true } } else { false }
+        if reads_row { cache[i].cached = false; cache[i].template = .None }
+    }
+    let in_filter = filter_mask(q)
+    let alias: Option<str> = .Some(held.alias.clone())
+    let key = cat.schema.hash_key
+    if q.filter is .Some {
+        let f = resolve_dml_subset_with_key(mut p, cat, t, alias, q, stored, mut cache, true, in_filter.view_of(), key)?
+        if !mu_matches(f, t, stored, mut scratch, live_sql(p))? { return .Ignore }
+    }
+    let r = resolve_dml_subset_with_key(mut p, cat, t, alias, q, stored, mut cache, false, in_filter.view_of(), key)?
+    .Update(mu_update_q(t, r, targets, stored, true, mut scratch, live_sql(p))?)
+}

@@ -42,24 +42,20 @@ test "tcl_parity_d: zero-arg printf/format and json_group aggregate classificati
         assert tp_rows(mut db, "SELECT concat()") == "ERR:Sql"
         assert tp_prep_err(mut db, "SELECT concat()") == "ERR:Sql"
 
-        // Valid json_group_array / json_group_object forms report Unsupported (not Sql).
-        let valid_jg: [str] = [
-            "SELECT json_group_array(a) FROM t",
-            "SELECT json_group_array(DISTINCT a) FROM t",
-            "SELECT json_group_array(ALL a) FROM t",
-            "SELECT json_group_array(a ORDER BY b) FROM t",
-            "SELECT json_group_array(a) FILTER (WHERE a > 0) FROM t",
-            "SELECT json_group_array(a) OVER () FROM t",
-            "SELECT json_group_object(b, a) FROM t",
-            "SELECT json_group_object(ALL b, a) FROM t",
-            "SELECT json_group_object(b, a ORDER BY a DESC) FROM t",
-            "SELECT json_group_object(b, a) FILTER (WHERE a > 0) FROM t",
+        // json_group_array / json_group_object.
+        let valid_jg: [(str, str)] = [
+            ("SELECT json_group_array(a) FROM t", "[1,2]"),
+            ("SELECT json_group_array(DISTINCT a) FROM t", "[1,2]"),
+            ("SELECT json_group_array(ALL a) FROM t", "[1,2]"),
+            ("SELECT json_group_array(a ORDER BY b) FROM t", "[1,2]"),
+            ("SELECT json_group_array(a) FILTER (WHERE a > 0) FROM t", "[1,2]"),
+            ("SELECT json_group_array(a) OVER () FROM t", "[1,2];[1,2]"),
+            ("SELECT json_group_object(b, a) FROM t", "{\"x\":1,\"y\":2}"),
+            ("SELECT json_group_object(ALL b, a) FROM t", "{\"x\":1,\"y\":2}"),
+            ("SELECT json_group_object(b, a ORDER BY a DESC) FROM t", "{\"y\":2,\"x\":1}"),
+            ("SELECT json_group_object(b, a) FILTER (WHERE a > 0) FROM t", "{\"x\":1,\"y\":2}"),
         ]
-        for q in valid_jg {
-            assert tp_rows(mut db, q) == "ERR:Unsupported"
-            assert tp_prep_err(mut db, q) == "ERR:Unsupported"
-        }
-
+        for case in valid_jg { assert tp_rows(mut db, case.0) == case.1 }
         // Invalid json_group_array / json_group_object forms stay Sql errors.
         let bad_jg: [str] = [
             "SELECT json_group_array() FROM t",
@@ -1160,16 +1156,16 @@ test "tcl_parity_d: SQLite 3.55.0 row-value regressions (alias vs outer, VALUES,
         let _ = db.exec("CREATE TABLE ctt(a INT, b INT); INSERT INTO ctt VALUES(1, 1); CREATE TABLE css(a INT); INSERT INTO css VALUES(99);")?
         assert tp_exec_err(mut db, "DELETE FROM ctt WHERE (1, 1) = (WITH c(x) AS (SELECT a) SELECT (SELECT x FROM c), (SELECT (SELECT x FROM c) FROM (SELECT 99 AS a)))") == "OK"
         assert tp_exec_err(mut db, "UPDATE ctt SET b = 2 WHERE (1, 1) = (WITH c(x) AS (SELECT a) SELECT (SELECT x FROM c), (SELECT (SELECT x FROM c) FROM css))") == "OK"
-        assert tp_exec_err(mut db, "DELETE FROM ctt WHERE 1 = (WITH c(x) AS (SELECT a) SELECT 1 WHERE EXISTS(SELECT x FROM c) AND EXISTS(SELECT 1 FROM (SELECT 99 AS a) WHERE (SELECT x FROM c) = 1))") == "ERR:Unsupported"
+        assert tp_exec_err(mut db, "DELETE FROM ctt WHERE 1 = (WITH c(x) AS (SELECT a) SELECT 1 WHERE EXISTS(SELECT x FROM c) AND EXISTS(SELECT 1 FROM (SELECT 99 AS a) WHERE (SELECT x FROM c) = 1))") == "OK"
         assert tp_exec_err(mut db, "DELETE FROM ctt WHERE 1 = (WITH c(x) AS (SELECT a) SELECT 1 WHERE (SELECT x FROM c) = 1 AND EXISTS(SELECT 99 AS a WHERE (SELECT x FROM c) = 1))") == "ERR:Unsupported"
-        assert tp_exec_err(mut db, "DELETE FROM ctt WHERE 1 = (WITH c(x) AS (SELECT rowid) SELECT 1 WHERE (SELECT x FROM c) = 1 AND EXISTS(SELECT 1 FROM (SELECT 99 AS rowid) WHERE (SELECT x FROM c) = 1))") == "ERR:Unsupported"
+        assert tp_exec_err(mut db, "DELETE FROM ctt WHERE 1 = (WITH c(x) AS (SELECT rowid) SELECT 1 WHERE (SELECT x FROM c) = 1 AND EXISTS(SELECT 1 FROM (SELECT 99 AS rowid) WHERE (SELECT x FROM c) = 1))") == "OK"
         assert tp_exec_err(mut db, "DELETE FROM ctt WHERE (1, 2) IN (WITH c(x) AS (SELECT a) SELECT x, 1 FROM c UNION ALL SELECT (SELECT x FROM c), 2 FROM (SELECT 99 AS a))") == "OK"
         assert tp_exec_err(mut db, "DELETE FROM ctt WHERE (1, 1) = (WITH c1(x) AS (SELECT a), c2(y) AS (SELECT x FROM c1) SELECT (SELECT x FROM c1), (SELECT (SELECT y FROM c2) FROM (SELECT 99 AS a)))") == "OK"
         assert tp_exec_err(mut db, "DELETE FROM ctt WHERE (1, 1) = (WITH c(x) AS (SELECT a) SELECT (SELECT x FROM c LIMIT 0), (SELECT 1 FROM (SELECT 99 AS a) WHERE EXISTS(SELECT x FROM c LIMIT 0)))") == "ERR:Unsupported"
         assert tp_exec_err(mut db, "DELETE FROM ctt WHERE (1, 1) = (WITH c(x) AS (SELECT a) SELECT (SELECT x FROM c LIMIT 0), (SELECT (SELECT x FROM c) FROM (SELECT 99 AS a)))") == "OK"
         assert tp_rows(mut db, "SELECT a,b FROM ctt") == "1,1"
         let _ = db.exec("CREATE TABLE cpt(\"true\" INT); INSERT INTO cpt VALUES(0); CREATE TABLE cps(\"true\" INT); INSERT INTO cps VALUES(1);")?
-        assert tp_exec_err(mut db, "DELETE FROM cpt WHERE 1 = (WITH c(x) AS (SELECT true) SELECT 1 WHERE (SELECT x FROM c) = 0 AND EXISTS(SELECT 1 FROM cps WHERE (SELECT x FROM c) = 0))") == "ERR:Unsupported"
+        assert tp_exec_err(mut db, "DELETE FROM cpt WHERE 1 = (WITH c(x) AS (SELECT true) SELECT 1 WHERE (SELECT x FROM c) = 0 AND EXISTS(SELECT 1 FROM cps WHERE (SELECT x FROM c) = 0))") == "OK"
         assert tp_rows(mut db, "SELECT \"true\" FROM cpt") == "0"
         let _ = db.exec("CREATE TABLE cu_ok(a INT); INSERT INTO cu_ok VALUES(1), (2);")?
         let _ = db.exec("DELETE FROM cu_ok WHERE (1, 1) = (WITH c(x) AS (SELECT a) SELECT (SELECT x FROM c), (SELECT x FROM c));")?
@@ -1483,7 +1479,7 @@ test "tcl_parity_d: fail-closed guards for BETWEEN, empty IN, aggregate IN, lift
         assert tp_exec_err(mut db, "DELETE FROM fg_t WHERE EXISTS(SELECT 1 AS x WHERE 1 IN (SELECT x FROM fg_u WHERE z=1 OR json('!')));") == "ERR:Unsupported"
         assert tp_rows(mut db, "SELECT EXISTS(SELECT 1 AS x WHERE 1 IN (SELECT x LIMIT 0))") == "ERR:Unsupported"
         assert tp_rows(mut db, "SELECT EXISTS(SELECT 1 AS x WHERE 1 IN (SELECT x FROM fg_u LIMIT 1 OFFSET 1))") == "ERR:Unsupported"
-        assert tp_exec_err(mut db, "DELETE FROM fg_p WHERE EXISTS(SELECT 1 FROM fg_u AS x WHERE EXISTS(SELECT 1 FROM fg_u AS y WHERE y.z=x.z AND true));") == "ERR:Unsupported"
+        assert tp_exec_err(mut db, "DELETE FROM fg_p WHERE EXISTS(SELECT 1 FROM fg_u AS x WHERE EXISTS(SELECT 1 FROM fg_u AS y WHERE y.z=x.z AND true));") == "OK"
         assert tp_exec_err(mut db, "DELETE FROM fg_t WHERE EXISTS(SELECT 1 AS x, 0 AS \"true\" WHERE (SELECT x FROM fg_u AS fg_t WHERE true OR fg_t.a));") == "ERR:Unsupported"
         assert tp_exec_err(mut db, "DELETE FROM fg_t WHERE EXISTS(SELECT 0 AS \"true\" WHERE (SELECT fg_t.a OR true FROM fg_u AS fg_t));") == "ERR:Unsupported"
         assert tp_exec_err(mut db, "DELETE FROM fg_t WHERE EXISTS(SELECT 1 AS x, 0 AS \"true\" WHERE (SELECT fg_t.a FROM fg_u AS fg_t WHERE true));") == "ERR:Unsupported"
