@@ -624,8 +624,7 @@ priv fn run_triggers(mut p: Pager, cat: Catalog, state: RuleState, facts: Eviden
         let child = command_row(mut p, cat, state.cache, step, values.view_of(), id, mut cursor)?
         if child is .Some(event) {
             frame.cursor = .Some(move cursor)
-            let policy = if step.target is .Some(.Virtual(_)) { step.mode } else { trigger_mode(frame.mode, step.mode) }
-            return .Submit(move event, policy)
+            return .Submit(move event, trigger_mode(frame.mode, step.mode))
         }
         if cursor.floor > p.work.spool_top { fail Error.Corrupt }
         rewind_spool(mut p.work, cursor.floor)

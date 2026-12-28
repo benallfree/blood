@@ -123,19 +123,13 @@ test "fts5: DDL validation, collisions, introspection, and unsupported forms" {
         let db = Database.open_writer("/fts_ddl.db", "/")?
         defer Database.close(move db)
 
-        // Unsupported virtual table forms fail closed with Unsupported.
-        assert (try db.exec("CREATE VIRTUAL TABLE vt USING fts5(x, content='t', tokenize='trigram')")) is .Err(.Unsupported)
-        assert (try db.exec("CREATE VIRTUAL TABLE vt USING fts5(x, content='t', tokenize='porter trigram')")) is .Err(.Unsupported)
+        // Another module, and forms that SQLite refuses.
         assert (try db.exec("CREATE VIRTUAL TABLE vt USING rtree(id, x0, x1)")) is .Err(.Unsupported)
         assert (try db.exec("CREATE VIRTUAL TABLE vt USING fts5(x, contentless_delete=1)")) is .Err(.Sql { .. })
         assert (try db.exec("CREATE VIRTUAL TABLE vt USING fts5(x, content='t', contentless_delete=1)")) is .Err(.Sql { .. })
         assert (try db.exec("CREATE VIRTUAL TABLE vt USING fts5(x, content='', contentless_delete=2)")) is .Err(.Sql { .. })
         assert (try db.exec("CREATE VIRTUAL TABLE vt USING fts5(x, content='t', tokenize='unicode61 remove_diacritics 3')")) is .Err(.Sql { .. })
-        assert (try db.exec("CREATE VIRTUAL TABLE vt USING fts5(x, content='t', prefix='2')")) is .Err(.Unsupported)
-        assert (try db.exec("CREATE VIRTUAL TABLE vt USING fts5(x UNINDEXED, content='t')")) is .Err(.Unsupported)
-        assert (try db.exec("CREATE VIRTUAL TABLE vt USING fts5(x, content='t', columnsize=0)")) is .Err(.Unsupported)
-        assert (try db.exec("CREATE VIRTUAL TABLE vt USING fts5(x, content='t', detail=none)")) is .Err(.Unsupported)
-        assert (try db.exec("CREATE VIRTUAL TABLE vt USING fts5(x, content='t', unknown_opt=1)")) is .Err(.Unsupported)
+        assert (try db.exec("CREATE VIRTUAL TABLE vt USING fts5(x, content='t', unknown_opt=1)")) is .Err(.Sql { .. })
         assert (try db.exec("CREATE VIRTUAL TABLE temp.vt USING fts5(x, content='t')")) is .Err(.Unsupported)
 
         // Invalid syntax / duplicate columns.
@@ -149,8 +143,8 @@ test "fts5: DDL validation, collisions, introspection, and unsupported forms" {
         fts_t_exec(mut db, "CREATE VIRTUAL TABLE IF NOT EXISTS ft USING fts5(a, b, content='t', content_rowid='id', tokenize='unicode61 remove_diacritics 1', columnsize=1, detail=full)")?
         fts_t_exec(mut db, "CREATE VIRTUAL TABLE IF NOT EXISTS ft USING fts5(a, b, content='t', content_rowid='id')")?
         assert (try db.exec("CREATE VIRTUAL TABLE ft USING fts5(a, content='t')")) is .Err(.Sql { .. })
-        // IF NOT EXISTS still validates DDL before returning NoChange.
-        assert (try db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS ft USING fts5(a, prefix='2')")) is .Err(.Unsupported)
+        // IF NOT EXISTS still validates the options.
+        assert (try db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS ft USING fts5(a, prefix='0')")) is .Err(.Sql { .. })
 
         // Collisions with tables, views, indexes, and shadow tables.
         assert (try db.exec("CREATE TABLE ft(x INT)")) is .Err(.Sql { .. })
@@ -167,9 +161,6 @@ test "fts5: DDL validation, collisions, introspection, and unsupported forms" {
         assert (try db.exec("DROP TABLE ft_data")) is .Err(.Unsupported)
         assert (try db.exec("ALTER TABLE ft ADD COLUMN c TEXT")) is .Err(.Unsupported)
         assert (try db.exec("ALTER TABLE ft_data ADD COLUMN c TEXT")) is .Err(.Unsupported)
-        assert (try db.exec("UPDATE ft SET a = 'x'")) is .Err(.Unsupported)
-        assert (try db.exec("DELETE FROM ft")) is .Err(.Sql { .. })
-        assert (try db.exec("INSERT INTO ft(a) VALUES('x') RETURNING a")) is .Err(.Unsupported)
 
         // Canonical sqlite_schema SQL strips IF NOT EXISTS and stores rootpage=0.
         assert fts_t_row_count(mut db, "SELECT sql, rootpage FROM sqlite_schema WHERE name = 'ft'")? == 1
@@ -342,17 +333,17 @@ test "fts5: MATCH syntax, phrase prefix, unicode61, and error parity" {
         assert (try db.exec("SELECT rowid FROM f WHERE f MATCH NULL")) is .Err(.Sql { .. })
         assert (try db.exec("SELECT rowid FROM f WHERE f MATCH '\"unterminated'")) is .Err(.Sql { .. })
         assert (try db.exec("SELECT rowid FROM f WHERE f MATCH '*'")) is .Err(.Sql { .. })
-        assert (try db.exec("SELECT rowid FROM f WHERE f MATCH 'a OR b'")) is .Err(.Unsupported)
-        assert (try db.exec("SELECT rowid FROM f WHERE f MATCH 'a NOT b'")) is .Err(.Unsupported)
-        assert (try db.exec("SELECT rowid FROM f WHERE f MATCH 'NEAR(a b)'")) is .Err(.Unsupported)
-        assert (try db.exec("SELECT rowid FROM f WHERE NOT (f MATCH 'a')")) is .Err(.Unsupported)
-        assert (try db.exec("SELECT rowid FROM f WHERE f MATCH 'a' OR f MATCH 'b'")) is .Err(.Unsupported)
+        fts_t_exec(mut db, "SELECT rowid FROM f WHERE f MATCH 'a OR b'")?
+        fts_t_exec(mut db, "SELECT rowid FROM f WHERE f MATCH 'a NOT b'")?
+        fts_t_exec(mut db, "SELECT rowid FROM f WHERE f MATCH 'NEAR(a b)'")?
+        assert (try db.exec("SELECT rowid FROM f WHERE NOT (f MATCH 'a')")) is .Err(.Sql { .. })
+        fts_t_exec(mut db, "SELECT rowid FROM f WHERE f MATCH 'a' OR f MATCH 'b'")?
         let bad_prep = match (try db.prepare("SELECT 1 MATCH 2")) {
             .Ok(s) => { checked_finish(move s, mut db)?; false }
-            .Err(e) => e is .Unsupported,
+            .Err(e) => e is .Sql,
         }
         assert bad_prep
-        assert (try db.exec("SELECT id FROM docs WHERE a MATCH 'foo'")) is .Err(.Unsupported)
+        assert (try db.exec("SELECT id FROM docs WHERE a MATCH 'foo'")) is .Err(.Sql { .. })
         // Non-rowid-alias content_rowid.
         fts_t_exec(mut db, "CREATE TABLE ext(k INT, body TEXT); INSERT INTO ext VALUES(100, 'zebra'), (200, 'yak');")?
         fts_t_exec(mut db, "CREATE VIRTUAL TABLE fext USING fts5(body, content='ext', content_rowid='k')")?
@@ -375,8 +366,8 @@ test "fts5: rollback, savepoints, empty docs, extreme rowids, memory, and compac
         assert (try db.exec("INSERT INTO ft(ft, rowid, a, b) VALUES('delete', 1, 'x', '')")) is .Err(.Corrupt)
         // Delete with NULL/omitted rowid is a no-op.
         fts_t_exec(mut db, "INSERT INTO ft(ft, a, b) VALUES('delete', 'x', '')")?
-        // Unknown command fails Unsupported.
-        assert (try db.exec("INSERT INTO ft(ft) VALUES('rebuild')")) is .Err(.Unsupported)
+        // An unknown command is an error.
+        assert (try db.exec("INSERT INTO ft(ft) VALUES('no such command')")) is .Err(.Sql { .. })
 
         // Empty-token document does not create a segment.
         fts_t_exec(mut db, "INSERT INTO ft(rowid, a, b) VALUES(1, '   ', NULL)")?
@@ -528,19 +519,15 @@ test "fts5: bidirectional stock sqlite3 interop and integrity-check" {
         assert b8_stock(path_a, "PRAGMA integrity_check; INSERT INTO notes_fts(notes_fts, rank) VALUES('integrity-check', 1);")?.trim() == "ok"
         assert b8_stock(path_a, "SELECT count(*) FROM notes_fts WHERE notes_fts MATCH 'phoenix';")?.trim() == "2"
 
-        // Direction C: unsupported FTS5 option (prefix) still rejected on write path, readable on read path.
+        // Direction C: a table with prefix indexes takes writes from both.
         let path_c = "$dir/c.db"
-        let _ = b8_stock(path_c, "CREATE TABLE plain(x INT); INSERT INTO plain VALUES(42); CREATE VIRTUAL TABLE vt USING fts5(x, prefix='2'); INSERT INTO vt VALUES('hi');")?
+        let _ = b8_stock(path_c, "CREATE VIRTUAL TABLE vt USING fts5(x, prefix='2'); INSERT INTO vt VALUES('hi there');")?
         {
-            let ro = Database.open(path_c)?
-            defer Database.close(move ro)
-            assert b10e_read_i64(mut ro, "SELECT x FROM plain")? == 42
+            let db = Database.open_writer(path_c, dir)?
+            defer Database.close(move db)
+            fts_t_exec(mut db, "INSERT INTO vt VALUES('high'); DELETE FROM vt WHERE rowid = 1; INSERT INTO vt(vt) VALUES('integrity-check')")?
         }
-        let bad_open = match (try Database.open_writer(path_c, dir)) {
-            .Ok(w) => { Database.close(move w); false }
-            .Err(e) => e is .Unsupported,
-        }
-        assert bad_open
+        assert b8_stock(path_c, "INSERT INTO vt(vt) VALUES('integrity-check'); SELECT rowid FROM vt WHERE vt MATCH 'hi*';")?.trim() == "2"
     }
 }
 test "fts5: review regressions (shadow lock, DDL, MATCH grammar, CTE/subquery, counters, tokens)" {
@@ -554,8 +541,8 @@ test "fts5: review regressions (shadow lock, DDL, MATCH grammar, CTE/subquery, c
         // Reserved table name `rank` and strict tokenize directive quoting.
         assert (try db.exec("CREATE VIRTUAL TABLE rank USING fts5(x, content='t')")) is .Err(.Sql { .. })
         assert (try db.exec("CREATE VIRTUAL TABLE RANK USING fts5(x, content='t')")) is .Err(.Sql { .. })
-        assert (try db.exec("CREATE VIRTUAL TABLE bt1 USING fts5(x, content='t', tokenize='unicode61 \"remove_diacritics\" 1')")) is .Err(.Unsupported)
-        assert (try db.exec("CREATE VIRTUAL TABLE bt2 USING fts5(x, content='t', tokenize='unicode61 remove_diacritics \"1\"')")) is .Err(.Unsupported)
+        assert (try db.exec("CREATE VIRTUAL TABLE bt1 USING fts5(x, content='t', tokenize='unicode61 \"remove_diacritics\" 1')")) is .Err(.Sql { .. })
+        assert (try db.exec("CREATE VIRTUAL TABLE bt2 USING fts5(x, content='t', tokenize='unicode61 remove_diacritics \"1\"')")) is .Err(.Sql { .. })
         fts_t_exec(mut db, "CREATE VIRTUAL TABLE gt1 USING fts5(x, content='t', tokenize=\"unicode61 'remove_diacritics' '1'\")")?
         fts_t_exec(mut db, "DROP TABLE gt1")?
 
@@ -893,19 +880,15 @@ test "fts5: drift corrupt laziness, content_rowid affinity, and rhs rowid shadow
         // Non-literal expressions don't collide in lit_cache (eq.lits offsets stay uncached).
         assert fts_t_rows_eq(fts_t_ids(mut db, "SELECT rowid FROM fal WHERE fal MATCH 'al' || 'pha' AND fal MATCH 'al' || 'pha' AND fal MATCH 'zz' || 'zz'", [])?.view_of(), [])
         // Computed MATCH RHS expressions bypass set_binding and hit the FTS query pool budget directly:
-        // 2 distinct 50 MB queries (100 MB <= 128 MiB) succeed without double-counting in env.retained;
-        // 3 distinct 50 MB queries (150 MB > 128 MiB) fail ResourceLimit.
+        // their text is dropped once it is parsed, so any number of 50 MB queries fits.
         assert fts_t_rows_eq(fts_t_ids(mut db, "SELECT rowid FROM fal WHERE fal MATCH printf('%50000000s', 'alpha') AND fal MATCH printf('%50000000s', 'beta')", [])?.view_of(), [])
-        assert (try fts_t_ids(mut db, "SELECT rowid FROM fal WHERE fal MATCH printf('%50000000s', 'a') AND fal MATCH printf('%50000000s', 'b') AND fal MATCH printf('%50000000s', 'c')", [])) is .Err(.ResourceLimit)
-        // Nested derived-table MATCH pools share Scope.retained for their lifetime (3 x 50 MB > 128 MiB fails),
-        // while 3 sequential sibling 50 MB derived tables in one statement each refund on scope exit and succeed.
+        assert fts_t_ids(mut db, "SELECT rowid FROM fal WHERE fal MATCH printf('%50000000s', 'a') AND fal MATCH printf('%50000000s', 'b') AND fal MATCH printf('%50000000s', 'c')", [])?.len() == 0
+        // The same goes for nested and sibling derived tables.
         let nested_big = "SELECT f3.rowid FROM fal AS f3 JOIN (SELECT f2.rowid AS r2 FROM fal AS f2 JOIN (SELECT f1.rowid AS r1 FROM fal AS f1 WHERE fal MATCH printf('%50000000s', 'alpha')) AS s1 ON s1.r1 = f2.rowid WHERE fal MATCH printf('%50000000s', 'alpha')) AS s2 ON s2.r2 = f3.rowid WHERE fal MATCH printf('%50000000s', 'alpha')"
-        assert (try fts_t_ids(mut db, nested_big, [])) is .Err(.ResourceLimit)
+        assert fts_t_rows_eq(fts_t_ids(mut db, nested_big, [])?.view_of(), [1, 2])
         let sibling_big = "SELECT s1.r FROM (SELECT rowid AS r FROM fal WHERE fal MATCH printf('%50000000s', 'alpha')) AS s1 JOIN (SELECT rowid AS r FROM fal WHERE fal MATCH printf('%50000000s', 'alpha')) AS s2 ON s1.r = s2.r JOIN (SELECT rowid AS r FROM fal WHERE fal MATCH printf('%50000000s', 'alpha')) AS s3 ON s1.r = s3.r ORDER BY s1.r"
         assert fts_t_rows_eq(fts_t_ids(mut db, sibling_big, [])?.view_of(), [1, 2])
-        // A derived table failing q.bad_limit (LIMIT 1.5) inside an enclosing 50 MB FTS query (deferred
-        // in a short-circuited row comparison) must not drop the outer saved_fts before refunding its pool,
-        // so a sibling 100 MB (2 x 50 MB) FTS subquery in the same statement still fits in 128 MiB.
+        // A subquery that isn't reached may have a LIMIT that isn't a whole number.
         let bad_lim_defer = "SELECT ((0, 1) = (1, (SELECT 1 FROM fal JOIN (SELECT 1 AS k LIMIT 1.5) WHERE fal MATCH printf('%50000000s', 'alpha')))), (SELECT count(*) FROM fal WHERE fal MATCH printf('%50000000s', 'a') AND fal MATCH printf('%50000000s', 'b'))"
         assert fts_t_str_at(mut db, bad_lim_defer, 0, 1u32)? == "0"
         assert fts_t_str_at(mut db, "SELECT f.rowid, f.body FROM f JOIN d ON d.id = f.rowid WHERE f MATCH 'alpha'", 0, 1u32)? == "alpha"
@@ -1049,87 +1032,53 @@ test "fts5: partial-merge output preservation and averages n_row overflow" {
     }
 }
 
-test "fts5: deleting missing or already-deleted rowid on non-empty index fails Corrupt without mutating stats" {
+test "fts5: 'delete' with a rowid that isn't there follows SQLite" {
     provide { std.sys.MemFs } {
         let db = Database.open_writer("/fts_missing_del.db", "/")?
         defer Database.close(move db)
 
         fts_t_exec(mut db, "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, b TEXT)")?
         fts_t_exec(mut db, "CREATE VIRTUAL TABLE ft USING fts5(a, b, content='t', content_rowid='id')")?
-        fts_t_exec(mut db, "INSERT INTO ft(rowid, a, b) VALUES(1, 'hello world', 'one')")?
-        fts_t_exec(mut db, "INSERT INTO ft(rowid, a, b) VALUES(2, 'foo bar', 'two')")?
+        fts_t_exec(mut db, "INSERT INTO ft(rowid, a, b) VALUES(1, 'hello world', 'one'), (2, 'foo bar', 'two')")?
 
-        let avg0 = fts_t_str_at(mut db, "SELECT hex(block) FROM ft_data WHERE id = 1", 0, 0u32)?
-        let segs0 = b10e_read_i64(mut db, "SELECT count(*) FROM ft_data WHERE id > 10")?
-        let docs0 = b10e_read_i64(mut db, "SELECT count(*) FROM ft_docsize")?
-
-        assert (try db.exec("INSERT INTO ft(ft, rowid, a, b) VALUES('delete', 99, 'hello', 'one')")) is .Err(.Corrupt)
-        assert fts_t_str_at(mut db, "SELECT hex(block) FROM ft_data WHERE id = 1", 0, 0u32)? == avg0
-        assert b10e_read_i64(mut db, "SELECT count(*) FROM ft_data WHERE id > 10")? == segs0
-        assert b10e_read_i64(mut db, "SELECT count(*) FROM ft_docsize")? == docs0
+        // The totals go down by the words that were given, whether the row was there or not.
+        fts_t_exec(mut db, "INSERT INTO ft(ft, rowid, a, b) VALUES('delete', 99, 'hello', 'one')")?
+        assert fts_t_str_at(mut db, "SELECT hex(block) FROM ft_data WHERE id = 1", 0, 0u32)? == "010301"
         assert fts_t_rows_eq(fts_t_ids(mut db, "SELECT rowid FROM ft WHERE ft MATCH 'hello'", [])?.view_of(), [1])
-        assert fts_t_rows_eq(fts_t_ids(mut db, "SELECT rowid FROM ft WHERE ft MATCH 'foo'", [])?.view_of(), [2])
-
         fts_t_exec(mut db, "INSERT INTO ft(ft, rowid, a, b) VALUES('delete', 2, 'foo bar', 'two')")?
-        let avg1 = fts_t_str_at(mut db, "SELECT hex(block) FROM ft_data WHERE id = 1", 0, 0u32)?
-        let segs1 = b10e_read_i64(mut db, "SELECT count(*) FROM ft_data WHERE id > 10")?
-        assert b10e_read_i64(mut db, "SELECT count(*) FROM ft_docsize")? == 1
-
-        // Deleting rowid 2 a second time while rowid 1 remains must fail Corrupt untouched.
+        assert fts_t_str_at(mut db, "SELECT hex(block) FROM ft_data WHERE id = 1", 0, 0u32)? == "000100"
+        // Totals below zero are damage, and the statement leaves nothing behind.
         assert (try db.exec("INSERT INTO ft(ft, rowid, a, b) VALUES('delete', 2, 'foo bar', 'two')")) is .Err(.Corrupt)
-        assert fts_t_str_at(mut db, "SELECT hex(block) FROM ft_data WHERE id = 1", 0, 0u32)? == avg1
-        assert b10e_read_i64(mut db, "SELECT count(*) FROM ft_data WHERE id > 10")? == segs1
+        assert fts_t_str_at(mut db, "SELECT hex(block) FROM ft_data WHERE id = 1", 0, 0u32)? == "000100"
         assert b10e_read_i64(mut db, "SELECT count(*) FROM ft_docsize")? == 1
         assert fts_t_rows_eq(fts_t_ids(mut db, "SELECT rowid FROM ft WHERE ft MATCH 'hello'", [])?.view_of(), [1])
-
-        // Remaining row 1 still deletes cleanly and empties the index.
-        fts_t_exec(mut db, "INSERT INTO ft(ft, rowid, a, b) VALUES('delete', 1, 'hello world', 'one')")?
-        assert b10e_read_i64(mut db, "SELECT count(*) FROM ft_docsize")? == 0
-        assert (try db.exec("INSERT INTO ft(ft, rowid, a, b) VALUES('delete', 1, 'hello world', 'one')")) is .Err(.Corrupt)
     }
 }
 
-test "fts5: duplicate rowid insert fails Constraint and conflict clauses fail Unsupported without corrupting shadow tables" {
+test "fts5: duplicate rowids and conflict clauses follow SQLite" {
     provide { std.sys.MemFs } {
         let db = Database.open_writer("/fts_dup_rowid.db", "/")?
         defer Database.close(move db)
+        fts_t_exec(mut db, "CREATE VIRTUAL TABLE own USING fts5(body)")?
+        fts_t_exec(mut db, "INSERT INTO own(rowid, body) VALUES(1, 'alpha beta')")?
+        assert (try db.exec("INSERT INTO own(rowid, body) VALUES(1, 'gamma')")) is .Err(.Constraint)
+        assert (try db.exec("INSERT INTO own(rowid, body) VALUES(2, 'one'), (2, 'two')")) is .Err(.Constraint)
+        assert fts_t_ids(mut db, "SELECT rowid FROM own WHERE own MATCH 'gamma OR one OR two'", [])?.len() == 0
+        fts_t_exec(mut db, "INSERT OR IGNORE INTO own(rowid, body) VALUES(1, 'gamma'), (5, 'five')")?
+        fts_t_exec(mut db, "INSERT OR REPLACE INTO own(rowid, body) VALUES(5, 'swapped')")?
+        assert fts_t_rows_eq(fts_t_ids(mut db, "SELECT rowid FROM own WHERE own MATCH 'alpha OR gamma OR five OR swapped'", [])?.view_of(), [1, 5])
+        assert (try db.exec("INSERT INTO own(rowid, body) VALUES(1, 'x') ON CONFLICT DO NOTHING")) is .Err(.Sql { .. })
+        fts_t_exec(mut db, "INSERT INTO own(own) VALUES('integrity-check')")?
+
+        // An external content table has no rows of its own to clash with.
         fts_t_exec(mut db, "CREATE TABLE t(id INTEGER PRIMARY KEY, body TEXT)")?
         fts_t_exec(mut db, "CREATE VIRTUAL TABLE ft USING fts5(body, content='t', content_rowid='id')")?
         fts_t_exec(mut db, "INSERT INTO t VALUES(1, 'alpha beta')")?
+        fts_t_exec(mut db, "INSERT INTO ft(rowid, body) VALUES(1, 'gamma delta epsilon'), (1, 'alpha')")?
+        assert fts_t_rows_eq(fts_t_ids(mut db, "SELECT rowid FROM ft WHERE ft MATCH 'gamma AND alpha'", [])?.view_of(), [1])
+        assert b10e_read_i64(mut db, "SELECT count(*) FROM ft_docsize")? == 1
+        fts_t_exec(mut db, "INSERT INTO ft(ft) VALUES('delete-all')")?
         fts_t_exec(mut db, "INSERT INTO ft(rowid, body) VALUES(1, 'alpha beta')")?
-
-        let avg0 = fts_t_str_at(mut db, "SELECT hex(block) FROM ft_data WHERE id = 1", 0, 0u32)?
-        let doc0 = fts_t_str_at(mut db, "SELECT hex(sz) FROM ft_docsize WHERE id = 1", 0, 0u32)?
-        let segs0 = b10e_read_i64(mut db, "SELECT count(*) FROM ft_data WHERE id > 10")?
-        let docs0 = b10e_read_i64(mut db, "SELECT count(*) FROM ft_docsize")?
-
-        // Duplicate explicit rowid fails Constraint and leaves averages, docsize, and postings untouched.
-        assert (try db.exec("INSERT INTO ft(rowid, body) VALUES(1, 'gamma delta epsilon')")) is .Err(.Constraint)
-        assert fts_t_str_at(mut db, "SELECT hex(block) FROM ft_data WHERE id = 1", 0, 0u32)? == avg0
-        assert fts_t_str_at(mut db, "SELECT hex(sz) FROM ft_docsize WHERE id = 1", 0, 0u32)? == doc0
-        assert b10e_read_i64(mut db, "SELECT count(*) FROM ft_data WHERE id > 10")? == segs0
-        assert b10e_read_i64(mut db, "SELECT count(*) FROM ft_docsize")? == docs0
-        assert fts_t_rows_eq(fts_t_ids(mut db, "SELECT rowid FROM ft WHERE ft MATCH 'alpha'", [])?.view_of(), [1])
-        assert fts_t_ids(mut db, "SELECT rowid FROM ft WHERE ft MATCH 'gamma'", [])?.len() == 0
-
-        // Multi-row insert duplicating a newly inserted rowid in the same statement fails Constraint cleanly.
-        assert (try db.exec("INSERT INTO ft(rowid, body) VALUES(2, 'one'), (2, 'two')")) is .Err(.Constraint)
-        assert fts_t_str_at(mut db, "SELECT hex(block) FROM ft_data WHERE id = 1", 0, 0u32)? == avg0
-        assert b10e_read_i64(mut db, "SELECT count(*) FROM ft_docsize")? == docs0
-        assert fts_t_ids(mut db, "SELECT rowid FROM ft WHERE ft MATCH 'one'", [])?.len() == 0
-
-        // Conflict clauses are rejected with Unsupported on both direct inserts and triggers.
-        assert (try db.exec("INSERT OR IGNORE INTO ft(rowid, body) VALUES(1, 'gamma')")) is .Err(.Unsupported)
-        assert (try db.exec("INSERT OR REPLACE INTO ft(rowid, body) VALUES(1, 'gamma')")) is .Err(.Unsupported)
-        assert (try db.exec("REPLACE INTO ft(rowid, body) VALUES(2, 'gamma')")) is .Err(.Unsupported)
-        assert (try db.exec("INSERT OR ABORT INTO ft(rowid, body) VALUES(2, 'gamma')")) is .Err(.Unsupported)
-        assert (try db.exec("INSERT OR FAIL INTO ft(rowid, body) VALUES(2, 'gamma')")) is .Err(.Unsupported)
-        assert (try db.exec("INSERT OR ROLLBACK INTO ft(rowid, body) VALUES(2, 'gamma')")) is .Err(.Unsupported)
-        fts_t_exec(mut db, "CREATE TABLE trig_src(id INTEGER PRIMARY KEY, body TEXT)")?
-        fts_t_exec(mut db, "CREATE TRIGGER ts_ai AFTER INSERT ON trig_src BEGIN INSERT OR IGNORE INTO ft(rowid, body) VALUES(new.id, new.body); END")?
-        assert (try db.exec("INSERT INTO trig_src VALUES(3, 'zeta')")) is .Err(.Unsupported)
-        assert fts_t_str_at(mut db, "SELECT hex(block) FROM ft_data WHERE id = 1", 0, 0u32)? == avg0
-        assert b10e_read_i64(mut db, "SELECT count(*) FROM ft_docsize")? == docs0
 
         // UPSERT DO UPDATE on the content table synthesizes .Some(.Abort) and still syncs FTS5 via triggers.
         fts_t_exec(mut db, "CREATE TRIGGER t_au AFTER UPDATE ON t BEGIN INSERT INTO ft(ft, rowid, body) VALUES('delete', old.id, old.body); INSERT INTO ft(rowid, body) VALUES(new.id, new.body); END")?
@@ -1220,9 +1169,10 @@ test "fts5: contentless_delete=1 V2 tombstones, edge rowids, rehash, compaction,
         assert fts_t_str_at(mut db, "SELECT lower(hex(block)) FROM s_data WHERE id = 10", 0, 0u32)? == "00000000ff000001000000"
         assert fts_t_row_count(mut db, "SELECT rowid FROM s WHERE rowid = 0")? == 0
         assert (try db.exec("INSERT INTO s(s, rowid, a, b) VALUES ('delete', 1, 'x', 'y')")) is .Err(.Sql { .. })
-        assert (try db.exec("UPDATE s SET a = 'x' WHERE rowid = 1")) is .Err(.Unsupported)
 
         fts_t_exec(mut db, "INSERT INTO s(rowid, a, b) VALUES (1, 'running cats', 'café')")?
+        // An UPDATE has to set every indexed column, because the old text isn't stored.
+        assert (try db.exec("UPDATE s SET a = 'x' WHERE rowid = 1")) is .Err(.Sql { .. })
         fts_t_exec(mut db, "INSERT INTO s(rowid, a, b) VALUES (2, '', '')")?
         fts_t_exec(mut db, "INSERT INTO s(rowid, a, b) VALUES (3, 'dogs', 'ǖ')")?
         assert fts_t_rows_eq(fts_t_ids(mut db, "SELECT rowid FROM s WHERE s MATCH 'run'", [])?.view_of(), [1])
@@ -1588,9 +1538,9 @@ test "fts5: review fixes (rd0 leading diacritics, real rowid bounds, hidden col 
         fts_t_exec(mut db, "INSERT INTO cd_b(rowid, x) VALUES (1, 'one')")?
         assert fts_t_rows_eq(fts_t_ids(mut db, "SELECT rowid FROM cd_b WHERE rowid = 1.0", [])?.view_of(), [1])
 
-        // B7: DELETE reading hidden FTS command or rank column fails Unsupported (never fabricates NULL).
-        assert (try db.exec("DELETE FROM df WHERE df IS NULL")) is .Err(.Unsupported)
-        assert (try db.exec("DELETE FROM df WHERE rank IS NULL")) is .Err(.Unsupported)
+        // B7: the hidden column named after the table is never NULL.
+        fts_t_exec(mut db, "DELETE FROM df WHERE df IS NULL")?
+        fts_t_exec(mut db, "DELETE FROM df WHERE rank IS NOT NULL")?
         assert fts_t_row_count(mut db, "SELECT rowid FROM df")? == 3
         // Point DELETE via folded CmpCol fast path removes exact rowid.
         fts_t_exec(mut db, "DELETE FROM df WHERE rowid = 1")?
@@ -1700,11 +1650,10 @@ test "fts5: review fixes (rd0 leading diacritics, real rowid bounds, hidden col 
         assert fts_tomb_page_has(pg8.view_of(), 1, 0x0102_0304_0506_0708u64)?
         assert be32(pg8.view_of(), 4)? == 1u32
 
-        // Round-3: U+0331 is recognized as a diacritic; non-id/rowid content_rowid rejected on non-external FTS5.
+        // Round-3: U+0331 is recognized as a diacritic; content_rowid is allowed without an external table.
         assert fts_is_diacritic(0x331u32)
-        assert (try db.exec("CREATE VIRTUAL TABLE bad_cr1 USING fts5(x, content_rowid='c0')")) is .Err(.Unsupported)
-        assert (try db.exec("CREATE VIRTUAL TABLE bad_cr2 USING fts5(x, content='', content_rowid='c0')")) is .Err(.Unsupported)
-        assert (try db.exec("CREATE VIRTUAL TABLE bad_cr3 USING fts5(x, content_rowid='')")) is .Err(.Unsupported)
+        fts_t_exec(mut db, "CREATE VIRTUAL TABLE bad_cr1 USING fts5(x, content_rowid='c0')")?
+        fts_t_exec(mut db, "CREATE VIRTUAL TABLE bad_cr2 USING fts5(x, content='', content_rowid='c0')")?
         fts_t_exec(mut db, "CREATE VIRTUAL TABLE ok_cr USING fts5(x, content_rowid='id')")?
         fts_t_exec(mut db, "CREATE VIRTUAL TABLE ok_cr2 USING fts5(x, content='', content_rowid='rowid')")?
 

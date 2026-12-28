@@ -103,7 +103,7 @@ test "a view has no implicit rowid, table triggers, upsert target or write witho
     }
 }
 
-test "fts5 sync triggers succeed under outer INSERT OR IGNORE and OR REPLACE while rejecting explicit trigger policies" {
+test "fts5 sync triggers succeed under outer INSERT OR IGNORE and OR REPLACE and with policies of their own" {
     provide { std.sys.MemFs } {
         let db = Database.open_writer("/fts_outer_policy.db", "")?
         defer Database.close(move db)
@@ -132,19 +132,22 @@ test "fts5 sync triggers succeed under outer INSERT OR IGNORE and OR REPLACE whi
         assert connection_int(mut db, "SELECT count(*) FROM ft WHERE ft MATCH 'alpha'")? == 0
         assert connection_int(mut db, "SELECT count(*) FROM ft WHERE ft MATCH 'delta'")? == 1
 
-        // 3. With recursive_triggers=OFF (AFTER DELETE skipped), duplicate rowid in ft fails Constraint cleanly.
+        // 3. With recursive_triggers=OFF the delete trigger is skipped, so the old words stay in the index.
         let _ = db.exec("PRAGMA recursive_triggers = OFF")?
-        assert (try db.exec("INSERT OR REPLACE INTO t VALUES(1, 'epsilon')")) is .Err(.Constraint)
+        let _ = db.exec("INSERT OR REPLACE INTO t VALUES(1, 'epsilon')")?
         assert connection_int(mut db, "SELECT count(*) FROM ft_docsize")? == 2
         assert connection_int(mut db, "SELECT count(*) FROM ft WHERE ft MATCH 'delta'")? == 1
-        assert connection_int(mut db, "SELECT count(*) FROM ft WHERE ft MATCH 'epsilon'")? == 0
+        assert connection_int(mut db, "SELECT count(*) FROM ft WHERE ft MATCH 'epsilon'")? == 1
 
-        // 4. An explicit OR REPLACE/OR IGNORE written on the trigger step itself still fails Unsupported.
-        let _ = db.exec("CREATE TABLE bad_src(id INTEGER PRIMARY KEY, body TEXT);
-            CREATE TRIGGER bs_ai AFTER INSERT ON bad_src BEGIN
-                INSERT OR REPLACE INTO ft(rowid, body) VALUES(new.id, new.body);
-            END;")?
-        assert (try db.exec("INSERT INTO bad_src VALUES(3, 'zeta')")) is .Err(.Unsupported)
-        assert connection_int(mut db, "SELECT count(*) FROM ft_docsize")? == 2
+        // 4. OR REPLACE written on the trigger step itself replaces the row of the FTS5 table.
+        let _ = db.exec("CREATE VIRTUAL TABLE own USING fts5(body);
+            CREATE TABLE src(id INTEGER, body TEXT);
+            CREATE TRIGGER s_ai AFTER INSERT ON src BEGIN
+                INSERT OR REPLACE INTO own(rowid, body) VALUES(new.id, new.body);
+            END;
+            INSERT INTO src VALUES(3, 'one'), (3, 'two');")?
+        assert connection_int(mut db, "SELECT count(*) FROM own")? == 1
+        assert connection_int(mut db, "SELECT count(*) FROM own WHERE own MATCH 'one'")? == 0
+        assert connection_int(mut db, "SELECT count(*) FROM own WHERE own MATCH 'two'")? == 1
     }
 }

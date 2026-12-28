@@ -141,8 +141,6 @@ priv fn FtsQuery.text(mut q: FtsQuery) -> Vec<u8> fails { Error } {
     out
 }
 
-priv fn fts_cmp_u32(a: u32, b: u32) -> std.Ordering { a.cmp(b) }
-
 priv fn FtsQuery.column(mut q: FtsQuery, mut cols: Vec<u32>) fails { Error } {
     let raw = q.text()?
     let name = fts_words_of(raw)

@@ -46,13 +46,6 @@ priv fn fts_neutralize_expr(mut q: Query, e: ExprId, depth: u32) {
     q.exprs[e.raw].qualifier = .None
 }
 
-priv fn fts_query_has_match(q: Query) -> bool {
-    for node in q.exprs {
-        if node.kind is .Call(c) && c.func is .Core(.FtsMatch) { return true }
-    }
-    false
-}
-
 @derive(Copy, Eq)
 priv enum FtsTargetScope {
     Any,

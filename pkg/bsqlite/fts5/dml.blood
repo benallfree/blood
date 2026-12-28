@@ -537,6 +537,8 @@ priv fn fts_pick_targets(
     let d = decode_new()
     let tmp = std.bytes.Bytes.new()
     if query is .Some(x) {
+        // The rows below have no `rank`.
+        for node in filter.exprs { if node.kind is .Col(ci) && ci.to_u64() == ft.cols.len() + 1 { fail Error.Unsupported } }
         let ids = fts_eval_expr(mut p, ft, sh, x, retained, [], .None, false)?.ids
         let at: u64 = 0
         while at < ids.len() {
@@ -568,7 +570,7 @@ priv fn fts_pick_targets(
     let at = first(mut p, spec, mut c)?
     while at is .Some(pos) {
         let rid = place_rowid(mut p, spec, c, pos)?
-        let row = WriteRow { id: rid, vals: Vec.filled(ft.shape.cols.len(), OwnedVal.Null) }
+        let row = fts_filter_row(ft, rid)
         if ft.content is .Normal {
             let data = payload_at(mut p, spec, c, pos)?
             fts_decode_content_payload(mut p, data, ft.cols.len(), mut d, mut decoded)?
@@ -579,11 +581,18 @@ priv fn fts_pick_targets(
     }
 }
 
+/// A row for the filter of an UPDATE or DELETE. The hidden column named after the table is never NULL.
+priv fn fts_filter_row(ft: FtsTable, rid: i64) -> WriteRow {
+    let row = WriteRow { id: rid, vals: Vec.filled(ft.shape.cols.len(), OwnedVal.Null) }
+    row.vals[ft.cols.len()] = .Int(1i64)
+    row
+}
+
 /// Writes the rowids of the rows of `rel` that `filter` picks to `rows`.
 priv fn fts_pick_rows(mut p: Pager, ft: FtsTable, filter: Query, move rel: Relation, mut rows: Spool, mut tmp: std.bytes.Bytes) needs { std.sys.Fs } fails { Error } {
     for got in move rel.rows {
         let .Int(rid) = got.vals[0] else { fail Error.Corrupt }
-        let row = WriteRow { id: rid, vals: Vec.filled(ft.shape.cols.len(), OwnedVal.Null) }
+        let row = fts_filter_row(ft, rid)
         for ci in 0..ft.cols.len() { row.vals[ci] = got.vals[ci + 1].clone() }
         if mu_matches(filter, ft.shape, row, mut tmp, live_sql(p))? { fts_spool_id(mut p, rid, mut rows, mut tmp)? }
     }

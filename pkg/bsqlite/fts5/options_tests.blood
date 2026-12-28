@@ -1,0 +1,142 @@
+/// FTS5 options, query syntax, auxiliary functions and commands. The expected values come from SQLite 3.54.1.
+namespace bsqlite
+
+/// The rows of `sql`: columns joined by `|`, rows by a line break.
+priv fn fts_o_rows(mut db: Database, sql: str) -> str needs { std.sys.Fs } fails { Error } {
+    let st = db.prepare(sql)?
+    let out: str = ""
+    let read = try {
+        while st.step(mut db)? is .Row {
+            if out.len() != 0 { out.push("\n") }
+            for ci in 0..st.column_count() {
+                if ci != 0 { out.push("|") }
+                let v = st.column(ci)?
+                out.push(if v is .Null { "NULL" } else { std.text.from_utf8_slice(fts_val_text_bytes(v).view_of()) ?? "?" })
+            }
+        }
+    }
+    checked_finish(move st, mut db)?
+    if read is .Err(e) { fail e }
+    out
+}
+
+priv fn fts_o_error(mut db: Database, sql: str) -> str needs { std.sys.Fs } {
+    if (try db.exec(sql)) is .Err { db.session.pager.err_text.clone() } else { "no error" }
+}
+
+test "fts5: the search index the product creates" {
+    provide { std.sys.MemFs } {
+        let db = Database.open_writer("/fts_search.db", "/")?
+        defer Database.close(move db)
+        for _ in 0..2 {
+            fts_t_exec(mut db, "CREATE VIRTUAL TABLE IF NOT EXISTS _search_fts USING fts5(text, heading, chunk UNINDEXED, bucket UNINDEXED, tokenize = 'porter unicode61')")?
+        }
+        fts_t_exec(mut db, "INSERT INTO _search_fts(rowid, text, heading, chunk, bucket) VALUES (10, 'Running shoes are for runners who run', 'Shoes', 'c10', 'b1'), (11, 'The café serves coffee', 'Food', 'c11', 'b2'), (12, 'Runner beans grow', 'Garden', 'c12', 'b2')")?
+        fts_t_exec(mut db, "INSERT INTO _search_fts(text, heading, chunk, bucket) VALUES ('Unrelated words here', 'Runs', 'c13', 'b1')")?
+        assert fts_o_rows(mut db, "SELECT chunk, bm25(_search_fts) < 0 FROM _search_fts WHERE _search_fts MATCH 'run' AND bucket IN ('b1', 'b2') ORDER BY bm25(_search_fts)")? == "c10|1\nc13|1"
+        assert fts_o_rows(mut db, "SELECT chunk FROM _search_fts WHERE _search_fts MATCH 'run' AND bucket = 'b1' AND chunk <> 'c10' ORDER BY rank")? == "c13"
+        assert fts_o_rows(mut db, "SELECT chunk FROM _search_fts WHERE _search_fts MATCH 'cafe OR runner' ORDER BY rowid")? == "c11\nc12\nc10" ||
+            fts_o_rows(mut db, "SELECT chunk FROM _search_fts WHERE _search_fts MATCH 'cafe OR runner' ORDER BY rowid")? == "c10\nc11\nc12"
+        fts_t_exec(mut db, "UPDATE _search_fts SET text = 'now something else', chunk = 'c10b' WHERE rowid = 10")?
+        fts_t_exec(mut db, "DELETE FROM _search_fts WHERE chunk = 'c11'")?
+        assert b10e_read_i64(mut db, "SELECT changes()")? == 1
+        assert fts_o_rows(mut db, "SELECT rowid, chunk FROM _search_fts ORDER BY rowid")? == "10|c10b\n12|c12\n13|c13"
+        assert fts_o_rows(mut db, "SELECT chunk FROM _search_fts WHERE _search_fts MATCH 'run OR else' ORDER BY rowid")? == "c10b\nc13"
+        fts_t_exec(mut db, "INSERT INTO _search_fts(_search_fts) VALUES('integrity-check')")?
+        fts_t_exec(mut db, "DROP TABLE _search_fts")?
+        assert b10e_read_i64(mut db, "SELECT count(*) FROM sqlite_schema")? == 0
+    }
+}
+
+test "fts5: query syntax and the forms of MATCH" {
+    provide { std.sys.MemFs } {
+        let db = Database.open_writer("/fts_syntax.db", "/")?
+        defer Database.close(move db)
+        fts_t_exec(mut db, "CREATE VIRTUAL TABLE f USING fts5(a, b, c UNINDEXED)")?
+        fts_t_exec(mut db, "INSERT INTO f VALUES('one two three four','red green','k1'),('two one','blue red red','k2'),('three','four one two','k3'),('ones twos','greenish','k4'),('one x x x x x x two','','k5')")?
+        let cases: [(str, str); 16] = [
+            ("one two", "1\n2\n3\n5"), ("one + two", "1\n3"), ("one + tw*", "1\n3"), ("^two", "2"),
+            ("^\"one two\"", "1"), ("- a: one", "3"), ("a: (one OR red)", "1\n2\n5"), ("{a b}: four", "1\n3"),
+            ("NEAR(one two, 2)", "1\n2\n3"), ("NEAR(one two, 6)", "1\n2\n3\n5"), ("NEAR(\"one two\" four, 1)", "1\n3"),
+            ("one NOT (red OR x)", "3"), ("one OR three AND four NOT red", "1\n2\n3\n5"), ("gree*", "1\n4"),
+            ("c: k1", ""), ("\"two\" \"red\"", "1\n2"),
+        ]
+        for one in cases {
+            let sql = "SELECT rowid FROM f WHERE f MATCH '${one.0}' ORDER BY rowid"
+            assert fts_o_rows(mut db, sql)? == one.1
+        }
+        assert fts_o_rows(mut db, "SELECT rowid FROM f WHERE b MATCH 'red' AND a MATCH 'two' ORDER BY rowid")? == "1\n2"
+        assert fts_o_rows(mut db, "SELECT rowid FROM f WHERE f = 'red' ORDER BY rowid DESC")? == "2\n1"
+        assert fts_o_rows(mut db, "SELECT rowid FROM f('a: two') WHERE c > 'k1' ORDER BY rowid")? == "2\n5"
+        assert fts_o_rows(mut db, "SELECT x.rowid FROM f('red', 'bm25(1.0, 9.0)') x ORDER BY rank")? == "2\n1"
+        assert fts_o_rows(mut db, "SELECT rowid FROM f WHERE f MATCH 'three' OR rowid = 4 ORDER BY rowid")? == "1\n3\n4"
+        assert fts_o_rows(mut db, "SELECT rowid, highlight(f, 0, '[', ']'), snippet(f, -1, '<', '>', '..', 2) FROM f WHERE f MATCH '\"one two\"'")? ==
+            "1|[one two] three four|<one two>..\n3|three|four <one>.."
+        assert fts_o_error(mut db, "SELECT rowid FROM f WHERE f MATCH 'nope: one'") == "no such column: nope"
+        assert fts_o_error(mut db, "SELECT rowid FROM f WHERE f MATCH '\"one'") == "unterminated string"
+        assert fts_o_error(mut db, "SELECT rowid FROM f WHERE f MATCH 'one AND'") == "fts5: syntax error near \"\""
+        assert fts_o_error(mut db, "SELECT rowid FROM f WHERE NOT f MATCH 'one'") == "unable to use function MATCH in the requested context"
+    }
+}
+
+test "fts5: tokenizers, detail, columnsize and prefix" {
+    provide { std.sys.MemFs } {
+        let db = Database.open_writer("/fts_options.db", "/")?
+        defer Database.close(move db)
+        fts_t_exec(mut db, "CREATE VIRTUAL TABLE a USING fts5(x, tokenize=\"unicode61 remove_diacritics 0 tokenchars '-_.' separators 'x'\")")?
+        fts_t_exec(mut db, "INSERT INTO a VALUES('foo-bar café axb cafe v1.2_3')")?
+        assert fts_o_rows(mut db, "SELECT highlight(a, 0, '[', ']') FROM a WHERE a MATCH 'cafe OR \"v1.2_3\" OR b'")? == "foo-bar café ax[b] [cafe] [v1.2_3]"
+        assert fts_o_rows(mut db, "SELECT rowid FROM a WHERE a MATCH 'foo'")? == ""
+        fts_t_exec(mut db, "CREATE VIRTUAL TABLE b USING fts5(x, tokenize=\"unicode61 categories 'L* N* Co Mn'\")")?
+        fts_t_exec(mut db, "INSERT INTO b VALUES('Ünï 漢字 a_b')")?
+        assert fts_o_rows(mut db, "SELECT highlight(b, 0, '[', ']') FROM b WHERE b MATCH 'uni OR \"漢字\" OR b'")? == "[Ünï] [漢字] a_[b]"
+        fts_t_exec(mut db, "CREATE VIRTUAL TABLE t USING fts5(x, tokenize='trigram')")?
+        fts_t_exec(mut db, "INSERT INTO t VALUES('Hello World'), ('yellow'), ('ab')")?
+        assert fts_o_rows(mut db, "SELECT rowid, highlight(t, 0, '[', ']') FROM t WHERE t MATCH 'ELLO' ORDER BY rowid")? == "1|H[ello] World\n2|y[ello]w"
+        fts_t_exec(mut db, "CREATE VIRTUAL TABLE t2 USING fts5(x, tokenize='trigram case_sensitive 1')")?
+        fts_t_exec(mut db, "INSERT INTO t2 VALUES('Hello World'), ('yellow')")?
+        assert fts_o_rows(mut db, "SELECT rowid FROM t2 WHERE t2 MATCH 'Hel'")? == "1"
+        fts_t_exec(mut db, "CREATE VIRTUAL TABLE p USING fts5(x, y, prefix='1 2 3', detail=column, tokenize='porter ascii')")?
+        fts_t_exec(mut db, "INSERT INTO p VALUES('abcdef abx', 'zz abc'), ('abd', 'ab')")?
+        assert fts_o_rows(mut db, "SELECT rowid, highlight(p, 0, '<', '>') FROM p WHERE p MATCH 'ab*' ORDER BY rowid")? == "1|<abcdef> <abx>\n2|<abd>"
+        assert fts_o_error(mut db, "SELECT rowid FROM p WHERE p MATCH '\"abd ab\"'") == "fts5: phrase queries are not supported (detail!=full)"
+        fts_t_exec(mut db, "CREATE VIRTUAL TABLE n USING fts5(x, y, detail=none, columnsize=0)")?
+        fts_t_exec(mut db, "INSERT INTO n VALUES('abc def', 'ghi'), ('def', 'abc')")?
+        fts_t_exec(mut db, "UPDATE n SET x = 'new' WHERE rowid = 1")?
+        assert fts_o_rows(mut db, "SELECT rowid, x FROM n WHERE n MATCH 'new OR abc' ORDER BY rowid")? == "1|new\n2|def"
+        for name in ["a", "b", "t", "t2", "p", "n"] {
+            fts_t_exec(mut db, "INSERT INTO $name($name) VALUES('integrity-check')")?
+        }
+    }
+}
+
+test "fts5: commands, sync triggers, savepoints and VACUUM" {
+    provide { std.sys.MemFs } {
+        let db = Database.open_writer("/fts_commands.db", "/")?
+        defer Database.close(move db)
+        fts_t_exec(mut db, "CREATE TABLE t(id INTEGER PRIMARY KEY, a, b)")?
+        fts_t_exec(mut db, "INSERT INTO t VALUES(1, 'early', 'row')")?
+        fts_t_exec(mut db, "CREATE VIRTUAL TABLE f USING fts5(a, b, content='t', content_rowid='id')")?
+        fts_t_exec(mut db, "CREATE TRIGGER t_ai AFTER INSERT ON t BEGIN INSERT INTO f(rowid, a, b) VALUES (new.id, new.a, new.b); END")?
+        fts_t_exec(mut db, "CREATE TRIGGER t_ad AFTER DELETE ON t BEGIN INSERT INTO f(f, rowid, a, b) VALUES('delete', old.id, old.a, old.b); END")?
+        assert fts_o_rows(mut db, "SELECT rowid FROM f WHERE f MATCH 'early'")? == ""
+        assert fts_o_error(mut db, "INSERT INTO f(f, rank) VALUES('integrity-check', 1)") == "database disk image is malformed"
+        fts_t_exec(mut db, "INSERT INTO f(f) VALUES('rebuild')")?
+        fts_t_exec(mut db, "INSERT INTO t(a, b) VALUES('one two', 'three'), ('two three', 'four')")?
+        fts_t_exec(mut db, "BEGIN; INSERT INTO t(a, b) VALUES('gone', 'gone'); SAVEPOINT s; DELETE FROM t")?
+        assert fts_o_rows(mut db, "SELECT count(*) FROM f WHERE f MATCH 'two OR gone'")? == "0"
+        fts_t_exec(mut db, "ROLLBACK TO s; RELEASE s")?
+        assert fts_o_rows(mut db, "SELECT count(*) FROM f WHERE f MATCH 'two OR gone'")? == "3"
+        fts_t_exec(mut db, "ROLLBACK")?
+        assert fts_o_rows(mut db, "SELECT rowid FROM f WHERE f MATCH 'two OR gone OR early' ORDER BY rowid")? == "1\n2\n3"
+        fts_t_exec(mut db, "INSERT INTO f(f, rank) VALUES('merge', -4); INSERT INTO f(f) VALUES('optimize'); INSERT INTO f(f, rank) VALUES('automerge', 8)")?
+        fts_t_exec(mut db, "VACUUM")?
+        fts_t_exec(mut db, "INSERT INTO f(f, rank) VALUES('integrity-check', 1)")?
+        fts_t_exec(mut db, "INSERT INTO f(f, rank) VALUES('rank', 'bm25(10.0, 1.0)')")?
+        assert fts_o_rows(mut db, "SELECT rowid FROM f WHERE f MATCH 'three' ORDER BY rank")? == "3\n2"
+        fts_t_exec(mut db, "INSERT INTO f(f) VALUES('delete-all')")?
+        assert fts_o_rows(mut db, "SELECT rowid FROM f WHERE f MATCH 'two'")? == ""
+        assert fts_o_error(mut db, "INSERT INTO f(f) VALUES('bogus')") == "SQL logic error"
+        assert fts_o_error(mut db, "DELETE FROM f WHERE rowid = 2 RETURNING a") != "no error"
+    }
+}
