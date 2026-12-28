@@ -367,6 +367,8 @@ pub struct Query {
     /// including LIMIT and OFFSET which use their own expression arenas.
     pub parameter: Option<ExprId> = .None,
     pub filter: Option<ExprId>,
+    /// The `WHERE` terms whose subqueries run once per row, held apart from `filter`.
+    priv row_filter: Option<ExprId> = .None,
     pub defer_filter: Option<ExprId> = .None,
     pub defer_key_err: bool = false,
     pub group_by: Vec<ExprId>,
