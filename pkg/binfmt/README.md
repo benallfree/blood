@@ -5,7 +5,7 @@ Pure-Blood readers and writers for native toolchain binary formats (`caps: []`, 
 ## Files
 
 - `elf64.blood` — ELF64 and `ar` archives
-- `elf32.blood`, `ihex.blood` — ELF32 load segments and Intel HEX output for microcontrollers
+- `elf32.blood`, `ihex.blood`, `uf2.blood` — ELF32 load segments, and Intel HEX and UF2 output for microcontrollers
 - `macho64.blood`, `codesign.blood` — Mach-O 64 and ad-hoc code signatures
 - `pe.blood` — PE32 / PE32+
 - `dwarf_line.blood` — DWARF line tables

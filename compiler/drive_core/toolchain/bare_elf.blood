@@ -3,6 +3,31 @@
 /// the symbols defined here.
 namespace blood.drive_core;
 
+/// What a package's `bare_metal` link section may set, with `--defsym=NAME=NUMBER`: where the image
+/// starts and ends in flash and RAM, the size of the stack, and (when not 0) that a trap or fault
+/// restarts the chip instead of stopping it.
+pub const BARE_METAL_SYMBOLS: [str; 6] = [
+    "__blood_flash_start", "__blood_flash_end", "__blood_ram_start", "__blood_ram_end",
+    "__blood_stack_bytes", "__blood_reset_on_trap",
+]
+
+/// Whether `flag` is `--defsym=` with one of [[BARE_METAL_SYMBOLS]] and a decimal or `0x` number.
+pub fn bare_metal_ld_flag_ok(flag: str) -> bool {
+    if !flag.starts_with("--defsym=") { return false }
+    let parts = flag[9..flag.len()].clone().split("=")
+    if parts.len() != 2 { return false }
+    let known = for name in BARE_METAL_SYMBOLS { if name == parts[0] { break true } } else { false }
+    if !known { return false }
+    let hex = parts[1].starts_with("0x")
+    let digits = if hex { parts[1][2..parts[1].len()].clone() } else { parts[1].clone() }
+    if digits.len() == 0 || digits.len() > 10 { return false }
+    for b in std.bytes.of_str(digits) {
+        let ok = (b >= 48 && b <= 57) || (hex && ((b >= 65 && b <= 70) || (b >= 97 && b <= 102)))
+        if !ok { return false }
+    }
+    true
+}
+
 /// Stack reserved at the bottom of RAM: an eighth of it, so a 24 KiB part keeps room for data.
 priv fn bare_elf_stack_bytes(chip: compiler.BareMetalChip) -> u32 { chip.ram_bytes / 8 }
 
@@ -16,29 +41,47 @@ priv fn bare_elf_stack_bytes(chip: compiler.BareMetalChip) -> u32 { chip.ram_byt
 /// The start-up code copies `.data` and `.tdata` as one block, so both are padded to 64 bytes to
 /// keep their spacing the same in flash and RAM. Thread-locals start at that boundary, and the Arm
 /// ABI puts the thread pointer one 64-byte alignment unit below them.
+///
+/// A package can move the image with the symbols in [[BARE_METAL_SYMBOLS]]. The program headers are
+/// listed so that `ld.lld` never adds a segment for its own headers below the image, where a
+/// bootloader lives.
 pub fn bare_elf_linker_script(chip: compiler.BareMetalChip) -> str {
     """
     ENTRY(__blood_reset)
+    flash_start = DEFINED(__blood_flash_start) ? __blood_flash_start : ${chip.flash_origin};
+    flash_end = DEFINED(__blood_flash_end) ? __blood_flash_end : ${chip.flash_origin + chip.flash_bytes};
+    ram_start = DEFINED(__blood_ram_start) ? __blood_ram_start : ${chip.ram_origin};
+    ram_end = DEFINED(__blood_ram_end) ? __blood_ram_end : ${chip.ram_origin + chip.ram_bytes};
+    __blood_trap_reset = DEFINED(__blood_reset_on_trap) ? __blood_reset_on_trap != 0 : 0;
+    PHDRS
+    {
+      flash PT_LOAD FLAGS(5);
+      stack PT_LOAD FLAGS(6);
+      data PT_LOAD FLAGS(6);
+      tls PT_TLS FLAGS(4);
+      bss PT_LOAD FLAGS(6);
+    }
     MEMORY
     {
-      FLASH (rx) : ORIGIN = ${chip.flash_origin}, LENGTH = ${chip.flash_bytes}
-      RAM (rwx) : ORIGIN = ${chip.ram_origin}, LENGTH = ${chip.ram_bytes}
+      FLASH (rx) : ORIGIN = flash_start, LENGTH = flash_end - flash_start
+      RAM (rwx) : ORIGIN = ram_start, LENGTH = ram_end - ram_start
     }
     SECTIONS
     {
-      .vectors : { __blood_vectors_start = .; KEEP(*(.vectors)) } > FLASH
-      .text : { *(.text .text.*) } > FLASH
-      .rodata : { *(.rodata .rodata.* .blood_loc) } > FLASH
-      .stack (NOLOAD) : { . = . + ${bare_elf_stack_bytes(chip)}; . = ALIGN(8); __blood_stack_top = .; } > RAM
-      .data : ALIGN(64) { __blood_data_start = .; *(.data .data.* .got .got.*) . = ALIGN(64); } > RAM AT > FLASH
+      .vectors : { __blood_vectors_start = .; KEEP(*(.vectors)) } > FLASH :flash
+      .text : { *(.text .text.*) } > FLASH :flash
+      .rodata : { *(.rodata .rodata.* .blood_loc) } > FLASH :flash
+      .stack (NOLOAD) : { . = . + (DEFINED(__blood_stack_bytes) ? __blood_stack_bytes : ${bare_elf_stack_bytes(chip)}); . = ALIGN(8); __blood_stack_top = .; } > RAM :stack
+      .data : ALIGN(64) { __blood_data_start = .; *(.data .data.* .got .got.*) . = ALIGN(64); } > RAM AT > FLASH :data
       __blood_tls_base = . - 64;
-      .tdata : ALIGN(64) { *(.tdata .tdata.*) } > RAM AT > FLASH
+      .tdata : ALIGN(64) { *(.tdata .tdata.*) } > RAM AT > FLASH :data :tls
       __blood_data_end = ALIGN(4);
-      .tbss (NOLOAD) : ALIGN(64) { *(.tbss .tbss.*) } > RAM
-      .bss (NOLOAD) : ALIGN(64) { __blood_bss_start = .; . = . + SIZEOF(.tbss); *(.bss .bss.* COMMON) . = ALIGN(8); __blood_bss_end = .; } > RAM
+      .tbss (NOLOAD) : ALIGN(64) { *(.tbss .tbss.*) } > RAM :data :tls
+      .bss (NOLOAD) : ALIGN(64) { __blood_bss_start = .; . = . + SIZEOF(.tbss); *(.bss .bss.* COMMON) . = ALIGN(8); __blood_bss_end = .; } > RAM :bss
       __blood_data_load = LOADADDR(.data);
       __blood_heap_start = ALIGN(16);
-      __blood_heap_end = ORIGIN(RAM) + LENGTH(RAM);
+      __blood_heap_end = ram_end;
+      ASSERT(__blood_vectors_start == flash_start, "__blood_flash_start must be a multiple of 512")
       /DISCARD/ : { *(.ARM.exidx .ARM.exidx.* .ARM.extab .ARM.extab.* .comment .note .note.*) }
     }
     """
@@ -62,18 +105,35 @@ pub fn link_bare_elf_argv(plan: LinkPlan, inputs: LinkInputs, rsp: str, script: 
     out
 }
 
-/// Where a bare-metal link writes its Intel HEX copy: beside `out_path`, with `.elf` replaced.
-pub fn bare_elf_hex_path(out_path: str) -> str {
+/// Where a bare-metal link writes its `hex` or `uf2` copy: beside `out_path`, with `.elf` replaced.
+pub fn bare_elf_copy_path(out_path: str, extension: str) -> str {
     let stem = if out_path.ends_with(".elf") { out_path[0..out_path.len() - 4].clone() } else { out_path.clone() }
-    "$stem.hex"
+    "$stem.$extension"
 }
 
-/// Write the Intel HEX copy of the linked image `elf` to `hex`.
-priv fn write_bare_elf_hex(elf: str, hex: str, at: str) needs { std.os.Libc } fails { std.os.Errno, LinkFault } {
+/// The copies of the image at `elf` a flash tool reads, written beside it under `$tmp.*` names and
+/// ready to publish next to `out_path`: Intel HEX always, and UF2 when the image starts above
+/// address 0 on a chip with USB, because then a bootloader is there to take it. For any other image
+/// the UF2 entry is absent, which removes one left from an earlier build.
+priv fn write_bare_elf_copies(elf: str, chip: compiler.BareMetalChip, tmp: str, out_path: str) -> Vec<StagedSidecar> needs { std.os.Libc } fails { std.os.Errno, LinkFault } {
     let bytes = std.bytes.Bytes.new()
     std.os.read_file(elf, mut bytes)?
-    let .Some(text) = binfmt.ihex_of_elf32(bytes.view_of()) else {
-        fail LinkFault.Cc { at: "link $at", exit: 1, stderr: "ld.lld wrote an image with no readable ELF32 load segments" }
+    let unreadable = LinkFault.Cc { at: "link $out_path", exit: 1, stderr: "ld.lld wrote an image with no readable ELF32 load segments" }
+    let .Some(loads) = binfmt.elf32_loads(bytes.view_of()) else { fail unreadable }
+    let .Some(hex) = binfmt.ihex_of_elf32(bytes.view_of()) else { fail unreadable }
+    let above = loads.len() > 0 && loads[0].address != chip.flash_origin
+    let uf2: Option<Vec<u8>> = match chip.uf2_family {
+        .Some(family) if above => binfmt.uf2_of_elf32(bytes.view_of(), family)
+        .Some(_) | .None => .None
     }
-    write_file_bytes(hex, text)?
+    write_file_bytes("$tmp.hex", hex)?
+    if uf2 is .Some(file) {
+        try { write_file_bytes("$tmp.uf2", file)? } catch {
+            std.os.Errno { code } => { std.os.unlink_quiet("$tmp.hex"); fail std.os.Errno { code } }
+        }
+    }
+    [
+        StagedSidecar { tmp: "$tmp.hex", out: bare_elf_copy_path(out_path, "hex"), present: .Some(true) },
+        StagedSidecar { tmp: "$tmp.uf2", out: bare_elf_copy_path(out_path, "uf2"), present: .Some(uf2.is_some()) },
+    ]
 }

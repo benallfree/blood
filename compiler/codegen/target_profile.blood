@@ -612,6 +612,8 @@ pub struct BareMetalChip {
     pub irq_count: u32
     /// Whether the core computes `f32` in hardware.
     pub has_fpu: bool
+    /// The id that marks UF2 files for this chip, on the chips with USB.
+    pub uf2_family: Option<u32>
 }
 
 /// Whether `chip` has the Cortex-M4 FPU, which computes `f32` only.
@@ -638,6 +640,12 @@ pub fn Nrf52Chip.map(chip: Nrf52Chip) -> BareMetalChip {
     BareMetalChip {
         flash_origin: 0, flash_bytes: flash_kib * 1024, ram_origin: 0x2000_0000,
         ram_bytes: ram_kib * 1024, irq_count, has_fpu: chip.has_fpu(),
+        uf2_family: match chip {
+            .Nrf52820 => .Some(0x820D_9A5F)
+            .Nrf52833 => .Some(0x621E_937A)
+            .Nrf52840 => .Some(0xADA5_2840)
+            .Nrf52805 | .Nrf52810 | .Nrf52811 | .Nrf52832 => .None
+        },
     }
 }
 

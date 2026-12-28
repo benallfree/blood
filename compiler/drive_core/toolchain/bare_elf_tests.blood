@@ -4,10 +4,10 @@ namespace blood.drive_core;
 test "the nRF52840 linker script places code in flash and the stack below the data in RAM" {
     let .Some(chip) = NRF52840.spec.bare_metal_chip() else { fail NotFound {} }
     let script = bare_elf_linker_script(chip)
-    assert script.contains("FLASH (rx) : ORIGIN = 0, LENGTH = 1048576\n")
-    assert script.contains("RAM (rwx) : ORIGIN = 536870912, LENGTH = 262144\n")
+    assert script.contains(" __blood_flash_start : 0;\n") && script.contains(" __blood_flash_end : 1048576;\n")
+    assert script.contains(" __blood_ram_start : 536870912;\n") && script.contains(" __blood_ram_end : 537133056;\n")
     let at: u64 = 0
-    for section in [".vectors :", ".text :", ".rodata :", ".stack (NOLOAD) : { . = . + 32768;", ".data :", ".tdata :", ".tbss (NOLOAD)", ".bss (NOLOAD)", "__blood_heap_start ="] {
+    for section in [".vectors :", ".text :", ".rodata :", ".stack (NOLOAD) : { . = . + (DEFINED(__blood_stack_bytes) ? __blood_stack_bytes : 32768);", ".data :", ".tdata :", ".tbss (NOLOAD)", ".bss (NOLOAD)", "__blood_heap_start ="] {
         at = script.find_from(section, at)?
     }
 }
@@ -23,8 +23,19 @@ test "a bare-metal link passes its script to ld.lld and keeps symbols unless it 
     assert release.contains("--strip-debug")
 }
 
-test "the HEX copy replaces only an .elf suffix" {
-    assert bare_elf_hex_path("out/app.elf") == "out/app.hex"
-    assert bare_elf_hex_path("out/app") == "out/app.hex"
-    assert bare_elf_hex_path("out.elf/app.bin") == "out.elf/app.bin.hex"
+test "the flash copies replace only an .elf suffix" {
+    assert bare_elf_copy_path("out/app.elf", "hex") == "out/app.hex"
+    assert bare_elf_copy_path("out/app", "uf2") == "out/app.uf2"
+    assert bare_elf_copy_path("out.elf/app.bin", "hex") == "out.elf/app.bin.hex"
+}
+
+test "a package may set only the layout symbols, to plain numbers" {
+    for flag in ["--defsym=__blood_flash_start=0x26000", "--defsym=__blood_stack_bytes=8192", "--defsym=__blood_reset_on_trap=1"] {
+        assert bare_metal_ld_flag_ok(flag)
+    }
+    for flag in [
+        "--defsym=main=0", "--defsym=__blood_flash_start", "--defsym=__blood_flash_start=", "--defsym=__blood_flash_start=0x",
+        "--defsym=__blood_flash_start=main", "--defsym=__blood_flash_start=1=2", "--defsym=__blood_flash_start=26F",
+        "--defsym=__blood_flash_start=0x100000000000", "-T", "__blood_flash_start=1",
+    ] { assert !bare_metal_ld_flag_ok(flag) }
 }

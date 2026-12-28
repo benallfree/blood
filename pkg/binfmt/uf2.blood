@@ -1,0 +1,44 @@
+/// UF2 output: the file format a USB bootloader takes by drag and drop.
+namespace binfmt
+
+/// Flash bytes in one 512-byte block. Bootloaders expect 256, at a multiple of 256.
+priv const UF2_PAYLOAD: u64 = 256
+
+/// The UF2 file for the flash contents of the ELF32 image `bytes`, marked with the chip `family`
+/// that a bootloader checks before it writes anything. Bytes the image leaves out of a 256-byte
+/// piece are 0xFF, the erased state. Answers `None` when [[elf32_loads]] does.
+pub fn uf2_of_elf32(bytes: [u8], family: u32) -> Option<Vec<u8>> {
+    let .Some(loads) = elf32_loads(bytes) else { return .None }
+    let pages: Vec<u64> = []
+    for load in loads {
+        let first = load.address.to_u64() / UF2_PAYLOAD
+        let last = (load.address.to_u64() + load.len - 1) / UF2_PAYLOAD
+        for page in first..=last {
+            // Segments ascend, so only the newest page can come up twice.
+            if pages.len() == 0 || pages[pages.len() - 1] != page { pages.push(page) }
+        }
+    }
+    let out = std.bytes.Bytes.with_capacity(pages.len() * 512)
+    let from: u64 = 0
+    for i in 0..pages.len() {
+        let start = pages[i] * UF2_PAYLOAD
+        // Two magic numbers, the "family id present" flag, address, size, number, count, family.
+        for word in [0x0A32_4655u32, 0x9E5D_5157, 0x2000, start.to_u32(), UF2_PAYLOAD.to_u32(), i.to_u32(), pages.len().to_u32(), family] {
+            out.push_u32_le(word)
+        }
+        let data: [u8; 256] = [0xFF; 256]
+        while from < loads.len() && loads[from].address.to_u64() + loads[from].len <= start { from += 1 }
+        for k in from..loads.len() {
+            let load = loads[k]
+            let at = load.address.to_u64()
+            if at >= start + UF2_PAYLOAD { break }
+            let lo = std.num.max(at, start)
+            let hi = std.num.min(at + load.len, start + UF2_PAYLOAD)
+            for a in lo..hi { data[a - start] = bytes[load.offset + (a - at)] }
+        }
+        out.push_bytes(data)
+        for _ in 0..55u64 { out.push_u32_le(0) }
+        out.push_u32_le(0x0AB1_6F30)
+    }
+    .Some(std.bytes.Bytes.into_vec(move out))
+}

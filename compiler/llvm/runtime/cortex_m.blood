@@ -18,11 +18,14 @@ pub fn cortex_m_rt_ir(rt: RtInput, target: LlvmTarget) -> str fails { BodyGap } 
     let .Some(spec) = target_from_name_or_triple(rt.target.trim()) else {
         fail BodyGap { reason: "unknown bare-metal target ${rt.target}" }
     }
-    let .Some(chip) = spec.bare_metal_chip() else {
+    let .Nrf52(nrf52) = spec else {
         fail BodyGap { reason: "${rt.target} has no chip memory map" }
     }
+    let chip = nrf52.map()
     let out = freestanding_rt_ir(rt, target, cortex_m_page_source())?
     push_cortex_m_startup(mut out, chip)
+    push_nrf52_register_access(mut out)
+    push_nrf52_chip_init(mut out, nrf52)
     push_aeabi_memory(mut out)
     push_aeabi_shifts(mut out)
     push_aeabi_division(mut out)
@@ -46,8 +49,12 @@ priv fn cortex_m_page_source() -> FreestandingPageSource {
 }
 
 /// The vector table and the code behind it. Every entry but the stack pointer and reset goes to
-/// `@__blood_halt`, so a fault, a trap (`udf`, which escalates to HardFault) or an unexpected
-/// interrupt stops the core with `@__blood_last_trap` intact for a debugger.
+/// `@__blood_halt`, so a fault or a trap (`udf`, which escalates to HardFault) stops the core with
+/// `@__blood_last_trap` intact for a debugger, or restarts the chip if the image asks for that.
+///
+/// Interrupts are masked before anything else and stay masked. A handler would run in the middle
+/// of the allocator and other code that expects to finish undisturbed, so programs wait for
+/// interrupts with `std.ffi.irq` instead.
 priv fn push_cortex_m_startup(mut out: str, chip: BareMetalChip) {
     for sym in [
         "stack_top", "vectors_start", "data_load", "data_start", "data_end", "bss_start", "bss_end", "tls_base",
@@ -66,13 +73,13 @@ priv fn push_cortex_m_startup(mut out: str, chip: BareMetalChip) {
     let fpu_on = if chip.has_fpu { "movw r0, #0xED88\\0Amovt r0, #0xE000\\0Aldr r1, [r0]\\0Aorr r1, r1, #0xF00000\\0Astr r1, [r0]\\0Adsb\\0Aisb\\0A" } else { "" }
     push_ir_fn(mut out, "define hidden void @__blood_reset() naked noreturn nounwind", [
         ("entry", [
-            "call void asm sideeffect \"${fpu_on}b __blood_start\", \"\"()",
+            "call void asm sideeffect \"cpsid i\\0A${fpu_on}b __blood_start\", \"\"()",
             "unreachable",
         ]),
     ])
     push_ir_fn(mut out, "define hidden void @__blood_start() noreturn #0", [
         // VTOR: a bootloader may have started this image from an address other than 0.
-        ("entry", ["%vt = ptrtoint ptr @__blood_vectors_start to i32", "store volatile i32 %vt, ptr inttoptr (i32 -536810232 to ptr), align 4", "br label %copy"]),
+        ("entry", ["%vt = ptrtoint ptr @__blood_vectors_start to i32", "store volatile i32 %vt, ptr inttoptr (i32 -536810232 to ptr), align 4", "call void @__blood_chip_init()", "br label %copy"]),
         ("copy", ["%d = phi ptr [ @__blood_data_start, %entry ], [ %dn, %copy_word ]", "%s = phi ptr [ @__blood_data_load, %entry ], [ %sn, %copy_word ]", "%cmore = icmp ult ptr %d, @__blood_data_end", "br i1 %cmore, label %copy_word, label %zero"]),
         ("copy_word", ["%w = load i32, ptr %s, align 4", "store i32 %w, ptr %d, align 4", "%dn = getelementptr i8, ptr %d, i32 4", "%sn = getelementptr i8, ptr %s, i32 4", "br label %copy"]),
         ("zero", ["%z = phi ptr [ @__blood_bss_start, %copy ], [ %zn, %zero_word ]", "%zmore = icmp ult ptr %z, @__blood_bss_end", "br i1 %zmore, label %zero_word, label %run"]),
@@ -82,7 +89,12 @@ priv fn push_cortex_m_startup(mut out: str, chip: BareMetalChip) {
     ])
     out.push("declare i32 @main(i32, ptr, ptr)\n")
     push_ir_fn(mut out, "define hidden void @__blood_halt() naked noreturn nounwind", [
-        ("entry", ["call void asm sideeffect \"cpsid i\\0A1:\\0Awfi\\0Ab 1b\", \"\"()", "unreachable"]),
+        // The linker script sets __blood_trap_reset to 0 or 1. 1 asks for a system reset through AIRCR.
+        ("entry", ["call void asm sideeffect \"cpsid i\\0Amovw r0, :lower16:__blood_trap_reset\\0Acbz r0, 1f\\0Amovw r0, #0xED0C\\0Amovt r0, #0xE000\\0Amovw r1, #0x0004\\0Amovt r1, #0x05FA\\0Adsb\\0Astr r1, [r0]\\0Adsb\\0A1:\\0Awfi\\0Ab 1b\", \"\"()", "unreachable"]),
+    ])
+    // `std.ffi.irq.wait`. A masked interrupt still ends `wfi`.
+    push_ir_fn(mut out, "define hidden void @__blood_wait_for_interrupt() naked nounwind", [
+        ("entry", ["call void asm sideeffect \"dsb\\0Awfi\\0Abx lr\", \"\"()", "unreachable"]),
     ])
     // One thread, so one thread-local block. The function must preserve every register but r0.
     push_ir_fn(mut out, "define hidden ptr @__aeabi_read_tp() naked nounwind", [

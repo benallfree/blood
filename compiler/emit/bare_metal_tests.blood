@@ -111,7 +111,12 @@ test "every nRF52 image links with its vector table first, and starts and comput
             defer { std.os.remove_all(dir) ?? () }
             let objects: Vec<str> = []
             let header = "target triple = \"${target.triple()}\"\n"
-            for (name, ir) in [("rt", bare_metal_rt(target, .Program)?), ("main", "$header$BARE_METAL_MAIN")] {
+            // QEMU has no nRF52, and its board faults on the factory registers chip start-up reads, so
+            // that call is left out. `compiler/llvm/runtime/nrf52_tests.blood` runs it on its own.
+            let chip_init = "  call void @__blood_chip_init()\n"
+            let rt = bare_metal_rt(target, .Program)?
+            assert rt.contains(chip_init)
+            for (name, ir) in [("rt", rt.replace(chip_init, "")), ("main", "$header$BARE_METAL_MAIN")] {
                 emit_write_exclusive("$dir/$name.ll", ir)?
                 let out = bare_metal_run([
                     cc.clone(), "-c", "--target=${target.triple()}", cpu.clone(), "-O3", "-Wno-override-module",
@@ -127,8 +132,8 @@ test "every nRF52 image links with its vector table first, and starts and comput
             std.os.read_file(elf, mut raw)?
             let .Some(loads) = binfmt.elf32_loads(raw.view_of()) else { fail NotFound {} }
             let entries = 16 + chip.irq_count.to_u64()
-            assert loads[0].address == 0 && loads[0].len == entries * 4
-            let table = raw.view_of()[loads[0].offset..loads[0].offset + loads[0].len]
+            assert loads[0].address == 0 && loads[0].len > entries * 4
+            let table = raw.view_of()[loads[0].offset..loads[0].offset + entries * 4]
             // The stack is the first eighth of RAM, and Thumb entry points have their low bit set.
             assert std.bytes.load_u32_le(table, 0) == chip.ram_origin + chip.ram_bytes / 8
             assert std.bytes.load_u32_le(table, 4) == std.bytes.load_u32_le(raw.view_of(), 24)

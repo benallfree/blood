@@ -56,14 +56,14 @@ priv fn push_soft_float(mut out: str, f32_ops: SoftFloatF32) {
     push_soft_float_arithmetic(mut out, soft_float_f64(), "d")
     out.push(SOFT_FLOAT_CONVERT)
     for op in ["floor", "ceil", "trunc"] {
-        push_soft_float_c_fn(mut out, op, "double", "i64", "64")
-        push_soft_float_c_fn(mut out, "${op}f", "float", "i32", "32")
+        push_soft_float_c_fn(mut out, op, false)
+        push_soft_float_c_fn(mut out, op, true)
     }
-    push_soft_float_c_fn(mut out, "sqrt", "double", "i64", "64")
+    push_soft_float_c_fn(mut out, "sqrt", false)
     if f32_ops is .Hardware { return }
     push_soft_float_arithmetic(mut out, soft_float_f32(), "f")
     out.push(SOFT_FLOAT_CONVERT_F32)
-    push_soft_float_c_fn(mut out, "sqrtf", "float", "i32", "32")
+    push_soft_float_c_fn(mut out, "sqrt", true)
 }
 
 /// The arithmetic and comparisons of one format under their EABI names, `letter` being `d` or `f`.
@@ -76,10 +76,11 @@ priv fn push_soft_float_arithmetic(mut out: str, format: SoftFloatFormat, letter
     }
 }
 
-/// The C function `name`, which takes its float where C does: in an FPU register on a chip with one.
-priv fn push_soft_float_c_fn(mut out: str, name: str, ty: str, ity: str, bits: str) {
-    let op = if bits == "32" { name[0..name.len() - 1].clone() } else { name.clone() }
-    push_ir_fn(mut out, "define hidden $ty @$name($ty %x) #0", [
+/// The C function for `op`: `$op` for `f64`, or `${op}f` for `f32`. It takes its float where C does,
+/// in an FPU register on a chip with one.
+priv fn push_soft_float_c_fn(mut out: str, op: str, single: bool) {
+    let (ty, ity, bits, suffix) = if single { ("float", "i32", "32", "f") } else { ("double", "i64", "64", "") }
+    push_ir_fn(mut out, "define hidden $ty @$op$suffix($ty %x) #0", [
         ("entry", ["%b = bitcast $ty %x to $ity", "%r = call $ity @__blood_sf${bits}_$op($ity %b)", "%f = bitcast $ity %r to $ty", "ret $ty %f"]),
     ])
 }

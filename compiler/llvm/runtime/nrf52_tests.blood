@@ -1,0 +1,74 @@
+/// The start-up register writes of each nRF52, run on this machine with a recording register file.
+namespace compiler;
+
+/// Reads answer `address ^ 0x5A5A5A5A` except for the factory id, the variant and the reset flags,
+/// and every write prints one `address=value` line.
+priv const CHIP_INIT_JUDGE: str = r#"
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+static uint32_t part, variant;
+void __blood_chip_init(void);
+uint32_t __blood_reg_read(uint32_t at) {
+  if (at == 0x10000130) return part;
+  if (at == 0x10000134) return variant;
+  if (at == 0xF0000FE8) return variant << 4;
+  if (at == 0x40000400) return 5;
+  return at ^ 0x5A5A5A5A;
+}
+void __blood_reg_write(uint32_t at, uint32_t value) { printf("%08X=%08X\n", at, value); }
+int main(int argc, char **argv) {
+  if (argc != 3) return 1;
+  part = (uint32_t)strtoul(argv[1], 0, 0);
+  variant = (uint32_t)strtoul(argv[2], 0, 0);
+  __blood_chip_init();
+  return 0;
+}
+"#
+
+test "chip start-up applies each fix on the silicon variants that need it" {
+    provide { std.os.Libc } {
+        let cc = ir_judge_cc()
+        if cc == "" { return }
+        let clock = "4000010C=00000000\n40000110=00000000\n40000538=00000000\n"
+        let calibration = "4000053C=00000002\n"
+        let comparator = "40013540=00000019\n"
+        let protect = "40000558=4A5A4852\n"
+        let reset = "40000400=FFFFFFFE\n"
+        let curve: str = ""
+        for (to, from, count) in [(0x4000_C520u64, 0x1000_0404u64, 6u64), (0x4000_C540, 0x1000_041C, 6), (0x4000_C560, 0x1000_0434, 5)] {
+            for k in 0..count {
+                curve.push_hex_u64_upper(to + 4 * k, 8)
+                curve.push("=")
+                curve.push_hex_u64_upper((from + 4 * k) ^ 0x5A5A_5A5A, 8)
+                curve.push("\n")
+            }
+        }
+        let cases: Vec<(Nrf52Chip, str, str, str)> = [
+            (.Nrf52840, "8", "4", "$clock$curve$reset"),
+            (.Nrf52840, "8", "5", "$clock$curve$reset$protect"),
+            (.Nrf52833, "13", "1", "$clock$curve$reset$protect"),
+            (.Nrf52820, "16", "2", "$clock$curve$reset"),
+            (.Nrf52832, "6", "5", "$comparator$calibration$clock${curve}40000EE4=00000002\n$reset"),
+            (.Nrf52832, "6", "7", "$comparator$calibration$clock${curve}40000EE4=00000002\n${reset}4000173C=1A5A4D66\n$protect"),
+            (.Nrf52832, "0xFFFFFFFF", "6", "$comparator$calibration$clock${curve}40000EE4=00000002\n${reset}4000173C=1A5A4D66\n"),
+            (.Nrf52810, "10", "1", "$calibration$clock$curve${reset}40000EE4=1A5A54BF\n"),
+            (.Nrf52810, "10", "2", "$calibration$clock$curve$reset$protect"),
+            (.Nrf52811, "14", "1", "$calibration$clock$curve${reset}40000EE4=1A5A54BF\n$protect"),
+            (.Nrf52805, "15", "0", "$calibration$clock$curve${reset}40000EE4=1A5A54BF\n"),
+        ]
+        let dir = std.os.temp_dir("/tmp", "blood-nrf52")?
+        defer { std.os.remove_all(dir) ?? () }
+        shard_test_write("$dir/judge.c", CHIP_INIT_JUDGE)?
+        for i in 0..cases.len() {
+            let (chip, part, variant, want) = cases[i]
+            let ir = "declare i32 @__blood_reg_read(i32)\ndeclare void @__blood_reg_write(i32, i32)\n"
+            push_nrf52_chip_init(mut ir, chip)
+            ir.push("attributes #0 = { nounwind }\n")
+            shard_test_write("$dir/$i.ll", ir)?
+            let cmd = "$cc -Wno-override-module \"$$1/judge.c\" \"$$1/$i.ll\" -o \"$$1/judge$i\" && \"$$1/judge$i\" $part $variant"
+            let out = shard_test_command(["-c", cmd, "sh", dir.clone()])?
+            assert out == want
+        }
+    }
+}

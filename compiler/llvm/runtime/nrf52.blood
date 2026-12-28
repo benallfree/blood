@@ -1,0 +1,124 @@
+/// Register writes an nRF52 needs once after reset, before `main`: the start-up fixes Nordic's
+/// errata sheets ask for, and debug access.
+///
+/// `compiler/llvm/runtime/cortex_m.blood` calls `@__blood_chip_init` first thing. Fixes for
+/// engineering samples (nRF52832 variants 3 and 4, nRF52840 variant 0) are left out.
+namespace compiler;
+
+/// The silicon revision, as Nordic's errata sheets number them, in the factory registers.
+priv const NRF52_VARIANT: u32 = 0x1000_0134
+
+/// One change to a register.
+@derive(Copy)
+priv enum Nrf52Write {
+    /// Store `value`.
+    Set { to: u32, value: u32 }
+    /// Turn on `bits` and leave the others alone.
+    SetBits { to: u32, bits: u32 }
+    /// Store the `mask` bits of the word at `from`, moved right by `shift`.
+    Copy { to: u32, from: u32, mask: u32, shift: u32 }
+    /// Copy `count` words in ascending order.
+    CopyWords { to: u32, from: u32, count: u32 }
+    /// If any of `bits` is set, clear every other flag of a register whose flags clear on a 1.
+    KeepOnly { to: u32, bits: u32 }
+}
+
+/// `write`, on silicon variants `from..=to`.
+@derive(Copy)
+priv struct Nrf52Fix {
+    write: Nrf52Write
+    from: u32 = 0
+    to: u32 = 0xFFFF_FFFF
+}
+
+/// What `chip` needs, in the order Nordic's start-up code does it.
+priv fn nrf52_fixes(chip: Nrf52Chip) -> Vec<Nrf52Fix> {
+    let fixes: Vec<Nrf52Fix> = []
+    let ram_retention: u32 = 0x4000_0EE4
+    // 12, COMP: the reference ladder's calibration is not loaded.
+    if chip is .Nrf52832 { fixes.push(Nrf52Fix { write: .Copy { to: 0x4001_3540, from: 0x1000_0324, mask: 0x1F00, shift: 8 } }) }
+    // 31, CLOCK: the oscillator calibration is not loaded.
+    if chip is .Nrf52805 | .Nrf52810 | .Nrf52811 | .Nrf52832 {
+        fixes.push(Nrf52Fix { write: .Copy { to: 0x4000_053C, from: 0x1000_0244, mask: 0xE000, shift: 13 } })
+    }
+    // 36, CLOCK: EVENTS_DONE, EVENTS_CTTO and CTIV survive a reset.
+    for register in [0x4000_010Cu32, 0x4000_0110, 0x4000_0538] {
+        fixes.push(Nrf52Fix { write: .Set { to: register, value: 0 } })
+    }
+    // 66, TEMP: the slopes, intercepts and segment ends of the sensor's curve are not loaded.
+    let curve_from: u32 = if chip is .Nrf52832 { 5 } else { 0 }
+    for (to, from, count) in [(0x4000_C520u32, 0x1000_0404u32, 6u32), (0x4000_C540, 0x1000_041C, 6), (0x4000_C560, 0x1000_0434, 5)] {
+        fixes.push(Nrf52Fix { write: .CopyWords { to, from, count }, from: curve_from })
+    }
+    // 108, RAM: contents may be lost when waking from sleep.
+    if chip is .Nrf52832 { fixes.push(Nrf52Fix { write: .Copy { to: ram_retention, from: 0x1000_0258, mask: 0x4F, shift: 0 } }) }
+    // 136, POWER: a pin reset also sets other flags in RESETREAS.
+    fixes.push(Nrf52Fix { write: .KeepOnly { to: 0x4000_0400, bits: 1 } })
+    // 182, RADIO: the fixes for 102, 106 and 107 are switched off.
+    if chip is .Nrf52832 { fixes.push(Nrf52Fix { write: .SetBits { to: 0x4000_173C, bits: 0x400 }, from: 6 }) }
+    // 217, RAM: contents may be lost when waking from sleep.
+    match chip {
+        .Nrf52805 | .Nrf52811 => fixes.push(Nrf52Fix { write: .SetBits { to: ram_retention, bits: 0xF } })
+        .Nrf52810 => fixes.push(Nrf52Fix { write: .SetBits { to: ram_retention, bits: 0xF }, from: 1, to: 1 })
+        .Nrf52820 | .Nrf52832 | .Nrf52833 | .Nrf52840 => {}
+    }
+    // Later silicon locks the debug port at every reset until software writes APPROTECT.DISABLE.
+    // Copying the setting from UICR keeps the port open unless the owner of the chip locked it.
+    let protect_from: u32 = match chip {
+        .Nrf52805 | .Nrf52811 | .Nrf52833 => 1
+        .Nrf52810 => 2
+        .Nrf52820 => 3
+        .Nrf52840 => 5
+        .Nrf52832 => 7
+    }
+    fixes.push(Nrf52Fix { write: .CopyWords { to: 0x4000_0558, from: 0x1000_1208, count: 1 }, from: protect_from })
+    fixes
+}
+
+/// Emit `@__blood_chip_init` for `chip`. It uses no RAM but the stack, so it can run before `.data`
+/// and `.bss` are ready, and it reaches registers only through [[push_nrf52_register_access]].
+pub fn push_nrf52_chip_init(mut out: str, chip: Nrf52Chip) {
+    out.push("define hidden void @__blood_chip_init() noinline #0 {\nentry:\n")
+    if chip is .Nrf52832 {
+        // The first nRF52832s left the factory registers blank, so the core's ROM table tells.
+        out.push("  %part = call i32 @__blood_reg_read(i32 268435760)\n  %blank = icmp eq i32 %part, -1\n  %at = select i1 %blank, i32 -268431384, i32 $NRF52_VARIANT\n  %raw = call i32 @__blood_reg_read(i32 %at)\n  %high = lshr i32 %raw, 4\n  %rom = and i32 %high, 15\n  %variant = select i1 %blank, i32 %rom, i32 %raw\n")
+    } else {
+        out.push("  %variant = call i32 @__blood_reg_read(i32 $NRF52_VARIANT)\n")
+    }
+    let fixes = nrf52_fixes(chip)
+    for i in 0..fixes.len() {
+        let fix = fixes[i]
+        let some = fix.from != 0 || fix.to != std.u32.MAX
+        if some {
+            out.push("  %off$i = sub i32 %variant, ${fix.from}\n  %in$i = icmp ule i32 %off$i, ${fix.to - fix.from}\n  br i1 %in$i, label %do$i, label %after$i\ndo$i:\n")
+        }
+        push_nrf52_write(mut out, i, fix.write)
+        if some { out.push("  br label %after$i\nafter$i:\n") }
+    }
+    out.push("  ret void\n}\n")
+}
+
+/// The instructions of fix number `i`.
+priv fn push_nrf52_write(mut out: str, i: u64, write: Nrf52Write) {
+    match write {
+        .Set { to, value } => out.push("  call void @__blood_reg_write(i32 $to, i32 $value)\n")
+        .SetBits { to, bits } => out.push("  %old$i = call i32 @__blood_reg_read(i32 $to)\n  %new$i = or i32 %old$i, $bits\n  call void @__blood_reg_write(i32 $to, i32 %new$i)\n")
+        .Copy { to, from, mask, shift } => out.push("  %old$i = call i32 @__blood_reg_read(i32 $from)\n  %kept$i = and i32 %old$i, $mask\n  %new$i = lshr i32 %kept$i, $shift\n  call void @__blood_reg_write(i32 $to, i32 %new$i)\n")
+        .CopyWords { to, from, count } => {
+            for k in 0..count {
+                out.push("  %w${i}_$k = call i32 @__blood_reg_read(i32 ${from + 4 * k})\n  call void @__blood_reg_write(i32 ${to + 4 * k}, i32 %w${i}_$k)\n")
+            }
+        }
+        .KeepOnly { to, bits } => out.push("  %old$i = call i32 @__blood_reg_read(i32 $to)\n  %hit$i = and i32 %old$i, $bits\n  %any$i = icmp ne i32 %hit$i, 0\n  br i1 %any$i, label %keep$i, label %kept$i\nkeep$i:\n  call void @__blood_reg_write(i32 $to, i32 ${std.u32.MAX - bits})\n  br label %kept$i\nkept$i:\n")
+    }
+}
+
+/// Emit the volatile register access [[push_nrf52_chip_init]] calls.
+pub fn push_nrf52_register_access(mut out: str) {
+    push_ir_fn(mut out, "define internal i32 @__blood_reg_read(i32 %at) alwaysinline #0", [
+        ("entry", ["%p = inttoptr i32 %at to ptr", "%v = load volatile i32, ptr %p, align 4", "ret i32 %v"]),
+    ])
+    push_ir_fn(mut out, "define internal void @__blood_reg_write(i32 %at, i32 %v) alwaysinline #0", [
+        ("entry", ["%p = inttoptr i32 %at to ptr", "store volatile i32 %v, ptr %p, align 4", "ret void"]),
+    ])
+}

@@ -1090,18 +1090,13 @@ priv fn link_objects_staged(
             warnings.push(msg)
         }
     }
-    let hex_stage: Option<str> = .None
-    // Publishing renames the staged copy away, so this removes it only when a step below fails.
-    defer { if hex_stage is .Some(hex) { std.os.unlink_quiet(hex) } }
-    if chip is .Some(_) {
-        let hex = "${scratch.tmp}.hex"
-        hex_stage = .Some(hex.clone())
-        write_bare_elf_hex(link_out, hex, plan.out_path)?
-    }
+    let flash_copies: Vec<StagedSidecar> = if chip is .Some(c) { write_bare_elf_copies(link_out, c, scratch.tmp, plan.out_path)? } else { [] }
+    // Publishing renames the staged copies away, so this removes them only when a step below fails.
+    defer { for copy in flash_copies.clone() { std.os.unlink_quiet(copy.tmp) } }
     link_publish(plan, LinkScratch {
         rsp: scratch.rsp.clone(),
         tmp: link_out,
-        hex_stage: hex_stage.clone(),
+        flash_copies: flash_copies.clone(),
         state: scratch.state.clone(),
         ver: scratch.ver.clone(),
         pe_stage: scratch.pe_stage.clone(),
