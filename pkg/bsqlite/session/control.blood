@@ -931,6 +931,8 @@ priv fn parse_control(sql: [u8]) -> Control fails { Error } {
                 return .VacuumInto(.File(span_text(p.b, name)))
             }
             if sql[name.off] != '?' { fail Error.Unsupported }
+            // A numbered parameter may read as two tokens.
+            if name.len == 1 && p.peek().kind == TK_NUM && p.peek().off == name.off + 1 { p.pos += 1 }
             end_statement(p)?
             return .VacuumInto(.Bound)
         }

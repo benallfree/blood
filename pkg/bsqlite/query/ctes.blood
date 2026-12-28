@@ -112,7 +112,8 @@ priv fn eval_derived_with_outer(mut p: Pager, s: Schema, mut env: Scope, move ch
     child_result(mut p, s, mut env, depth, move c, pushed)?
 }
 
-priv fn eval_cte_body(mut p: Pager, s: Schema, mut env: Scope, body: CteBody, depth: u64) -> (Result<Relation, Error>, CteOuterMeta) needs { std.sys.Fs } {
+priv fn eval_cte_body(mut p: Pager, s: Schema, mut env: Scope, id: CteId, body: CteBody, depth: u64, mut capped: bool) -> (Result<Relation, Error>, CteOuterMeta) needs { std.sys.Fs } {
+    let cap = std.mem.replace(mut env.cte_cap, .None)
     let caller = env.visible
     let saved_used: bool = env.used_outer
     let saved_min_nt: u32 = env.min_non_trig_depth
@@ -123,9 +124,15 @@ priv fn eval_cte_body(mut p: Pager, s: Schema, mut env: Scope, body: CteBody, de
     env.min_outer_depth = std.u32.MAX
     let res = try {
         let child = child_query(mut env, body.sql, body.base)?
-        let rel = eval_derived_with_outer(mut p, s, mut env, move child, depth, .Absent)?
-        name_relation(mut rel, body.columns.view_of(), env.hash_key)?
-        rel
+        let name = env.bindings[id.raw].name.clone()
+        let plan: Option<RecursivePlan> = if may_name(body.sql, name) { recursive_plan(mut env, child, name)? } else { .None }
+        if move plan is .Some(steps) {
+            recursive_rows(mut p, s, mut env, id, body.columns.view_of(), move child, move steps, depth, cap, mut capped)?
+        } else {
+            let rel = eval_derived_with_outer(mut p, s, mut env, move child, depth, .Absent)?
+            name_relation(mut rel, body.columns.view_of(), env.hash_key)?
+            rel
+        }
     }
     let meta = CteOuterMeta {
         used_outer: env.used_outer,
@@ -190,7 +197,8 @@ priv fn materialize_cte(mut p: Pager, s: Schema, mut env: Scope, id: CteId, dept
     let body = enter_cte(mut env.bindings[id.raw])?
     let saved_nondet: bool = env.used_nondet
     env.used_nondet = false
-    let (res, meta) = eval_cte_body(mut p, s, mut env, body, depth)
+    let capped = false
+    let (res, meta) = eval_cte_body(mut p, s, mut env, id, body, depth, mut capped)
     let cte_nondet: bool = env.used_nondet
     // An uncorrelated CTE cached as .Ready freezes its rows across reuses, so
     // only an uncached outer-dependent volatile CTE propagates nondeterminism.
@@ -209,7 +217,7 @@ priv fn materialize_cte(mut p: Pager, s: Schema, mut env: Scope, id: CteId, dept
                 cte_commit_binding(mut env.bindings[id.raw], meta, .ReadyOuter(move body))
                 return table
             }
-            if was_ready_outer || saved_ready_outer || (meta.used_outer && (no_cache || cte_nondet)) {
+            if capped || was_ready_outer || saved_ready_outer || (meta.used_outer && (no_cache || cte_nondet)) {
                 restore_cte_state(mut env.bindings[id.raw], prior_kind, move body)
                 return store_table(mut env, move rel)?
             }
@@ -245,7 +253,8 @@ priv fn describe_cte(mut p: Pager, s: Schema, mut env: Scope, id: CteId, depth: 
         return table
     }
     let body = enter_cte(mut env.bindings[id.raw])?
-    let (res, meta) = eval_cte_body(mut p, s, mut env, body, depth)
+    let capped = false
+    let (res, meta) = eval_cte_body(mut p, s, mut env, id, body, depth, mut capped)
     match move res {
         .Ok(rel) => {
             if can_temp {

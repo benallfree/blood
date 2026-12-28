@@ -46,6 +46,8 @@ priv struct Scope {
     priv outer_extra: Vec<OuterScope> = [],
     priv used_outer: bool = false,
     priv used_nondet: bool = false,
+    /// Rows the running query can take from its only source, when that is a CTE.
+    priv cte_cap: Option<u64> = .None,
     /// Speculative describe/probe work counter for the current execution (reset at most once
     /// per outer correlated row; optional pushdown probes rewind and move their delta to `push_work`).
     priv spec_work: u64 = 0,

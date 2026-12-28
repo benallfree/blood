@@ -171,13 +171,15 @@ test "write_index canonicalizes and keeps key direction and collation" {
     assert ix.layout.keys[1].coll is .Binary
 }
 
-test "write_index accepts partial indexes and refuses expression indexes" {
+test "write_index accepts partial and expression indexes, refuses unknown collations" {
     let d: WriteDef = write_table("CREATE TABLE t(a INT, b INT)")?
     let partial = write_index("CREATE INDEX i ON t(a) WHERE a > 0", d.table)?
     assert partial.predicate == "a > 0"
     assert partial.sql == "CREATE INDEX i ON t(a) WHERE a > 0"
-    assert dt_index_unsupported(d.table, "CREATE INDEX i ON t(a + 1)")
-    assert dt_index_unsupported(d.table, "CREATE INDEX i ON t(lower(a))")
+    for term in ["a + 1", "lower(a)"] {
+        let own = write_index("CREATE INDEX i ON t($term)", d.table)?
+        assert own.sql == "CREATE INDEX i ON t($term)" && own.layout.arity == 1
+    }
     assert dt_index_unsupported(d.table, "CREATE INDEX i ON t(a COLLATE FOO)")
 }
 
@@ -193,10 +195,10 @@ test "write_index rejects empty or whitespace-only WHERE predicates" {
     assert partial.sql == "CREATE INDEX i ON t(a) WHERE a > 1"
 }
 
-test "unsupported index expressions are not missing columns in a valid catalog" {
+test "index expressions are not missing columns in a valid catalog" {
     let d = write_table("CREATE TABLE t(a TEXT)")?
     for term in ["lower(a)", "lower /* gap */ (a)", "true", "FALSE", "\"missing\" COLLATE NOCASE DESC"] {
-        assert dt_index_unsupported(d.table, "CREATE INDEX i ON t($term)")
+        assert !dt_index_sql(d.table, "CREATE INDEX i ON t($term)")
     }
     for term in ["lower", "missing", "[missing]", "`missing`"] {
         assert dt_index_sql(d.table, "CREATE INDEX i ON t($term)")
@@ -356,7 +358,6 @@ test "ddl_name reads CREATE and DROP with IF clauses and schema qualifiers" {
 test "index terms distinguish bare NULL and reserved expressions from shadowable names" {
     let d = write_table("CREATE TABLE t(id INTEGER PRIMARY KEY, [null] TEXT, [true] INT, [false] TEXT, [case], [current_date])")?
     for term in ["NuLL", "NULL COLLATE NOCASE DESC", "CASE", "CURRENT_DATE"] {
-        assert dt_index_unsupported(d.table, "CREATE INDEX ix ON t($term)")
         assert index_key(d.table, term, (0, term.len), true) is .None
     }
     let ix = write_index("CREATE INDEX ix ON t([null],TRUE,false,`case`,[current_date])", d.table)?

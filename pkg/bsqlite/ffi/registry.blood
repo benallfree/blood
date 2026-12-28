@@ -11,7 +11,7 @@ priv struct AbiErrMeta { priv primary: i32 = 0, priv ext: i32 = 0, priv offset: 
 @repr(C)
 priv struct AbiConnection { priv last: AbiDiagnostic, priv meta: AbiErrMeta = AbiErrMeta {}, priv gate_val: u64 = GATE_BUSY, priv db: Database }
 @repr(C)
-priv struct AbiPrepared { priv parent: u64, priv last: AbiDiagnostic, priv meta: AbiErrMeta = AbiErrMeta {}, priv stmt: Statement }
+priv struct AbiPrepared { priv parent: u64, priv last: AbiDiagnostic, priv meta: AbiErrMeta = AbiErrMeta {}, priv stmt: Statement, priv text: str = "" }
 
 priv const DB_KEY: std.hot.BoxKey<Vec<AbiConnection>> = std.hot.box_key<Vec<AbiConnection>>()
 priv const CHILD_KEY: std.hot.BoxKey<Vec<AbiPrepared>> = std.hot.box_key<Vec<AbiPrepared>>()

@@ -200,7 +200,6 @@ priv fn rename_owner(mut line: SchemaLine, target: ObjectRef, table: str, name: 
 
 priv fn plan_rename(cat: Catalog, rows: [SchemaLine], table: TableId, part: RefPart, name: str, quote: bool) -> SchemaDelta fails { Error } {
     let t = cat.schema.tables[table.raw]
-    if name.len == 0 { fail Error.Unsupported }
     if name.len > 1_048_576 { fail Error.ResourceLimit }
     if part is .Object {
         if cat.schema.table_index(name) is .Some || cat.schema.view_index(name) is .Some || ss_index_of(cat, name) is .Some {
