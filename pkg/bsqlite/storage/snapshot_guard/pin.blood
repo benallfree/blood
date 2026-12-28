@@ -118,7 +118,7 @@ priv fn attach_index(mut p: Pager) needs { std.sys.Fs } fails { Error } {
         // Always prove main is alone before recovering an idle index, including
         // when adopting a pre-existing non-empty file or retrying after a refusal.
         p.shm_needs_sole_owner = .Some(shm.id)
-        if (try guard_prove_main_alone(shm, main, span)) is .Err(e) {
+        if (try guard_prove_main_alone(shm, main, p.files.main_rw, span)) is .Err(e) {
             p.lease.guard = .Watch
             fail e
         }
@@ -179,8 +179,11 @@ priv fn attach_index(mut p: Pager) needs { std.sys.Fs } fails { Error } {
 }
 
 /// Prove no other process holds a shared lock on the main range by upgrading
-/// our own shared range to exclusive and downgrading again (no GETLK probe).
-priv fn guard_main_alone(raw: i32) -> bool needs { std.sys.Fs } fails { Error } {
+/// our own shared range to exclusive and downgrading again. A main file opened
+/// read-only (`writable` false) cannot take an exclusive lock, so there the
+/// same range is queried instead; the query ignores our own shared lock.
+priv fn guard_main_alone(raw: i32, writable: bool) -> bool needs { std.sys.Fs } fails { Error } {
+    if !writable { return guard_try_slot(raw, .RangeTestExclusive { start: GUARD_LOCK_START, len: GUARD_LOCK_LEN })? }
     let took = guard_try_slot(raw, .RangeExclusive { start: GUARD_LOCK_START, len: GUARD_LOCK_LEN })?
     if !took { return false }
     if !guard_try_slot(raw, .RangeShared { start: GUARD_LOCK_START, len: GUARD_LOCK_LEN })? { fail Error.Busy }

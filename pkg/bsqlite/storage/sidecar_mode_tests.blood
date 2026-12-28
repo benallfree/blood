@@ -280,8 +280,7 @@ test "POSIX sidecars inherit 0o600 and preserve owner rw for 0o400/0o444 main mo
                 }
                 assert (spy.with_mutex { s => s.plain_creates }) == 0
             }
-            // Call sidecar_mode and guard_create_shm directly on an O_RDONLY main fd; full
-            // Database.open without -shm still hits pre-existing guard_main_alone EBADF on O_RDONLY.
+            // Call sidecar_mode and guard_create_shm directly on an O_RDONLY main fd.
             chmod_path(ro_db, db_mode)?
             defer { let _ = try chmod_path(ro_db, 0o600) }
             let ro_fd = std.sys.Fs.open(ro_db, .Read)?
@@ -301,6 +300,71 @@ test "POSIX sidecars inherit 0o600 and preserve owner rw for 0o400/0o444 main mo
                 .Unavailable => assert false,
             }
             assert_owner_rw_within(shm_probe, want_req)?
+        }
+    }
+}
+
+priv fn ro_sum(path: str) -> i64 needs { std.sys.Fs } fails { Error } {
+    let db = Database.open(path)?
+    defer Database.close(move db)
+    let got = db.query("SELECT sum(x) FROM t")?
+    if got.cell(0, 0) is .Some && got.rows[0].vals[0] is .Int(n) { return n }
+    fail Error.Corrupt
+}
+
+test "a reader opens a WAL database whose main file is read-only and still refuses a foreign main owner" {
+    if !(std.os.target() is .Linux | .MacOs) { return }
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("bsq-ro-wal")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        for (mode, tag) in [(0o400u32, "a"), (0o444u32, "b")] {
+            let path = "$dir/$tag.db"
+            {
+                let db = Database.open_writer(path, dir)?
+                defer Database.close(move db)
+                let _ = db.exec("PRAGMA journal_mode=WAL; CREATE TABLE t(x INT); INSERT INTO t VALUES(7)")?
+            }
+            chmod_path(path, mode)?
+            defer { let _ = try chmod_path(path, 0o600) }
+            let writable = try {
+                let probe = std.sys.Fs.open(path, .ReadWrite)?
+                std.sys.close_quiet(move probe)
+                true
+            } catch { e => { let _ = e; false } }
+            // Root, or a filesystem that ignores mode bits.
+            if writable { return }
+
+            // No sidecars, then whatever the first read left behind.
+            assert ro_sum(path)? == 7
+            assert ro_sum(path)? == 7
+
+            // An empty index left by an opener that stopped early.
+            let _ = try std.sys.Fs.remove("$path-shm")
+            std.sys.write_text("$path-shm", "")?
+            assert ro_sum(path)? == 7
+
+            // A committed row that only the log holds, without its index.
+            let _ = try std.sys.Fs.remove("$path-shm")
+            chmod_path(path, 0o600)?
+            {
+                let db = Database.open_writer(path, dir)?
+                defer close_database_with(move db, .Keep)
+                let _ = db.exec("PRAGMA wal_autocheckpoint=0; INSERT INTO t VALUES(5)")?
+            }
+            chmod_path(path, mode)?
+            assert std.sys.Fs.stat("$path-wal")?.len > 0
+            let _ = try std.sys.Fs.remove("$path-shm")
+            assert ro_sum(path)? == 12
+
+            // A main owner without a visible index keeps the file closed.
+            let _ = try std.sys.Fs.remove("$path-shm")
+            let peer = std.sys.Fs.open(path, .Read)?
+            defer std.sys.close_quiet(move peer)
+            std.sys.Fs.lock(peer, .RangeShared { start: GUARD_LOCK_START, len: GUARD_LOCK_LEN })?
+            assert (try ro_sum(path)) is .Err(.Busy)
+            std.sys.Fs.lock(peer, .RangeUnlock { start: GUARD_LOCK_START, len: GUARD_LOCK_LEN })?
+            assert ro_sum(path)? == 12
         }
     }
 }
