@@ -2626,9 +2626,9 @@ test "mutation UPDATE AS alias scoping, prepared paths, subqueries, RETURNING an
         // Nested derived-table subquery correlating with outer alias + empty table valid correlated subquery.
         let _ = db.exec("UPDATE items AS i SET y = 700 WHERE EXISTS (SELECT 1 FROM (SELECT k FROM other WHERE v = 333) AS s WHERE s.k = i.id)")?
         assert connection_int(mut db, "SELECT y FROM items WHERE id = 3")? == 700i64
-        // Pre-existing unsupported nested correlated WHERE-EXISTS stays Error.Unsupported (no mutation).
-        assert (try db.exec("UPDATE items AS i SET y = 999 WHERE EXISTS (SELECT 1 FROM other o WHERE o.v = 333 AND EXISTS (SELECT 1 FROM other o2 WHERE o2.k = i.id AND o2.k = o.k))")) is .Err(.Unsupported)
-        assert connection_int(mut db, "SELECT y FROM items WHERE id = 3")? == 700i64
+        // A nested WHERE EXISTS that names both outer rows runs once per row.
+        assert (try db.exec("UPDATE items AS i SET y = 999 WHERE EXISTS (SELECT 1 FROM other o WHERE o.v = 333 AND EXISTS (SELECT 1 FROM other o2 WHERE o2.k = i.id AND o2.k = o.k))")) is .Ok
+        assert connection_int(mut db, "SELECT y FROM items WHERE id = 3")? == 999i64
         let _ = db.exec("UPDATE empty_t AS e SET x = 1 WHERE EXISTS (SELECT 1 FROM other o WHERE o.k = e.id)")?
 
         // Prepared UPDATE paths: FastUpdate, FastUpdateScan, FastUpdateChecked, deferred subquery with params, and unaliased UPDATE.

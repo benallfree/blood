@@ -707,7 +707,11 @@ priv fn parse_sources(mut p: Parser, mut q: Query) fails { Error } {
         let on: Option<ExprId> = .None
         let using_cols: Vec<str> = []
         if !(join is .First) {
-            if p.consume("ON") { on = .Some(parse_expr(mut p, mut q, 0)?) }
+            if p.consume("ON") {
+                p.in_join_on = true
+                on = .Some(parse_expr(mut p, mut q, 0)?)
+                p.in_join_on = false
+            }
             else if p.consume("USING") { using_cols = ident_list(mut p)? }
         }
         q.sources.push(Source { tvf_kind, tvf_args, info, name, alias, sql, join, cross, on, using_cols, hint, in_main, after_with, base, uses })

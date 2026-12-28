@@ -429,6 +429,8 @@ struct Parser {
     syntax: SyntaxUse = .Direct,
     slots: Option<SlotSource> = .None,
     seen_with: bool = false,
+    /// Inside a join's ON, where a subquery can't run once per pair of rows.
+    in_join_on: bool = false,
 }
 
 @inline

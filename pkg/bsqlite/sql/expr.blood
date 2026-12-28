@@ -371,7 +371,7 @@ priv fn in_subquery_parens(p: Parser) -> Option<u64> fails { Error } {
 /// Match `SELECT [j.]value FROM json_each(` after `IN (` and return the token count up to the
 /// document argument, when the subquery is that one call and has no other clause.
 priv fn json_each_membership(p: Parser) -> Option<u64> {
-    if p.syntax != .Direct || !p.word("SELECT") { return .None }
+    if !p.in_join_on || p.syntax != .Direct || !p.word("SELECT") { return .None }
     let at: u64 = 1
     let qualifier: Option<str> = .None
     if tok_punct(p.b, p.peek_at(2), '.') {

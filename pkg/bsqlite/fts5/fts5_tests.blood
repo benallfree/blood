@@ -1730,9 +1730,15 @@ test "fts5: review fixes (rd0 leading diacritics, real rowid bounds, hidden col 
         assert fts_t_row_count(mut db, "SELECT tag FROM log_sh WHERE tag = 'upd'")? == 1
         assert fts_t_row_count(mut db, "SELECT tag FROM log_sh WHERE tag = 'upd_cte'")? == 1
 
-        // Decorrelated v.x = new.x inside u_sh AS new must fail closed (Unsupported), never bind to u_sh.x.
+        // v.x = new.x inside u_sh AS new means the inserted row, never u_sh.x: 999 is not in u_sh, so nothing goes.
         fts_t_exec(mut db, "CREATE TRIGGER tr_sh_dec AFTER INSERT ON t_sh BEGIN DELETE FROM log_sh WHERE EXISTS (SELECT 1 FROM u_sh AS new WHERE EXISTS (SELECT 1 FROM u_sh AS v WHERE v.x = new.x)); END")?
-        assert (try db.exec("INSERT INTO t_sh VALUES (2, 999, 7)")) is .Err(.Unsupported)
+        let before_dec = fts_t_row_count(mut db, "SELECT tag FROM log_sh")?
+        fts_t_exec(mut db, "DROP TRIGGER tr_sh_ok; DROP TRIGGER tr_sh_fall; DROP TRIGGER tr_sh_in; DROP TRIGGER tr_sh_u2; INSERT INTO t_sh VALUES (2, 999, 7)")?
+        assert fts_t_row_count(mut db, "SELECT tag FROM log_sh")? == before_dec
+        // 10 is in u_sh, so everything goes, and then tr_sh_no (made earlier, so run later) adds its row.
+        fts_t_exec(mut db, "INSERT INTO t_sh VALUES (3, 10, 7)")?
+        assert fts_t_row_count(mut db, "SELECT tag FROM log_sh")? == 1
+        assert fts_t_row_count(mut db, "SELECT tag FROM log_sh WHERE tag = 'bad'")? == 1
         fts_t_exec(mut db, "DROP TRIGGER tr_sh_dec")?
 
         // Shared 128-statement cap across sibling WHEN subqueries.
