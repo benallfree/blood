@@ -1098,7 +1098,7 @@ priv fn parse_verb_operands(kind: CommandVerb, verb: str, split: SplitFlags) -> 
                 }
                 (.Some(version), .None) => {
                     expect_done(mut pos, verb)?
-                    if !blood.drive_core.pkg_toolchain_version_ok(version)
+                    if !blood.drive_core.pkg_release_version_ok(version)
                         || (try blood.drive_core.lock_semver(version)) is .Err
                     {
                         fail .BadOperand {

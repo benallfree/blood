@@ -957,9 +957,29 @@ priv fn pkg_dep_list(tree: blood.Surface, fields: Vec<blood.SurfaceExprField>, f
     deps
 }
 
-/// Whether `v` is a strict `X.Y.Z` toolchain version pin (three ASCII decimal numbers,
-/// no leading `v`, no whitespace or path characters, no leading zero on multi-digit segments).
+priv const TOOLCHAIN_BUILD_MARK: str = "-plasma."
+
+/// Split a toolchain version into the Blood release it contains and the fork's build number:
+/// `0.0.25-plasma.2` gives `("0.0.25", "2")`. Any other text gives `(v, "0")`, so a plain release
+/// sorts before every fork build of it.
+pub fn toolchain_version_split(v: str) -> (str, str) {
+    let .Ok(at) = (try v.find(TOOLCHAIN_BUILD_MARK)) else { return (v.clone(), "0") }
+    let build = v[(at + TOOLCHAIN_BUILD_MARK.len())..v.len()]
+    if !lock_is_digits(build) || build.byte(0) == '0' { return (v.clone(), "0") }
+    (v[0..at].clone(), build.clone())
+}
+
+/// Whether `v` is a toolchain version pin: a Blood release (`X.Y.Z`) or a fork build of one
+/// (`X.Y.Z-plasma.N`, with `N` from 1).
 pub fn pkg_toolchain_version_ok(v: str) -> bool {
+    if v.len() > 64 { return false }
+    let (release, _) = toolchain_version_split(v)
+    pkg_release_version_ok(release)
+}
+
+/// Whether `v` is a strict `X.Y.Z` Blood release (three ASCII decimal numbers, no leading `v`, no
+/// whitespace or path characters, no leading zero on multi-digit segments).
+pub fn pkg_release_version_ok(v: str) -> bool {
     if v == "" || v.len() > 64u64 { return false }
     let segs: u64 = 0u64
     for seg in v.split(".") {

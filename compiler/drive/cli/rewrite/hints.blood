@@ -138,7 +138,7 @@ priv fn can_suggest_rewrite_to(
     io_mode: EditIoMode,
 ) -> bool {
     if !(io_mode is .DirFd) { return false }
-    if !blood.drive_core.pkg_toolchain_version_ok(ver) { return false }
+    if !blood.drive_core.pkg_release_version_ok(ver) { return false }
     let .Some(cur) = cur_sv else { return false }
     let .Ok(target) = (try blood.drive_core.lock_semver(ver)) else { return false }
     !blood.drive_core.lock_later(target, cur)
@@ -237,5 +237,5 @@ priv fn enrich_migration_hints(
     disk: blood.drive_core.Disk,
     move fault: ImportFault,
 ) -> ImportFault needs { std.os.Libc, std.sys.Fs } {
-    enrich_migration_hints_with(disk, move fault, .None, blood.BLOOD_VERSION)
+    enrich_migration_hints_with(disk, move fault, .None, blood.BLOOD_RELEASE)
 }

@@ -550,7 +550,7 @@ priv fn prepare_release_rewrite(
     has_in_filter: bool,
     opts: RewriteOptions,
 ) -> Result<ReleaseRewritePlan, (str, str, u8)> needs { std.os.Libc } {
-    if !blood.drive_core.pkg_toolchain_version_ok(req_to) {
+    if !blood.drive_core.pkg_release_version_ok(req_to) {
         return .Err(("usage", "invalid --to version `$req_to`: expected X.Y.Z (no leading 'v')", 2))
     }
     let .Ok(req_to_sv) = (try blood.drive_core.lock_semver(req_to)) else {
@@ -590,7 +590,7 @@ priv fn prepare_release_rewrite(
     let from_text = match from_arg {
         .Some(v) => v.clone()
         .None => match manifest_pin {
-            .Some(pin) => pin.clone()
+            .Some(pin) => blood.drive_core.toolchain_version_split(pin).0
             .None => return .Err(("usage", "no `toolchain` pin in `$manifest_rel`; pass `--from VERSION`", 2))
         }
     }
@@ -626,14 +626,14 @@ priv fn prepare_release_rewrite(
     let pin_plan: Option<ManifestPinPlan> = .None
     let pin_skipped_for_in: Option<str> = .None
     if manifest_pin is .Some(pin) {
-        let .Ok(pin_sv) = (try blood.drive_core.lock_semver(pin)) else {
+        let .Ok(pin_sv) = (try blood.drive_core.lock_semver(blood.drive_core.toolchain_version_split(pin).0)) else {
             return .Err(("manifest_failed", "$manifest_rel: invalid `toolchain` pin `$pin`", 2))
         }
         if blood.drive_core.lock_later(eff_to_sv, pin_sv) {
             if has_in_filter {
                 pin_skipped_for_in = .Some(pin.clone())
             } else {
-                if !blood.drive_core.pkg_toolchain_version_ok(eff_to) {
+                if !blood.drive_core.pkg_release_version_ok(eff_to) {
                     let kind_label = if stop_reason is .Some(.Replace) { "prerelease `.Replace` stop" } else { "prerelease bridge" }
                     return .Err((
                         "invalid_migration",

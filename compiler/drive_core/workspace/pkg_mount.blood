@@ -178,12 +178,11 @@ priv fn pkg_url_ok(url: str, allow_local: bool) -> bool {
 }
 
 /// Official first-party Blood package catalog repository.
-pub const PKG_OFFICIAL_REPO_URL: str = "https://github.com/anomalyco/blood.git"
+pub const PKG_OFFICIAL_REPO_URL: str = "https://github.com/benallfree/blood.git"
 
 /// Whether `url` is exactly [[PKG_OFFICIAL_REPO_URL]]. Use this instead of `==`: on x86-64-v3 a
-/// compare with the whole constant leaves its first 32 bytes (`.../anomalyco/blo`) in the constant
-/// pool beside unrelated bytes, which the release leak check reads as a private repository. Past the
-/// scheme the constant is 30 bytes, and neither 16-byte end LLVM loads for it holds `anomalyco/`.
+/// compare with the whole constant leaves its first 32 bytes in the constant pool beside unrelated
+/// bytes, which the release leak check can read as another repository's name.
 pub fn pkg_is_official_url(url: str) -> bool {
     url.len() == PKG_OFFICIAL_REPO_URL.len() && url.starts_with("https://")
         && url[8u64..url.len()] == PKG_OFFICIAL_REPO_URL[8u64..PKG_OFFICIAL_REPO_URL.len()]

@@ -33,8 +33,8 @@ die() { err "$*"; exit 1; }
 usage() {
   cat <<'EOF'
 usage: install.sh [options]
-  --version VER      Install exact X.Y.Z version (or "latest"; default: BLOOD_VERSION or latest)
-  --repo OWNER/REPO  GitHub release repository (default: BLOOD_TOOLCHAIN_REPO, BLOOD_RELEASE_REPO, or anomalyco/blood)
+  --version VER      Install exact X.Y.Z-plasma.N version (or "latest"; default: BLOOD_VERSION or latest)
+  --repo OWNER/REPO  GitHub release repository (default: BLOOD_TOOLCHAIN_REPO, BLOOD_RELEASE_REPO, or benallfree/blood)
   --root DIR         Toolchain root directory (default: BLOOD_HOME or $HOME/.blood; note: `blood` auto-dispatch reads $HOME/.blood)
   --archive FILE     Install from a local .tar.gz archive instead of downloading (max 512 MiB)
   --checksums FILE   Local SHA256SUMS.txt to verify --archive against (max 1 MiB)
@@ -43,7 +43,16 @@ usage: install.sh [options]
 EOF
 }
 
+# X.Y.Z (a Blood release) or X.Y.Z-plasma.N (this fork's build of one).
 is_semver() {
+  case "$1" in
+    *-plasma.*)
+      case "${1#*-plasma.}" in
+        ""|0*|*[!0-9]*) return 1 ;;
+      esac
+      set -- "${1%%-plasma.*}"
+      ;;
+  esac
   case "$1" in
     *[!0-9.]*|""|.*|*.|*..*) return 1 ;;
   esac
@@ -388,7 +397,7 @@ normalize_root_tail() {
 
 main() {
   ver="${BLOOD_VERSION:-latest}"
-  repo="${BLOOD_TOOLCHAIN_REPO:-${BLOOD_RELEASE_REPO:-anomalyco/blood}}"
+  repo="${BLOOD_TOOLCHAIN_REPO:-${BLOOD_RELEASE_REPO:-benallfree/blood}}"
   root="${BLOOD_HOME:-}"
   local_archive=""
   local_sums=""
@@ -487,7 +496,7 @@ main() {
     ver=$(resolve_latest_version "$repo")
   fi
   ver=${ver#v}
-  is_semver "$ver" || die "invalid version '$ver': expected X.Y.Z (e.g. 0.1.0)"
+  is_semver "$ver" || die "invalid version '$ver': expected X.Y.Z-plasma.N (e.g. 0.0.25-plasma.1)"
 
   host=$(detect_host)
   system_os=$(run_system_cmd uname -s) || die "failed to detect host operating system"

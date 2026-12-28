@@ -59,12 +59,17 @@ priv fn toolchain_assert_missing_hint(message: str, ver: str) {
 
 test "toolchain version validation accepts strict X.Y.Z and rejects malformed pins" {
     for ok in ["0.0.1", "0.0.16", "1.2.3", "10.20.300", "0.10.0"] {
-        assert pkg_toolchain_version_ok(ok)
+        assert pkg_toolchain_version_ok(ok) && pkg_release_version_ok(ok)
+    }
+    for ok in ["0.0.25-plasma.1", "0.0.25-plasma.12", blood.BLOOD_VERSION] {
+        assert pkg_toolchain_version_ok(ok) && !pkg_release_version_ok(ok)
     }
     for bad in [
         "", "v0.0.16", "0.0", "0.0.16.1", "01.0.0", "0.01.0", "0.0.01",
         "0.0.16-rc.1", "0.0.16+build", "0.0.16 ", " 0.0.16", "../0.0.16",
         "0/0/16", "0.0.a", "local", "latest",
+        "0.0.25-plasma", "0.0.25-plasma.", "0.0.25-plasma.0", "0.0.25-plasma.01", "0.0.25-plasma.1.2",
+        "0.0.25-plasma.1-plasma.2", "0.0.25-plasma.x", "0.0-plasma.1", "-plasma.1", "0.0.25-plasma.1/..",
     ] {
         assert !pkg_toolchain_version_ok(bad)
     }
@@ -544,6 +549,14 @@ test "toolchain_plan_dispatch rejects manifest pins older than OLDEST_CHECKOUT_P
         let boundary_bin = toolchain_bin_path(tc_root, "0.0.24")
         let boundary_exec = toolchain_plan_dispatch(mut disk, "$ws/sub/deep", ["check"], "", "", .None, tc_root, "0.0.25", .Deny)
         assert boundary_exec is ToolchainDispatchPlan.Exec { version: "0.0.24", bin, .. } && bin == boundary_bin
+
+        // A pin to a Blood release runs in place on a fork build of that release; an older pin and
+        // an explicit BLOOD_TOOLCHAIN still select the requested version.
+        assert toolchain_plan_dispatch(mut disk, "$ws/sub/deep", ["check"], "", "", .None, tc_root, "0.0.24-plasma.3", .Deny) is .RunInPlace { notice: .None }
+        let fork_older = toolchain_plan_dispatch(mut disk, "$ws/sub/deep", ["check"], "", "", .None, tc_root, "0.0.25-plasma.1", .Deny)
+        assert fork_older is ToolchainDispatchPlan.Exec { version: "0.0.24", .. }
+        let fork_env = toolchain_plan_dispatch(mut disk, "$ws/sub/deep", ["check"], "0.0.24", "", .None, tc_root, "0.0.24-plasma.3", .Deny)
+        assert fork_env is ToolchainDispatchPlan.Exec { version: "0.0.24", .. }
 
         // Running the pinned older version already runs in place.
         assert toolchain_plan_dispatch(mut disk, solo, ["check"], "", "", .None, tc_root, "0.0.17", .Auto) is .RunInPlace { notice: .None }

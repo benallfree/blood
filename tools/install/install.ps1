@@ -47,7 +47,7 @@
 [CmdletBinding()]
 param(
     [string]$Version = "latest",
-    [string]$Repo = "anomalyco/blood",
+    [string]$Repo = "benallfree/blood",
     [string]$Arch = "",
     [string]$ArchivePath = "",
     [string]$ChecksumsPath = "",
@@ -1909,7 +1909,7 @@ function Invoke-BloodToolchainDoctor {
 function Invoke-BloodInstall {
     param(
         [string]$Version = "latest",
-        [string]$Repo = "anomalyco/blood",
+        [string]$Repo = "benallfree/blood",
         [string]$Arch = "",
         [string]$ArchivePath = "",
         [string]$ChecksumsPath = "",

@@ -2,7 +2,8 @@
 /// target digest, and install the verified prebuilt toolchain.
 namespace blood.drive_core;
 
-pub const UPDATE_DEFAULT_RELEASE_URL: str = "https://anoma.ly/release"
+/// `blood update` reads `<url>/blood/cli/stable.json`; the default is the file on the fork's `main`.
+pub const UPDATE_DEFAULT_RELEASE_URL: str = "https://raw.githubusercontent.com/benallfree/blood/main/releases/channel"
 pub const UPDATE_RELEASE_URL_ENV: str = "BLOOD_RELEASE_URL"
 pub const UPDATE_CHANNEL: str = "stable"
 priv const UPDATE_MAX_MANIFEST_BYTES: u64 = 262_144u64
@@ -623,8 +624,8 @@ priv fn update_release_docs_lines(clean_root: str, version: str, style: PathStyl
 /// Whether jumping from `current_ver` to `target_ver` may skip one or more intermediate releases
 /// (a patch gap > 1, or any minor/major bump where the prior line's final patch is unknown).
 priv fn update_skips_release(current_ver: str, target_ver: str) -> bool {
-    let Option.Some(cur) = (try lock_semver(current_ver)).ok() else { return false }
-    let Option.Some(tgt) = (try lock_semver(target_ver)).ok() else { return false }
+    let Option.Some(cur) = (try lock_semver(toolchain_version_split(current_ver).0)).ok() else { return false }
+    let Option.Some(tgt) = (try lock_semver(toolchain_version_split(target_ver).0)).ok() else { return false }
     if cur.pre.len() != 0 || tgt.pre.len() != 0 { return false }
     if tgt.major != cur.major { return tgt.major > cur.major }
     if tgt.minor != cur.minor { return tgt.minor > cur.minor }
@@ -994,7 +995,7 @@ priv fn update_handle_body(
     }
     if update_is_current_or_newer(current_ver, info.version) {
         let (guidance, activation_note) = if os is .Windows {
-            let repo = match toolchain_release_repo() {
+            let repo = match toolchain_release_repo(info.version) {
                 .Ok(r) => r
                 .Err(msg) => return ("blood: $msg\n", 2)
             }
@@ -1024,7 +1025,7 @@ priv fn update_handle_body(
         UpdateRollout.Partial { percent } => {
             if update_rollout_bucket(tc_root, info.version) >= percent {
                 let (manual, activation_note) = if os is .Windows {
-                    let repo = match toolchain_release_repo() {
+                    let repo = match toolchain_release_repo(info.version) {
                         Result.Ok(r) => r,
                         Result.Err(msg) => return ("blood: $msg\n", 2u8),
                     }
@@ -1052,7 +1053,7 @@ priv fn update_handle_body(
         Option.None => "https://github.com/$TOOLCHAIN_DEFAULT_REPO/releases/tag/v${info.version}",
     }
     if check_only {
-        let notes_repo = match toolchain_release_repo() {
+        let notes_repo = match toolchain_release_repo(info.version) {
             Result.Ok(r) => r,
             Result.Err(_) => TOOLCHAIN_DEFAULT_REPO,
         }
@@ -1071,7 +1072,7 @@ priv fn update_handle_body(
         return (out, 1u8)
     }
     if os is .Windows {
-        let repo = match toolchain_release_repo() {
+        let repo = match toolchain_release_repo(info.version) {
             Result.Ok(r) => r,
             Result.Err(msg) => return ("blood: $msg\n", 2u8),
         }
@@ -1100,7 +1101,7 @@ priv fn update_handle_body(
     if !update_is_managed_install_for(PathStyle.Posix, self_exe, resolved_root) {
         return ("blood: refusing to update '$self_exe' because it is not a managed install under '$tc_root/toolchains/' (update via your package manager or rebuild from source)\n", 2u8)
     }
-    let repo = match toolchain_release_repo() {
+    let repo = match toolchain_release_repo(info.version) {
         Result.Ok(r) => r,
         Result.Err(msg) => return ("blood: $msg\n", 2u8),
     }

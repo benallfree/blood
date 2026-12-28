@@ -42,9 +42,14 @@ pub const TOOLCHAIN_ACTIVE_ENV: str = "BLOOD_TOOLCHAIN_ACTIVE"
 pub const OLDEST_CHECKOUT_PIN: str = "0.0.24"
 
 /// Whether `version` is strictly older than `than`, or `.None` when either string is not valid
-/// semver.
+/// semver. A fork build (`X.Y.Z-plasma.N`) is newer than the release it contains.
 priv fn toolchain_version_is_older(version: str, than: str) -> Option<bool> {
-    (try { lock_later(lock_semver(than)?, lock_semver(version)?) }).ok()
+    let (release, _) = toolchain_version_split(version)
+    let (than_release, _) = toolchain_version_split(than)
+    let .Ok(mine) = (try lock_semver(release)) else { return .None }
+    let .Ok(other) = (try lock_semver(than_release)) else { return .None }
+    if release == than_release { return .Some(tc_ver_lt(version, than)) }
+    .Some(lock_later(other, mine))
 }
 
 /// Whether `version` is strictly older than `OLDEST_CHECKOUT_PIN`. Unparseable strings fail
@@ -359,7 +364,9 @@ priv fn toolchain_plan_dispatch(
             .Err(message) => return .Fail { message }
         }
     }
-    if target == current_version {
+    // A checkout pinned to a Blood release runs on any fork build of that release.
+    let contained = source is .Manifest && target == toolchain_version_split(current_version).0
+    if target == current_version || contained {
         return .RunInPlace { notice: .None }
     }
     let request: ToolchainRequestKind = if tc_is_version_request(args) {
@@ -558,7 +565,7 @@ pub fn toolchain_maybe_dispatch(args: Vec<str>, install: ToolchainInstallMode = 
         }
         .Fail { message } => toolchain_fail(message)
         .Install { version, source, unset_std_store } => {
-            let repo = match toolchain_release_repo() {
+            let repo = match toolchain_release_repo(version) {
                 .Ok(slug) => slug
                 .Err(message) => return toolchain_fail(message)
             }
@@ -571,7 +578,7 @@ pub fn toolchain_maybe_dispatch(args: Vec<str>, install: ToolchainInstallMode = 
             if toolchain_host_platform() is .Err(message) {
                 return toolchain_fail(message)
             }
-            let repo = match toolchain_release_repo() {
+            let repo = match toolchain_release_repo(version) {
                 .Ok(slug) => slug
                 .Err(message) => return toolchain_fail(message)
             }

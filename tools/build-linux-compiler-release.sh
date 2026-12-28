@@ -293,7 +293,7 @@ for f in tools/bootstrap-members.txt tools/stage-bootstrap-ws.sh tools/stage-com
     [ -f "$root/$f" ] || die "missing $f"
 done
 
-version_part() { # MAJOR|MINOR|PATCH
+version_part() { # MAJOR|MINOR|PATCH|BUILD
     awk -v part="$1" '
         $1 == "pub" && $2 == "const" && $3 == "BLOOD_VERSION_" part ":" {
             v = $6
@@ -307,12 +307,15 @@ version_part() { # MAJOR|MINOR|PATCH
 major=$(version_part MAJOR) || die "compiler/ir/version.blood must declare one BLOOD_VERSION_MAJOR"
 minor=$(version_part MINOR) || die "compiler/ir/version.blood must declare one BLOOD_VERSION_MINOR"
 patch=$(version_part PATCH) || die "compiler/ir/version.blood must declare one BLOOD_VERSION_PATCH"
-for part in "$major" "$minor" "$patch"; do
+build=$(version_part BUILD) || die "compiler/ir/version.blood must declare one BLOOD_VERSION_BUILD"
+for part in "$major" "$minor" "$patch" "$build"; do
     case $part in
         '' | *[!0-9]*) die "compiler version part is not decimal digits: '$part'" ;;
     esac
 done
-version="$major.$minor.$patch"
+# The Blood release this fork build contains; the shipped docs and migrations are named after it.
+release="$major.$minor.$patch"
+version="$release-plasma.$build"
 
 case $seed in
     */*) ;;
@@ -1031,7 +1034,7 @@ RUN_BDEV
         chmod 0755 "$share_bdev"
     fi
 fi
-set -- --stage --root "$root" --version "$version" --bdev "$share_bdev" \
+set -- --stage --root "$root" --version "$release" --bdev "$share_bdev" \
     --share-out "$stage/share" --readme-out "$stage/README.md" --epoch "$epoch"
 if [ -n "$prev_sigs_dir" ]; then
     set -- "$@" --prev-dir "$prev_sigs_dir"

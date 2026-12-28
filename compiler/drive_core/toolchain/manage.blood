@@ -12,7 +12,9 @@
 /// directory and atomically renaming into `toolchains/v<ver>`. Never modifies `~/.local/bin/blood`.
 namespace blood.drive_core;
 
-pub const TOOLCHAIN_DEFAULT_REPO: str = "anomalyco/blood"
+pub const TOOLCHAIN_DEFAULT_REPO: str = "benallfree/blood"
+/// Repository that publishes plain Blood releases (`X.Y.Z`).
+pub const TOOLCHAIN_UPSTREAM_REPO: str = "anomalyco/blood"
 pub const TOOLCHAIN_REPO_ENV: str = "BLOOD_TOOLCHAIN_REPO"
 pub const TOOLCHAIN_RELEASE_REPO_ALIAS_ENV: str = "BLOOD_RELEASE_REPO"
 pub const TOOLCHAIN_AUTO_ENV: str = "BLOOD_TOOLCHAIN_AUTO"
@@ -52,15 +54,16 @@ priv fn tc_check_repo_slug(repo: str) -> Result<(), str> {
     Result.Ok(())
 }
 
-/// GitHub `owner/repo` slug used to fetch compiler release archives.
-/// Precedence: `BLOOD_TOOLCHAIN_REPO` > `BLOOD_RELEASE_REPO` > `anomalyco/blood`.
-pub fn toolchain_release_repo() -> Result<str, str> needs { std.os.Libc } {
+/// GitHub `owner/repo` slug used to fetch the release archive of version `ver`.
+/// Precedence: `BLOOD_TOOLCHAIN_REPO` > `BLOOD_RELEASE_REPO` > the repository that publishes `ver`
+/// (`TOOLCHAIN_DEFAULT_REPO` for a fork build, `TOOLCHAIN_UPSTREAM_REPO` for a plain release).
+pub fn toolchain_release_repo(ver: str) -> Result<str, str> needs { std.os.Libc } {
     let primary = env_text(TOOLCHAIN_REPO_ENV).trim()
     let raw = if primary != "" {
         primary
     } else {
         let alias = env_text(TOOLCHAIN_RELEASE_REPO_ALIAS_ENV).trim()
-        if alias != "" { alias } else { TOOLCHAIN_DEFAULT_REPO }
+        if alias != "" { alias } else if pkg_release_version_ok(ver) { TOOLCHAIN_UPSTREAM_REPO } else { TOOLCHAIN_DEFAULT_REPO }
     }
     tc_check_repo_slug(raw)?
     Result.Ok(raw.clone())
@@ -2560,10 +2563,12 @@ priv fn toolchain_set_default_with(
 }
 
 priv fn tc_ver_lt(a: str, b: str) -> bool {
-    let ap = [p.clone() for p in a.split(".")]
-    let bp = [p.clone() for p in b.split(".")]
-    if ap.len() != 3u64 || bp.len() != 3u64 { return a < b }
-    for i in 0..3u64 {
+    let (a_release, a_build) = toolchain_version_split(a)
+    let (b_release, b_build) = toolchain_version_split(b)
+    let ap = [p.clone() for p in "$a_release.$a_build".split(".")]
+    let bp = [p.clone() for p in "$b_release.$b_build".split(".")]
+    if ap.len() != 4u64 || bp.len() != 4u64 { return a < b }
+    for i in 0..4u64 {
         // Segments are ASCII digits with no leading zeroes, so length compares magnitude without overflow.
         if ap[i].len() != bp[i].len() { return ap[i].len() < bp[i].len() }
         if ap[i] != bp[i] { return ap[i] < bp[i] }
@@ -2776,7 +2781,7 @@ pub fn toolchain_exec(args: Vec<str>) -> (str, u8) needs { std.os.Libc } {
             return ("usage: blood toolchain install <ver>\n", 2u8)
         }
         let ver = args[1u64]
-        let repo = match toolchain_release_repo() {
+        let repo = match toolchain_release_repo(ver) {
             Result.Ok(r) => r
             Result.Err(msg) => return ("blood: $msg\n", 2u8)
         }

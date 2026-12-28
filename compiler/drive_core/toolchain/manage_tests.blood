@@ -76,16 +76,18 @@ test "toolchain_repo_slug_ok and release repo precedence" {
         }
         host_unsetenv(TOOLCHAIN_REPO_ENV)
         host_unsetenv(TOOLCHAIN_RELEASE_REPO_ALIAS_ENV)
-        assert toolchain_release_repo() == Result.Ok("anomalyco/blood")
+        assert toolchain_release_repo("0.0.25") == Result.Ok("anomalyco/blood")
+        assert toolchain_release_repo("0.0.25-plasma.1") == Result.Ok("benallfree/blood")
+        assert toolchain_release_repo(blood.BLOOD_VERSION) == Result.Ok(TOOLCHAIN_DEFAULT_REPO)
 
         host_setenv(TOOLCHAIN_RELEASE_REPO_ALIAS_ENV, "org/alias-repo")
-        assert toolchain_release_repo() == Result.Ok("org/alias-repo")
+        assert toolchain_release_repo("0.0.25") == Result.Ok("org/alias-repo")
 
         host_setenv(TOOLCHAIN_REPO_ENV, "org/primary-repo")
-        assert toolchain_release_repo() == Result.Ok("org/primary-repo")
+        assert toolchain_release_repo("0.0.25-plasma.1") == Result.Ok("org/primary-repo")
 
         host_setenv(TOOLCHAIN_REPO_ENV, "https://bad.example/a/b")
-        assert toolchain_release_repo() is Result.Err { .. }
+        assert toolchain_release_repo("0.0.25") is Result.Err { .. }
     }
 }
 
@@ -329,6 +331,16 @@ test "toolchain_install_policy honors install mode, BLOOD_TOOLCHAIN_AUTO, and BL
     // Huge semver segment (> u64::MAX) does not overflow during sorting.
     assert tc_ver_lt("0.0.99", "18446744073709551616.0.0")
     assert tc_ver_lt("18446744073709551616.0.0", "18446744073709551617.0.0")
+
+    // A fork build sorts after the release it contains and before the next release.
+    let order = ["0.0.24", "0.0.25", "0.0.25-plasma.1", "0.0.25-plasma.2", "0.0.25-plasma.10", "0.0.26", "0.0.26-plasma.1"]
+    for i in 1..order.len() {
+        assert tc_ver_lt(order[i - 1], order[i])
+        assert !tc_ver_lt(order[i], order[i - 1])
+        assert toolchain_version_is_older(order[i - 1], order[i]) == .Some(true)
+        assert toolchain_version_is_older(order[i], order[i - 1]) == .Some(false)
+    }
+    assert toolchain_version_is_older("0.0.25-plasma.1", "0.0.25-plasma.1") == .Some(false)
 
     // toolchain_exec usage and error paths.
     provide { std.os.Libc } {

@@ -807,7 +807,7 @@ if [ "\${1:-}" = "--" ] && [ \$# -eq 3 ]; then
               printf '#!/bin/sh\necho "blood 0.0.99"\n' > "\$3/blood"
               chmod +x "\$3/blood"
               printf 'k2\n' > "\$3/std-store/sysroot.k2"
-              printf 'anomalyco/blood\n' > "\$3/.source-repo"
+              printf 'benallfree/blood\n' > "\$3/.source-repo"
               : > "\$3/.concurrent-winner"
               : > "\$3/payload/keep"
               ;;
@@ -1504,4 +1504,18 @@ printf '%s\n' "$out43b" | grep -qF "Upgrade guide: $td43/share/migrations/UPGRAD
 ! printf '%s\n' "$out43b" | grep -qF "API diff:" || { echo "FAIL: printed symlinked API diff: $out43b" >&2; exit 1; }
 ! printf '%s\n' "$out43b" | grep -qF "Agent skill:" || { echo "FAIL: printed symlinked skill dir: $out43b" >&2; exit 1; }
 
-echo "ok: install_sh_test (43/43)"
+# 44. A fork build (X.Y.Z-plasma.N) installs into its own slot; a malformed one is refused
+mkdir -p "$tmp/p44/std-store"
+printf '#!/bin/sh\necho "blood 0.0.99-plasma.2"\n' > "$tmp/p44/blood"
+chmod +x "$tmp/p44/blood"
+printf 'k2\n' > "$tmp/p44/std-store/sysroot.k2"
+arch44="$tmp/blood-0.0.99-plasma.2-$host.tar.gz"
+tar -czf "$arch44" -C "$tmp/p44" .
+printf '%s  blood-0.0.99-plasma.2-%s.tar.gz\n' "$(sha_of "$arch44")" "$host" > "$tmp/SUMS44.txt"
+HOME="$fake_home" sh "$INSTALLER" --version 0.0.99-plasma.2 --root "$tmp/r44" --archive "$arch44" --checksums "$tmp/SUMS44.txt" >/dev/null
+[ "$(readlink "$tmp/r44/default")" = "toolchains/v0.0.99-plasma.2" ] || { echo "FAIL: fork build is not the default" >&2; exit 1; }
+if HOME="$fake_home" sh "$INSTALLER" --version 0.0.99-plasma.0 --root "$tmp/r44" --archive "$arch44" --checksums "$tmp/SUMS44.txt" >/dev/null 2>&1; then
+  echo "FAIL: accepted 0.0.99-plasma.0" >&2; exit 1
+fi
+
+echo "ok: install_sh_test (44/44)"

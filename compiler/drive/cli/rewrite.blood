@@ -96,7 +96,7 @@ priv struct RewriteOptions {
     priv max_file_bytes: u64 = REWRITE_MAX_FILE_BYTES
     priv root_override: Option<str> = .None
     priv migrations_dir_override: Option<str> = .None
-    priv current_version: str = blood.BLOOD_VERSION
+    priv current_version: str = blood.BLOOD_RELEASE
     priv db: str = ""
     priv db_explicit: bool = false
     priv db_from_flag: bool = false

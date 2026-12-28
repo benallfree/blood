@@ -12,6 +12,25 @@ project.
 | [`mod/bsqlite`](https://github.com/benallfree/blood/tree/mod/bsqlite) | [`pkg/bsqlite`](pkg/bsqlite/), the SQLite engine written in Blood, runs more of SQLite's SQL: recursive `WITH`, `RIGHT`, `FULL` and `NATURAL` joins, `UPDATE FROM`, `CREATE TABLE AS`, `VACUUM INTO`, indexes on expressions, full trigger bodies, JSON aggregates and more of FTS5. | Yes |
 | [`mod/nrf52`](https://github.com/benallfree/blood/tree/mod/nrf52) | The compiler builds firmware for seven Nordic nRF52 chips. It has been tested in the QEMU emulator and has not run on a real chip. | No. It needs Blood code newer than 0.0.25 |
 
+## Install
+
+On a Mac with Apple silicon (macOS 15 or later) or x86-64 Linux, with [Homebrew](https://brew.sh):
+
+```sh
+brew install benallfree/tap/blood-plasma
+```
+
+On Windows 10 or 11 (x86-64), in PowerShell:
+
+```powershell
+Invoke-WebRequest https://raw.githubusercontent.com/benallfree/blood/main/tools/install/install.ps1 -OutFile install.ps1
+powershell -ExecutionPolicy Bypass -File install.ps1
+```
+
+Building programs needs Clang 16 or later. On Windows it also needs `lld-link`, the MSVC C++ build tools and the
+Windows SDK. `blood --version` prints a version such as `0.0.25-plasma.1`, and `blood pkg add` fetches Blood's own
+packages from this fork at the same tag. A project whose `toolchain` is `0.0.25` runs on it unchanged.
+
 ## How it tracks Blood
 
 - `dev` is a copy of Blood's own `dev` branch. We never commit to it.
