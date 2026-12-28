@@ -292,12 +292,12 @@ priv fn split_update(text: str, toks: [Token]) -> Option<str> fails { Error } {
     .Some(form_text(out))
 }
 
-/// Whether the FROM list in `from..end` holds the changed table under the name it already has.
+/// Whether the FROM list in `from..end` holds the changed table with the alias it already has, or with none when it has none.
 priv fn names_target(b: [u8], toks: [Token], set: u64, from: u64, end: u64) -> bool {
     let i: u64 = if tok_is(b, toks[1], "OR") { 3 } else { 1 }
     if i + 2 < set && tok_punct(b, toks[i + 1], '.') { i += 2 }
     let table = bare_name(b, toks[i])
-    let alias = if tok_is(b, toks[i + 1], "AS") { bare_name(b, toks[i + 2]) } else { table.clone() }
+    let alias = if tok_is(b, toks[i + 1], "AS") { bare_name(b, toks[i + 2]) } else { "" }
     let depth: u64 = 0
     let source = true
     for k in from..end {
@@ -307,8 +307,8 @@ priv fn names_target(b: [u8], toks: [Token], set: u64, from: u64, end: u64) -> b
             source = false
             let n = k
             if n + 2 < end && tok_punct(b, toks[n + 1], '.') { n += 2 }
-            let shown = bare_name(b, toks[n])
-            let same = name_eq(shown, table)
+            let same = name_eq(bare_name(b, toks[n]), table)
+            let shown = ""
             if n + 2 < end && tok_is(b, toks[n + 1], "AS") { shown = bare_name(b, toks[n + 2]) }
             else if n + 1 < end && is_ident_token(toks[n + 1]) && !starts_join(b, toks[n + 1]) { shown = bare_name(b, toks[n + 1]) }
             if same && name_eq(shown, alias) { return true }
