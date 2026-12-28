@@ -1,7 +1,5 @@
 # Releasing
 
-To release this fork, follow [releases/plasma](../releases/plasma/README.md).
-
 Two GitHub Actions workflows publish releases: one for the command-line tools in `apps/`, one for
 the compiler. Both run on `dev` or `production`, and neither changes a file it has already published.
 

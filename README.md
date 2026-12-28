@@ -41,6 +41,7 @@ packages from this fork at the same tag. A project whose `toolchain` is `0.0.25`
   into `main`. This text and the fork's own release setup are changed on `main` itself.
 - We don't rebase or force-push `main` or the `mod/` branches, so a commit you depend on stays there.
 - A `main` that passed its tests gets a tag such as `v0.0.25-plasma.1`: the Blood release, then our own number.
+  [`releases/plasma`](releases/plasma/README.md) has the release steps.
 
 ---
 
