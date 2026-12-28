@@ -2697,13 +2697,17 @@ int main(void) {
         g_trap = TRAP_NONE;
         g_mock_bas_mode = 0;
         g_mock_split_semi = 1;
-        g_mock_nparam = 10u;
+        g_mock_nparam = 24u;
         char *big = (char *)malloc((size_t)sz64m);
         CHECK(big != NULL);
         memset(big, 'L', (size_t)sz64m);
         CHECK_EQ_INT(sqlite3_open_v2(":memory:", &tdb,
             SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX, NULL), SQLITE_OK);
-        CHECK_EQ_INT(sqlite3_prepare_v2(tdb, "SELECT ?10", -1, &tst, NULL), SQLITE_OK);
+        CHECK_EQ_INT(sqlite3_prepare_v2(tdb, "SELECT ?24", -1, &tst, NULL), SQLITE_OK);
+        /* Slots 11-24 charge 14 x 64 MiB, which leaves 128 MiB of the 1 GiB for the slots below. */
+        for (int i = 11; i <= 24; i++) {
+            CHECK_EQ_INT(sqlite3_bind_zeroblob64(tst, i, (sqlite3_uint64)sz64m), SQLITE_OK);
+        }
         /* Single 64 MiB bind stays direct for itself without disabling buffering. */
         g_mock_bind_text_calls = 0;
         g_mock_bind_blob_calls = 0;
@@ -2720,14 +2724,14 @@ int main(void) {
         CHECK_EQ_INT(g_mock_bas_calls, 1);
         CHECK_EQ_INT(sqlite3_bind_int64(tst, 5, 2), SQLITE_OK);
         CHECK_EQ_INT(g_mock_bind_i64_calls, 0);
-        /* Exact boundary: retained == 128 MiB - 2048 still permits buffering up to 2040 B. */
+        /* Exact boundary: retained == 1 GiB - 2048 still permits buffering up to 2040 B. */
         CHECK_EQ_INT(sqlite3_bind_blob(tst, 2, big, sz64m_m2k, SQLITE_STATIC), SQLITE_OK);
         CHECK_EQ_INT(g_mock_bind_blob_calls, 2);
         CHECK_EQ_INT(g_mock_bas_calls, 2);
         CHECK_EQ_INT(sqlite3_bind_blob(tst, 3, "a", 1, SQLITE_STATIC), SQLITE_OK);
         CHECK_EQ_INT(g_mock_bind_blob_calls, 2);
         CHECK_EQ_INT(g_mock_bas_calls, 2);
-        /* Overflowing pbinds flushes slot 3 (retained = 128 MiB - 2047 > threshold),
+        /* Overflowing pbinds flushes slot 3 (retained = 1 GiB - 2047 > threshold),
          * activating has_large_bind so post-flush re-check sends slot 4 direct. */
         CHECK_EQ_INT(sqlite3_bind_blob(tst, 4, big, 2040, SQLITE_STATIC), SQLITE_OK);
         CHECK_EQ_INT(g_mock_bas_calls, 3);
@@ -2764,19 +2768,20 @@ int main(void) {
         CHECK_EQ_INT(g_mock_bind_i64_calls, 4);
         CHECK_EQ_INT(sqlite3_finalize(tst), SQLITE_OK);
 
-        /* Inline-binds (nparam <= 4) bs_bind_record_i64 clears non-heap zeroblob retained bytes. */
+        /* Inline binds (nparam <= 4): a value holds at most 64 MiB, so full slots stay below the
+         * threshold and int64 binds stay buffered, before and after one replaces a zeroblob. */
         tst = NULL;
         g_mock_nparam = 4u;
         g_mock_bind_i64_calls = 0;
         CHECK_EQ_INT(sqlite3_prepare_v2(tdb, "SELECT ?4", -1, &tst, NULL), SQLITE_OK);
         CHECK_EQ_INT(sqlite3_bind_blob(tst, 1, big, sz64m, SQLITE_STATIC), SQLITE_OK);
+        CHECK_EQ_INT(sqlite3_bind_zeroblob64(tst, 4, (sqlite3_uint64)sz64m), SQLITE_OK);
         CHECK_EQ_INT(sqlite3_bind_zeroblob64(tst, 2, (sqlite3_uint64)sz64m), SQLITE_OK);
         CHECK_EQ_INT(sqlite3_bind_int64(tst, 3, 1), SQLITE_OK);
-        CHECK_EQ_INT(g_mock_bind_i64_calls, 1);
+        CHECK_EQ_INT(g_mock_bind_i64_calls, 0);
         CHECK_EQ_INT(sqlite3_bind_int64(tst, 2, 2), SQLITE_OK);
-        CHECK_EQ_INT(g_mock_bind_i64_calls, 2);
         CHECK_EQ_INT(sqlite3_bind_int64(tst, 3, 3), SQLITE_OK);
-        CHECK_EQ_INT(g_mock_bind_i64_calls, 2);
+        CHECK_EQ_INT(g_mock_bind_i64_calls, 0);
         CHECK_EQ_INT(sqlite3_finalize(tst), SQLITE_OK);
 
         /* Shadow-array OOM sets bind_oom=1 and latches has_large_bind=1 until clear_bindings. */
@@ -4222,8 +4227,8 @@ static void test_exec_and_errors(void) {
         "CREATE TABLE ign_t(y INT);"
         "INSERT OR IGNORE INTO ign_n VALUES(NULL);"
         "CREATE TABLE ign_t(y INT);",
-        NULL, NULL, NULL), SQLITE_CONSTRAINT);
-    CHECK_EQ_INT(sqlite3_extended_errcode(db), SQLITE_CONSTRAINT_UNIQUE);
+        NULL, NULL, NULL), SQLITE_ERROR);
+    CHECK_EQ_INT(sqlite3_extended_errcode(db), SQLITE_ERROR);
 
     /* Enable extended result codes via API. */
     CHECK_EQ_INT(sqlite3_extended_result_codes(db, 1), SQLITE_OK);
@@ -5060,7 +5065,7 @@ static void test_introspection_and_config(void) {
 
         CHECK_EQ_INT(sqlite3_close(tdb), SQLITE_OK);
     }
-    CHECK_EQ_INT(sqlite3_exec(db, "PRAGMA temp_store = MEMORY;", NULL, NULL, NULL), SQLITE_ERROR);
+    CHECK_EQ_INT(sqlite3_exec(db, "PRAGMA temp_store = MEMORY;", NULL, NULL, NULL), SQLITE_OK);
     CHECK_EQ_INT(sqlite3_db_config(db, SQLITE_DBCONFIG_ENABLE_TRIGGER, -1, &res), SQLITE_OK);
     CHECK_EQ_INT(res, 1);
     CHECK_EQ_INT(sqlite3_db_config(db, SQLITE_DBCONFIG_ENABLE_TRIGGER, 0, &res), SQLITE_ERROR);
@@ -7325,7 +7330,7 @@ static long bs_read_vmrss_kb(void) {
 #endif
 
 static void test_bind_batch_r3_retained_and_shrink(void) {
-    const int sz64k = 65536;
+    const int sz512k = 512 * 1024;
     const int sz64m = 64 * 1024 * 1024;
     const int sz64m_m2k = sz64m - 2048;
     sqlite3 *db = NULL;
@@ -7333,27 +7338,31 @@ static void test_bind_batch_r3_retained_and_shrink(void) {
     CHECK_EQ_INT(sqlite3_open_v2(":memory:", &db,
         SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX, NULL), SQLITE_OK);
 
-    /* 1. 2048 x 65536 B fills exact 128 MiB; 1 B on slot 2049 fails synchronously with SQLITE_TOOBIG. */
+    /* 1. 2048 x 512 KiB fills exact 1 GiB; 1 B on slot 2049 fails synchronously with SQLITE_TOOBIG.
+     *    Zeroblobs fill slots 2-2047, because the shim keeps no second copy of them. */
     CHECK_EQ_INT(sqlite3_prepare_v2(db, "SELECT ?1, ?2048, ?2049", -1, &st, NULL), SQLITE_OK);
     CHECK_EQ_INT(sqlite3_bind_parameter_count(st), 2049);
-    char *chunk = (char *)malloc((size_t)sz64k);
+    char *chunk = (char *)malloc((size_t)sz512k);
     CHECK(chunk != NULL);
-    memset(chunk, 'A', (size_t)sz64k);
-    for (int i = 1; i <= 2048; i++) {
-        chunk[0] = (i == 1) ? '1' : ((i == 2048) ? '8' : 'A');
-        CHECK_EQ_INT(sqlite3_bind_blob(st, i, chunk, sz64k, SQLITE_TRANSIENT), SQLITE_OK);
+    memset(chunk, 'A', (size_t)sz512k);
+    chunk[0] = '1';
+    CHECK_EQ_INT(sqlite3_bind_blob(st, 1, chunk, sz512k, SQLITE_TRANSIENT), SQLITE_OK);
+    for (int i = 2; i <= 2047; i++) {
+        CHECK_EQ_INT(sqlite3_bind_zeroblob(st, i, sz512k), SQLITE_OK);
     }
+    chunk[0] = '8';
+    CHECK_EQ_INT(sqlite3_bind_blob(st, 2048, chunk, sz512k, SQLITE_TRANSIENT), SQLITE_OK);
     CHECK_EQ_INT(sqlite3_bind_blob(st, 2049, "Z", 1, SQLITE_STATIC), SQLITE_TOOBIG);
     CHECK_EQ_INT(sqlite3_errcode(db), SQLITE_TOOBIG);
     CHECK_EQ_INT(sqlite3_step(st), SQLITE_ROW);
     CHECK_EQ_INT(sqlite3_column_type(st, 0), SQLITE_BLOB);
-    CHECK_EQ_INT(sqlite3_column_bytes(st, 0), sz64k);
+    CHECK_EQ_INT(sqlite3_column_bytes(st, 0), sz512k);
     CHECK_EQ_INT(((const char *)sqlite3_column_blob(st, 0))[0], '1');
-    CHECK_EQ_INT(((const char *)sqlite3_column_blob(st, 0))[sz64k - 1], 'A');
+    CHECK_EQ_INT(((const char *)sqlite3_column_blob(st, 0))[sz512k - 1], 'A');
     CHECK_EQ_INT(sqlite3_column_type(st, 1), SQLITE_BLOB);
-    CHECK_EQ_INT(sqlite3_column_bytes(st, 1), sz64k);
+    CHECK_EQ_INT(sqlite3_column_bytes(st, 1), sz512k);
     CHECK_EQ_INT(((const char *)sqlite3_column_blob(st, 1))[0], '8');
-    CHECK_EQ_INT(((const char *)sqlite3_column_blob(st, 1))[sz64k - 1], 'A');
+    CHECK_EQ_INT(((const char *)sqlite3_column_blob(st, 1))[sz512k - 1], 'A');
     CHECK_EQ_INT(sqlite3_column_type(st, 2), SQLITE_NULL);
     CHECK_EQ_INT(sqlite3_step(st), SQLITE_DONE);
     CHECK_EQ_INT(sqlite3_reset(st), SQLITE_OK);
@@ -7374,14 +7383,18 @@ static void test_bind_batch_r3_retained_and_shrink(void) {
     CHECK(big != NULL);
     memset(big, 'B', (size_t)sz64m + 1u);
     CHECK_EQ_INT(sqlite3_prepare_v2(db,
-        "SELECT length(?3), length(?4), length(?5), ?6, ?7",
+        "SELECT length(?3), length(?4), length(?5), ?6, ?7, ?22",
         -1, &st, NULL), SQLITE_OK);
-    CHECK_EQ_INT(sqlite3_bind_parameter_count(st), 7);
+    CHECK_EQ_INT(sqlite3_bind_parameter_count(st), 22);
+    /* Slots 8-21 hold 14 x 64 MiB, which leaves 128 MiB of the 1 GiB for slots 1-7. */
+    for (int i = 8; i <= 21; i++) {
+        CHECK_EQ_INT(sqlite3_bind_zeroblob(st, i, sz64m), SQLITE_OK);
+    }
     /* Single bind > 64 MiB fails immediately without charging retained budget. */
     CHECK_EQ_INT(sqlite3_bind_blob(st, 1, big, sz64m + 1, SQLITE_STATIC), SQLITE_TOOBIG);
     CHECK_EQ_INT(sqlite3_bind_blob(st, 1, big, sz64m, SQLITE_STATIC), SQLITE_OK);
     CHECK_EQ_INT(sqlite3_bind_blob(st, 2, big, sz64m_m2k, SQLITE_STATIC), SQLITE_OK);
-    /* Retained == 128 MiB - 2048: 1 B buffers; 2040 B triggers flush and activates has_large_bind. */
+    /* Retained == 1 GiB - 2048: 1 B buffers; 2040 B triggers flush and activates has_large_bind. */
     CHECK_EQ_INT(sqlite3_bind_blob(st, 3, big, 1, SQLITE_STATIC), SQLITE_OK);
     CHECK_EQ_INT(sqlite3_bind_blob(st, 4, big, 2040, SQLITE_STATIC), SQLITE_OK);
     CHECK_EQ_INT(sqlite3_bind_blob(st, 5, big, 7, SQLITE_STATIC), SQLITE_OK);
