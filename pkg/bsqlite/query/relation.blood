@@ -1043,6 +1043,7 @@ priv fn table_description(table: Table, rowid: bool) -> Relation {
         if table.rowid_alias == .Some(i.to_u32()) { col.integer_pk = true }
         if c.generated_virtual {
             col.generated_virtual = true
+            col.visibility = c.visibility
             col.slot = -1
         }
         rel.cols.push(move col)

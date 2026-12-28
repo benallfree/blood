@@ -560,7 +560,7 @@ priv fn run_triggers(mut p: Pager, cat: Catalog, state: RuleState, facts: Eviden
             // eventual write still checks again after callbacks/defaults.
             if at == .Before && frame.event.new is .Some(row) {
                 let .Table(t) = dest else { fail Error.Corrupt }
-                strict_row(mut p, cat.tables[t.raw], row)?
+                strict_row(mut p, cat.schema.tables[t.raw], cat.tables[t.raw], row)?
             }
             if !state.recursive {
                 let active = for other in stack.active { if other == rule.line { break true } } else { false }
@@ -603,7 +603,10 @@ priv fn run_triggers(mut p: Pager, cat: Catalog, state: RuleState, facts: Eviden
         if step.verb == .Raise {
             let result = trigger_raise(mut p, cat, owner, frame.event, step, values.view_of(), state.cache.hash_key)?
             if result is .Raise(action) {
-                if !(action is .Ignore) { p.err_ext = EXT_CONSTRAINT_TRIGGER }
+                if !(action is .Ignore) {
+                    p.err_ext = EXT_CONSTRAINT_TRIGGER
+                    if action is .Abort(text) | .Fail(text) | .Rollback(text) { set_err_text(mut p, text.clone()) }
+                }
                 leave_trigger(mut p, mut stack, mut frame)?
                 return .Raise(move action)
             }

@@ -181,7 +181,13 @@ priv fn view_type_overrides(s: Schema, view: CommonTable, count: u64) -> Vec<str
 priv fn intro_view_info(mut p: Pager, s: Schema, view: CommonTable, xinfo: bool, mut r: Relation) needs { std.sys.Fs } fails { Error } {
     let q = parse_select("SELECT * FROM ${quoted_name(view.name)}")?
     let fragments: Vec<ReadFragment> = []
-    let cols = describe_read(mut p, s, q, [], mut fragments)?
+    let cols = try { describe_read(mut p, s, q, [], mut fragments)? } catch {
+        e => {
+            let (text, _) = explain_failure(s, "SELECT * FROM ${quoted_name(view.name)}", e)
+            set_err_text(mut p, text)
+            fail e
+        }
+    }
     let overrides: Vec<str> = view_type_overrides(s, view, cols.len())
     for i in 0..cols.len() {
         let c = cols[i]
@@ -201,7 +207,7 @@ priv fn intro_table_info(mut p: Pager, s: Schema, name: str, xinfo: bool, mut r:
         let cid = 0u64
         for i in 0..t.cols.len() {
             let c = t.cols[i]
-            if c.generated && !xinfo { continue }
+            if (c.generated && !xinfo) || is_index_expr(c) { continue }
             let notnull: i64 = if table_notnull(t, def, i) { 1 } else { 0 }
             let vals: Vec<OwnedVal> = [
                 .Int(cid.to_i64()), ss_text(c.name), ss_text(c.decl), .Int(notnull),

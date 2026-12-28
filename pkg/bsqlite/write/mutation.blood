@@ -1104,11 +1104,16 @@ priv fn targets(mut p: Pager, cat: Catalog, change: Mutation, facts: Evidence, m
 // Constraints see the row after assignment and affinity, before any edit.
 /// Type failures always abort. NOT NULL, in contrast, can be handled
 /// by the statement's conflict action, even on an unrelated column.
-priv fn strict_row(mut p: Pager, rules: Rules, row: WriteRow) fails { Error } {
+priv fn strict_row(mut p: Pager, t: Table, rules: Rules, row: WriteRow) fails { Error } {
     if rules.strict.len() == 0 { return }
     if rules.strict.len() != row.vals.len() { fail Error.Corrupt }
     for i in 0..row.vals.len() {
-        if !strict_admits(rules.strict[i], tr_serial(row.vals[i])?) { fail_constraint(mut p, EXT_CONSTRAINT_DATATYPE)? }
+        if !strict_admits(rules.strict[i], tr_serial(row.vals[i])?) {
+            let kind: str = match row.vals[i] { .Null => "NULL", .Int => "INT", .Real => "REAL", .Text => "TEXT", .Blob => "BLOB" }
+            p.err_ext = EXT_CONSTRAINT_DATATYPE
+            set_err_text(mut p, "cannot store $kind value in ${std.text.upper(t.cols[i].decl)} column ${t.name}.${t.cols[i].name}")
+            fail Error.Constraint
+        }
     }
 }
 
@@ -1116,16 +1121,17 @@ priv fn strict_row(mut p: Pager, rules: Rules, row: WriteRow) fails { Error } {
 /// the SQLite extended constraint code (NOTNULL = 1299 or CHECK = 275).
 /// STRICT failures abort immediately with DATATYPE = 3091.
 priv fn mu_accepts(mut p: Pager, t: Table, rules: Rules, row: WriteRow, sql: SqlState) -> i32 fails { Error } {
-    let rej = mu_check_not_null(t, rules, row)?
+    let rej = mu_check_not_null(mut p, t, rules, row)?
     if rej != 0 { return rej }
-    strict_row(mut p, rules, row)?
+    strict_row(mut p, t, rules, row)?
     if rules.checks.len() == 0 { return 0 }
     let tuple = mu_tuple(t, row)?
     let view_row = mu_view(writable_ref(t), tuple, row.id, [], sql)
     let tmp = std.bytes.Bytes.new()
-    for q in rules.checks {
+    for i in 0..rules.checks.len() {
+        let q = rules.checks[i]
         tmp.clear()
-        if predicate(q, view_row, q.cols[0].expr, mut tmp)? is .False { return EXT_CONSTRAINT_CHECK }
+        if predicate(q, view_row, q.cols[0].expr, mut tmp)? is .False { p.err_site = .Check(i.to_u32()); return EXT_CONSTRAINT_CHECK }
     }
     0
 }
@@ -1140,10 +1146,14 @@ priv fn mu_same(primary: TreeSpec, a: Key, b: Key, mut d: Decode) -> bool fails 
     }
 }
 
-priv fn mu_conflict(mut p: Pager, ext: i32, primary: TreeSpec, key: Key, old: Option<Key>, mode: Conflict, mut victims: Vec<SavedKey>, mut d: Decode) -> Decision fails { Error } {
+priv fn mu_conflict(mut p: Pager, cat: Catalog, table: TableId, hit: TreeSpec, primary: TreeSpec, key: Key, old: Option<Key>, mode: Conflict, mut victims: Vec<SavedKey>, mut d: Decode) -> Decision fails { Error } {
     if old is .Some(own) && mu_same(primary, key, own, mut d)? { return .Apply }
-    if mode == .Ignore { p.err_ext = ext; return .Skip }
-    if mode != .Replace { fail_constraint(mut p, ext)? }
+    if mode != .Replace {
+        p.err_site = .Tree(hit.id)
+        let ext = key_conflict_ext(cat, table, hit)
+        if mode == .Ignore { p.err_ext = ext; return .Skip }
+        fail_row(mut p, cat, table, ext)?
+    }
     for v in victims {
         let saved: Key = match v { .Rowid(n) => .Rowid(n), .Record(b, n) => .Record(b.view_of(), n) }
         if mu_same(primary, key, saved, mut d)? { return .Apply }

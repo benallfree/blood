@@ -71,11 +71,19 @@ priv const EXT_CONSTRAINT_DATATYPE: i32 = 3091
 priv fn clear_pager_err(mut p: Pager) {
     if p.err_primary != 0 { p.err_primary = 0 }
     if p.err_ext != 0 { p.err_ext = 0 }
+    if p.err_text.len() != 0 { p.err_text = "" }
+}
+
+/// Forgets the codes of a failure that has been recorded. Its text stays for the error call.
+priv fn settle_pager_err(mut p: Pager) {
+    p.err_primary = 0
+    p.err_ext = 0
 }
 
 @inline
 priv fn fail_constraint(mut p: Pager, ext: i32) fails { Error } {
     p.err_ext = ext
+    p.err_text = if ext == EXT_CONSTRAINT_FOREIGNKEY { "FOREIGN KEY constraint failed" } else { "" }
     fail Error.Constraint
 }
 
@@ -113,11 +121,12 @@ priv fn err_offset_of(e: Error) -> i32 {
 priv fn meta_from_err(p: Pager, e: Error) -> AbiErrMeta {
     let primary = if p.err_primary == ABI_READONLY && e is .Transaction { ABI_READONLY }
         else if p.err_primary == ABI_BUSY && e is .Busy { ABI_BUSY }
+        else if p.err_primary == ABI_SQL && e is .Constraint { ABI_SQL }
         else { abi_code(e) }
     let ext = match e {
         .Constraint => p.err_ext,
         .Busy => if p.err_ext == EXT_BUSY_SNAPSHOT { p.err_ext } else { 0 },
-        _ => 0,
+        _ => if p.err_ext == EXT_MISSING_COLLATION { p.err_ext } else { 0 },
     }
     AbiErrMeta { primary, ext, offset: err_offset_of(e) }
 }
@@ -145,9 +154,9 @@ priv fn set_simple_err(mut last: AbiDiagnostic, mut meta: AbiErrMeta, e: Error) 
 
 priv fn record_pager_err(mut p: Pager, mut last: AbiDiagnostic, mut meta: AbiErrMeta, e: Error) -> i32 {
     meta = meta_from_err(p, e)
-    clear_pager_err(mut p)
+    settle_pager_err(mut p)
     last = .Error(e)
-    abi_code(e)
+    if meta.primary == ABI_SQL { ABI_SQL } else { abi_code(e) }
 }
 
 priv fn abi_copy(src: [u8], mut out: [u8]) -> u64 {

@@ -1,0 +1,84 @@
+/// SQLite's own wording of failures. `Error` is a closed Copy enum, so the text
+/// travels on the pager next to `err_ext` and lasts until the next statement.
+namespace bsqlite
+
+/// The part of a table that rejected a row.
+@derive(Copy)
+priv enum ErrSite { Whole, Column(u32), Check(u32), Tree(TreeId) }
+
+priv fn set_err_text(mut p: Pager, move text: str) { p.err_text = move text }
+
+/// `t.a, t.b` for the key of a unique tree, or `index 'name'` when the index has expressions.
+priv fn key_text(cat: Catalog, table: TableId, spec: TreeSpec) -> str {
+    let t = cat.schema.tables[table.raw]
+    if spec.kind is .Rowids {
+        let name = if t.rowid_alias is .Some(i) { t.cols[i].name } else { "rowid" }
+        return "${t.name}.$name"
+    }
+    if spec.kind is .Secondary(ii) {
+        for k in cat.schema.indexes[ii.raw].layout.keys {
+            if is_index_expr(t.cols[k.column]) { return "index '${cat.schema.indexes[ii.raw].name}'" }
+        }
+    }
+    let terms: u64 = match spec.unique { .Terms(n) => n.to_u64(), _ => spec.order.len() }
+    let out = ""
+    for i in 0..std.num.min(terms, spec.order.len()) {
+        let .Column(col) = spec.slots[spec.order[i].field.to_u64()] else { continue }
+        if out.len() > 0 { out.push(", ") }
+        out.push("${t.name}.${t.cols[col.raw].name}")
+    }
+    out
+}
+
+/// Words the constraint at `p.err_site` that failed with code `ext`.
+priv fn constraint_text(cat: Catalog, table: TableId, site: ErrSite, ext: i32) -> str {
+    let t = cat.schema.tables[table.raw]
+    match site {
+        .Column(i) => {
+            let col = t.cols[i]
+            if ext == EXT_CONSTRAINT_NOTNULL { "NOT NULL constraint failed: ${t.name}.${col.name}" }
+            else { "" }
+        }
+        .Check(i) => "CHECK constraint failed: ${check_label(t.sql, i)}"
+        .Tree(id) => "UNIQUE constraint failed: ${key_text(cat, table, cat.trees[id.raw])}"
+        .Whole => if ext == EXT_CONSTRAINT_FOREIGNKEY { "FOREIGN KEY constraint failed" } else { "" }
+    }
+}
+
+/// Fails with the constraint at `p.err_site`, in SQLite's words.
+@cold
+priv fn fail_row(mut p: Pager, cat: Catalog, table: TableId, ext: i32) fails { Error } {
+    let text = constraint_text(cat, table, p.err_site, ext)
+    set_err_text(mut p, move text)
+    p.err_ext = ext
+    fail Error.Constraint
+}
+
+/// The name of the table's CHECK number `n`, or its expression when it has none.
+priv fn check_label(sql: str, n: u32) -> str {
+    let depth = 0u64
+    let seen = 0u32
+    let name = ""
+    let at = 0u64
+    while at < sql.len() {
+        let t = lex_at(sql, at)
+        if t.kind == TK_END || t.kind == TK_BAD { break }
+        at = tok_after(t)
+        if tok_punct(sql, t, '(') { depth += 1; continue }
+        if tok_punct(sql, t, ')') { if depth > 0 { depth -= 1 }; continue }
+        if depth != 1 { continue }
+        if tok_is(sql, t, "CONSTRAINT") {
+            let of = lex_at(sql, at)
+            name = span_text(sql, of)
+            at = tok_after(of)
+            if !tok_is(sql, lex_at(sql, at), "CHECK") { name = "" }
+            continue
+        }
+        if !tok_is(sql, t, "CHECK") { continue }
+        if seen < n { seen += 1; name = ""; continue }
+        if name.len() != 0 { return name }
+        let open = lex_at(sql, at)
+        return match (try ddl_check(sql, open, sql.len())) { .Ok((text, _)) => text, .Err(_) => "" }
+    }
+    ""
+}

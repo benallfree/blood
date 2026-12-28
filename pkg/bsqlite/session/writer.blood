@@ -159,6 +159,8 @@ priv fn control(mut s: Session, move op: Control, header: bool, mut out: Output)
             fresh_catalog(mut s)?
             s.facts = empty_evidence_for(s.trusted)
         }
+        .VacuumInto(.File(path)) => vacuum_into(mut s, path)?
+        .VacuumInto(.Bound) => fail Error.Usage
         .Reindex(name) => reindex_control(mut s, name)?
     }
 }

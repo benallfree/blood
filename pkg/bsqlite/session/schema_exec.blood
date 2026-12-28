@@ -397,7 +397,16 @@ priv fn apply_schema_edit(
                     (reloaded, oi, tid)
                 }
             }
-            ss_build_index(mut s.pager, now, owner_i, tree, mut s.work, mut s.tree)?
+            match (try ss_build_index(mut s.pager, now, owner_i, tree, mut s.work, mut s.tree)) {
+                .Ok => ()
+                .Err(e) => {
+                    if e is .Constraint {
+                        let owner = TableId { raw: owner_i.to_u32() }
+                        set_err_text(mut s.pager, constraint_text(now, owner, .Tree(tree), EXT_CONSTRAINT_UNIQUE))
+                    }
+                    fail e
+                }
+            }
             .Ready(move now)
         }
         .CreateFts(ft) => {
@@ -845,6 +854,14 @@ priv fn ss_execute(mut s: Session, sql: str, header: bool, mut out: Output, scan
         ensure_fresh_session(mut s)?
     }
     stamp_sql_clock(mut s.pager)
+    if resolve_quotes(mut s, sql)? is .Some(changed) {
+        fts_flush(mut s)?
+        if is_dml(b, t) { ss_page_access(mut s); return dml_statement(mut s, changed, header, mut out, .None)? }
+        let done = read_statement(mut s, changed, header, mut out)?
+        finish_read_rules(mut s, done)
+        if !(done.plan is .NoTable) { ss_page_access(mut s) }
+        return done
+    }
     if is_read(b, t) {
         fts_flush(mut s)?
         let done = read_statement(mut s, sql, header, mut out)?
@@ -906,7 +923,7 @@ priv fn ss_reads_pages(op: Control, b: [u8], t: Token) -> bool {
             .TableInfo(_) | .TableXInfo(_) | .IndexList(_) | .IndexInfo(_) | .IndexXInfo(_) |
             .IntegrityCheck,
         .Begin(mode) => mode is .Immediate || mode is .Exclusive,
-        .Vacuum => true,
+        .Vacuum | .VacuumInto(_) => true,
         .Reindex(_) => true,
         _ => false,
     }
@@ -1020,10 +1037,13 @@ priv fn run_statements(mut s: Session, sql: str, header: bool, mut out: Output) 
         if start.kind == TK_END { break }
         if tok_punct(b, start, ';') { at = tok_after(start); continue }
         ran = true
-        let extent = sql_extent(b, start.off)?
+        let extent = try { sql_extent(b, start.off)? } catch {
+            e => { word_failure(mut s, sql[start.off..b.len], e); fail e }
+        }
         let end = extent.end
         clear_pager_err(mut s.pager)
         let result = try ss_execute(mut s, sql[start.off..end], header, mut out, .Some(insert_tail(extent, start.off)))
+        if result is .Err(e) { word_failure(mut s, sql[start.off..end], e) }
         res = staged_outcome(result, mut out)?
         at = end + 1
     }

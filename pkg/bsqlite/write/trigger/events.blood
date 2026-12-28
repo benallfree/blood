@@ -211,12 +211,16 @@ priv fn recount_event(mut frame: EventResume, mut budget: CallBudget) fails { Er
 /// IGNORE skips the row, FAIL retains the completed prefix, ROLLBACK
 /// unwinds the transaction. DO NOTHING and false DO UPDATE predicates
 /// do not represent constraint failures and never call this function.
-priv fn reject_effect(mut p: Pager, mode: Option<ConflictPolicy>) -> TriggerFlow fails { Error } {
+priv fn reject_effect(mut p: Pager, cat: Catalog, table: TableId, mode: Option<ConflictPolicy>) -> TriggerFlow fails { Error } {
     if mode == .Some(.Ignore) { p.err_ext = 0; return .Continue }
-    if mode == .Some(.Fail) { return .Raise(.Fail("")) }
-    if mode == .Some(.Rollback) { return .Raise(.Rollback("")) }
-    if p.err_ext == 0 { p.err_ext = EXT_CONSTRAINT_UNIQUE }
-    fail Error.Constraint
+    if mode == .Some(.Fail) || mode == .Some(.Rollback) {
+        set_err_text(mut p, constraint_text(cat, table, p.err_site, p.err_ext))
+        if mode == .Some(.Fail) { return .Raise(.Fail("")) }
+        return .Raise(.Rollback(""))
+    }
+    let ext = if p.err_ext == 0 { EXT_CONSTRAINT_UNIQUE } else { p.err_ext }
+    fail_row(mut p, cat, table, ext)?
+    .Continue
 }
 
 /// The position guard belongs to a recursive victim DELETE program. Foreign
@@ -243,7 +247,7 @@ priv fn check_effect(mut p: Pager, cat: Catalog, table: TableId, facts: Evidence
         work.conflicts.clear()
         let rules = cat.tables[table.raw]
         let rej = mu_accepts(mut p, cat.schema.tables[table.raw], rules, row, live_sql(p))?
-        if rej != 0 { fail_constraint(mut p, rej)? }
+        if rej != 0 { fail_row(mut p, cat, table, rej)? }
         let primary = cat.trees[rules.primary.raw]
         let old: Option<Key> = if frame.event.old is .Some(before) {
             mu_locator(primary, before, mut work.key_buf.bytes)?
@@ -265,7 +269,10 @@ priv fn check_effect(mut p: Pager, cat: Catalog, table: TableId, facts: Evidence
             let pos = 0u64
             while pos < order.len() && order[pos] != hit.tree { pos += 1 }
             if pos == order.len() { fail Error.Corrupt }
-            if pos < frame.checked_keys.to_u64() { fail_constraint(mut p, key_conflict_ext(cat, table, cat.trees[hit.tree.raw]))? }
+            if pos < frame.checked_keys.to_u64() {
+                p.err_site = .Tree(hit.tree)
+                fail_row(mut p, cat, table, key_conflict_ext(cat, table, cat.trees[hit.tree.raw]))?
+            }
             frame.checked_keys = (pos + 1).to_u32()
             frame.protected = frame.event.verb == .Update && !(cat.trees[hit.tree.raw].kind is .Rowids)
                 && recursive && replacement_guard(cat, frame.event.target)
@@ -474,7 +481,7 @@ priv fn drive_event(mut p: Pager, cat: Catalog, mut facts: Evidence, mut state: 
                 match move choice {
                     .Rejected(rej) => {
                         p.err_ext = rej
-                        let flow = reject_effect(mut p, frame.mode)?
+                        let flow = reject_effect(mut p, cat, table, frame.mode)?
                         if flow is .Raise { return flow }
                         frame.stage = .Done
                     }
@@ -501,7 +508,7 @@ priv fn drive_event(mut p: Pager, cat: Catalog, mut facts: Evidence, mut state: 
                 mu_batch(mut p, cat, table, .All, mut facts, mut tmp)?
             }
             if frame.stage == .Check && check_effect(mut p, cat, table, facts, state.recursive, mut frame, mut work)? is .Skip {
-                let flow = reject_effect(mut p, frame.mode)?
+                let flow = reject_effect(mut p, cat, table, frame.mode)?
                 if flow is .Raise { return flow }
                 frame.stage = .Done
             }

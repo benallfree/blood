@@ -175,6 +175,7 @@ priv fn abi_prepare_next_in(db: u64, sql: [u8], mode: PrepareMode, mut stmt: u64
     let prepared = try prepare_owned_next_in(mut c.data[0].db, move text, mut next_tail, prep_mode)
     match move prepared {
         .Err(e) => {
+            word_failure(mut c.data[0].db.session, std.text.from_utf8_slice(sql) ?? "", e)
             signal_poison(mut c.data[0].db)
             let _ = record_pager_err(mut c.data[0].db.session.pager, mut c.data[0].last, mut c.data[0].meta, e)
             c.data[0].meta.primary
@@ -439,7 +440,7 @@ pub fn c_bs_trusted_schema(db: u64, val: i32, force_expire: u32, mut out: u32) -
     abi_trusted_schema(db, val, force_expire, mut out)
 }
 
-priv fn fill_errinfo(last: AbiDiagnostic, meta: AbiErrMeta, mut primary: i32, mut extended: i32, mut err_offset: i32, mut out: [u8], mut needed: u64) {
+priv fn fill_errinfo(last: AbiDiagnostic, meta: AbiErrMeta, mut primary: i32, mut extended: i32, mut err_offset: i32, mut out: [u8], mut needed: u64, text: str) {
     match last {
         .Good => {
             primary = 0
@@ -459,7 +460,7 @@ priv fn fill_errinfo(last: AbiDiagnostic, meta: AbiErrMeta, mut primary: i32, mu
             err_offset = meta.offset
             let msg: str = if primary == ABI_READONLY { "attempt to write a readonly database" }
                 else if primary == ABI_CANTOPEN { "unable to open database file" }
-                else { error_text(e) }
+                else if text.len() != 0 { text } else { error_text(e) }
             needed = abi_copy(msg, mut out)
         }
     }
@@ -472,14 +473,22 @@ priv fn abi_errinfo(handle: u64, mut primary: i32, mut extended: i32, mut err_of
     needed = 0
     match claim_child(handle) {
         .Ok(child) => {
-            fill_errinfo(child.data[0].last, child.data[0].meta, mut primary, mut extended, mut err_offset, mut out, mut needed)
+            let (last, meta, parent) = (child.data[0].last, child.data[0].meta, child.data[0].parent)
             put_child(move child)
+            let text = ""
+            if last is .Error {
+                match claim_db(parent) {
+                    .Ok(c) => { text = c.data[0].db.session.pager.err_text.clone(); put_db(move c) }
+                    .Err => ()
+                }
+            }
+            fill_errinfo(last, meta, mut primary, mut extended, mut err_offset, mut out, mut needed, text)
             return ABI_OK
         }
         .Err(rc) => { if rc != ABI_MISUSE { return rc } }
     }
     let c = match claim_db(handle) { .Err(rc) => return rc, .Ok(held) => move held }
-    fill_errinfo(c.data[0].last, c.data[0].meta, mut primary, mut extended, mut err_offset, mut out, mut needed)
+    fill_errinfo(c.data[0].last, c.data[0].meta, mut primary, mut extended, mut err_offset, mut out, mut needed, c.data[0].db.session.pager.err_text)
     put_db(move c)
     ABI_OK
 }

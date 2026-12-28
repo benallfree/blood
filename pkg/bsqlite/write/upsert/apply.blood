@@ -369,12 +369,12 @@ priv fn arbitrate_upsert_inner(mut p: Pager, cat: Catalog, table: TableId, plan:
     if plan.order.len() == 1 && plan.order[0] == rules.primary {
         if primary.kind is .Rowids {
             if defer_id {
-                if defer_strict { strict_row(mut p, rules, row)? }
+                if defer_strict { strict_row(mut p, t, rules, row)? }
                 return .CleanInsert
             }
             let (found, node, ticket) = tr_rowid_hit(mut p, primary, row.id, mut tmp.path)?
             let .Some((data, cell)) = found else {
-                if defer_strict { strict_row(mut p, rules, row)? }
+                if defer_strict { strict_row(mut p, t, rules, row)? }
                 hint = tr_rowid_miss_hint(p, primary, row.id, node, ticket, tmp.path.view_of())
                 return .CleanInsert
             }
@@ -458,14 +458,14 @@ priv fn arbitrate_upsert_inner(mut p: Pager, cat: Catalog, table: TableId, plan:
     let start_oi: u64 = 0
     if defer_strict {
         if defer_id {
-            strict_row(mut p, rules, row)?
+            strict_row(mut p, t, rules, row)?
             start_oi = 1
         } else {
             let (found, _, _) = tr_rowid_hit(mut p, primary, row.id, mut tmp.path)?
             if found is .Some {
                 return .Ignore
             } else {
-                strict_row(mut p, rules, row)?
+                strict_row(mut p, t, rules, row)?
                 start_oi = 1
             }
         }
@@ -616,7 +616,7 @@ priv fn mu_upsert(mut p: Pager, cat: Catalog, table: TableId, plan: UpsertPlan, 
     let hint: Option<ChangeHint> = .None
     let action = arbitrate_upsert_inner(mut p, cat, table, plan, row, bindings, defer_id, mut facts, mut tmp, mut work.key_buf.bytes, mut hint)?
     match move action {
-        .Rejected(rej) => { if mode != .Ignore { fail_constraint(mut p, rej)? }; p.err_ext = 0 }
+        .Rejected(rej) => { if mode != .Ignore { fail_row(mut p, cat, table, rej)? }; p.err_ext = 0 }
         .Ignore => { p.err_ext = 0 }
         .CleanInsert => {
             if defer_id {
@@ -645,7 +645,7 @@ priv fn mu_upsert(mut p: Pager, cat: Catalog, table: TableId, plan: UpsertPlan, 
                 work.conflicts.clear()
                 if cat.epoch != p.schema_epoch { fail Error.Corrupt }
                 let rej = mu_accepts(mut p, cat.schema.tables[table.raw], rules, next, live_sql(p))?
-                if rej != 0 { fail_constraint(mut p, rej)? }
+                if rej != 0 { fail_row(mut p, cat, table, rej)? }
                 submit_upsert_checked(mut p, cat, table, indexes, returning, .Update(move stored, move next), hint, mut facts, mut work, mut tmp, header, mut out)?
             } else {
                 // DO UPDATE always uses statement ABORT, irrespective of the enclosing INSERT.

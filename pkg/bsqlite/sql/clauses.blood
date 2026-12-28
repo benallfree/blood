@@ -632,11 +632,24 @@ priv fn parse_join_kind(mut p: Parser) -> Option<(JoinKind, bool)> fails { Error
 priv const TABLE_INFO_COLUMNS: str = "SELECT 0 AS cid, '' AS name, '' AS type, 0 AS \"notnull\", NULL AS dflt_value, 0 AS pk"
 priv const TABLE_XINFO_COLUMNS: str = "SELECT 0 AS cid, '' AS name, '' AS type, 0 AS \"notnull\", NULL AS dflt_value, 0 AS pk, 0 AS hidden"
 
+/// Whether the `(` ahead holds tables rather than a query.
+priv fn opens_tables(p: Parser) -> bool {
+    let k: u64 = 1
+    while tok_punct(p.b, p.peek_at(k), '(') { k += 1 }
+    !p.word_at(k, "SELECT") && !p.word_at(k, "WITH") && !p.word_at(k, "VALUES")
+}
+
 priv fn parse_sources(mut p: Parser, mut q: Query) fails { Error } {
     let join: JoinKind = .First
     let cross: bool = false
+    // Where each open `(` that holds tables, not a query, started.
+    let groups: Vec<u64> = []
     loop {
         if q.sources.len() >= 16 { fail Error.Unsupported }
+        while p.punct('(') && opens_tables(p) {
+            groups.push(q.sources.len())
+            p.pos += 1
+        }
         let name: str = ""
         let sql: str = ""
         let base: Option<u64> = .None
@@ -658,6 +671,7 @@ priv fn parse_sources(mut p: Parser, mut q: Query) fails { Error } {
             sql = p.nested()?
             for _ in 0..extra { p.expect_punct(')')? }
         } else {
+            if ddl_word_in(p.b, p.peek(), DDL_NAME_WORDS) { fail Error.Sql { at: p.peek().off } }
             name = p.ident()?
             if p.punct('.') {
                 if !name_eq(name, "main") { fail Error.Unsupported }
@@ -696,6 +710,12 @@ priv fn parse_sources(mut p: Parser, mut q: Query) fails { Error } {
             }
         }
         let alias: Option<str> = parse_alias(mut p)?
+        // `(t) AS a` names the one table inside.
+        while groups.len() != 0 && groups[groups.len() - 1] == q.sources.len() && p.punct(')') {
+            let _ = try groups.pop()
+            p.pos += 1
+            if alias is .None { alias = parse_alias(mut p)? }
+        }
         let hint: IndexHint = if p.consume("INDEXED") {
             p.expect("BY")?
             .Force(p.ident()?)
@@ -715,8 +735,17 @@ priv fn parse_sources(mut p: Parser, mut q: Query) fails { Error } {
             else if p.consume("USING") { using_cols = ident_list(mut p)? }
         }
         q.sources.push(Source { tvf_kind, tvf_args, info, name, alias, sql, join, cross, on, using_cols, hint, in_main, after_with, base, uses })
+        // `(a JOIN b)` at the start reads the same without its parentheses.
+        while groups.len() != 0 && p.punct(')') {
+            if groups[groups.len() - 1] != 0 { fail Error.Unsupported }
+            let _ = try groups.pop()
+            p.pos += 1
+        }
         if p.punct(',') { p.pos += 1; join = .Inner; cross = false; continue }
-        let .Some((next_join, next_cross)) = parse_join_kind(mut p)? else { break }
+        let .Some((next_join, next_cross)) = parse_join_kind(mut p)? else {
+            if groups.len() != 0 { fail Error.Sql { at: p.peek().off } }
+            break
+        }
         join = next_join
         cross = next_cross
     }

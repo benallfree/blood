@@ -267,9 +267,14 @@ priv fn matches_unique(q: Query, t: Table, spec: TreeSpec) -> bool {
         for col in q.cols {
             let node = q.exprs[col.expr.raw]
             if (node.collate is .None) != (pass == 1) { continue }
-            let .Col(ci) = node.kind else { return false }
             let found = for j in 0..n {
-                if used[j] || spec.slots[j] != .Column(ColumnId { raw: ci }) { continue }
+                if used[j] { continue }
+                let .Column(key) = spec.slots[j] else { continue }
+                if is_index_expr(t.cols[key.raw]) {
+                    let .Some(gi) = generated_index_table(t, key.raw) else { continue }
+                    let g = t.generated[gi].query
+                    if !same_expr(q, col.expr, g, g.cols[0].expr) { continue }
+                } else if !(node.kind is .Col(ci) && ci == key.raw) { continue }
                 if node.collate is .Some(coll) && coll != spec.order[j].coll { continue }
                 used[j] = true
                 break true
