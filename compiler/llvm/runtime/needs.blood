@@ -636,6 +636,14 @@ pub fn needed_unit_rt_syms(f: BirFunction, steps: StepCount, unchecked: bool, ty
     out
 }
 
+/// Adds the trap [[compiler.fold_vector_probe]] leaves in the blocks it cuts. The cut runs after
+/// `needed_unit_rt_syms` has read the unit, so a unit that calls `std.cpu.has_vectors` asks for it here.
+pub fn need_vector_probe_trap(mut needed: Vec<str>, callees: Vec<UnitCallee>) {
+    if unit_vector_probe_def(callees) is .None { return }
+    let trap = rt_lo_sym(RtLoBit.TrapAssertionFailed)
+    if !needed.contains(trap) { needed.push(trap) }
+}
+
 /// Zero-allocation membership check matching `needed_unit_rt_syms`: returns the first missing
 /// runtime symbol not present in `have_rt` (in `needed_unit_rt_syms` order), or `Option.None`
 /// when all required symbols are present.

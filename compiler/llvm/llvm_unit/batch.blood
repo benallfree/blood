@@ -433,6 +433,11 @@ pub fn unit_spin_loop_hint_def(callees: Vec<UnitCallee>) -> Option<u32> {
     unit_callee_def(callees, { name => unit_name_is_spin_loop_hint(name) })
 }
 
+/// Returns the local callee `def` matching `std.cpu.has_vectors` in `callees`, if present.
+pub fn unit_vector_probe_def(callees: Vec<UnitCallee>) -> Option<u32> {
+    unit_callee_def(callees, { name => unit_name_is_has_vectors(name) })
+}
+
 /// Returns the local callee `def` matching `std.rt.frame_address` in `callees`, if present.
 priv fn unit_frame_address_def(callees: Vec<UnitCallee>) -> Option<u32> {
     unit_callee_def(callees, { name => unit_name_is_frame_address(name) })

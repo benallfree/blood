@@ -183,15 +183,31 @@ priv fn push_aeabi_f32_i64(mut out: str) {
     ])
 }
 
-/// 64-bit division, which returns the quotient in `r0:r1` and the remainder in `r2:r3`. Compiled
-/// code checks for a zero divisor before it divides.
+/// 64-bit division, which returns the quotient in `r0:r1` and the remainder in `r2:r3`, built from
+/// the chip's 32-bit `udiv`. Compiled code checks for a zero divisor before it divides.
 priv fn push_aeabi_division(mut out: str) {
+    ensure_rt_decl(mut out, "@llvm.ctlz.i32", "declare i32 @llvm.ctlz.i32(i32, i1)")
+    // One 16-bit quotient digit of `(%h:%next) / %d`, for `%d` with its top bit set and `%h < %d`:
+    // the estimate from `%d`'s top half is at most two too large (Knuth's algorithm D).
+    push_ir_fn(mut out, "define private i32 @__blood_udiv_digit(i32 %h, i32 %next, i32 %d) alwaysinline #0", [
+        ("entry", ["%d1 = lshr i32 %d, 16", "%d0 = and i32 %d, 65535", "%q = udiv i32 %h, %d1", "%qd = mul i32 %q, %d1", "%r = sub i32 %h, %qd", "%rs = shl i32 %r, 16", "%lim = or i32 %rs, %next", "%p = mul i32 %q, %d0", "%wide = icmp ugt i32 %q, 65535", "%over = icmp ugt i32 %p, %lim", "%bad = or i1 %wide, %over", "br i1 %bad, label %lower, label %done"]),
+        ("lower", ["%q1 = sub i32 %q, 1", "%r1 = add i32 %r, %d1", "%r1s = shl i32 %r1, 16", "%lim1 = or i32 %r1s, %next", "%p1 = mul i32 %q1, %d0", "%fits = icmp ult i32 %r1, 65536", "%wide1 = icmp ugt i32 %q1, 65535", "%over1 = icmp ugt i32 %p1, %lim1", "%bad1 = or i1 %wide1, %over1", "%again = and i1 %fits, %bad1", "%one = zext i1 %again to i32", "%q2 = sub i32 %q1, %one", "br label %done"]),
+        ("done", ["%f = phi i32 [ %q, %entry ], [ %q2, %lower ]", "ret i32 %f"]),
+    ])
+    // `(%h:%l) / %d` for `%h < %d`: the remainder in the high word and the quotient in the low one.
+    push_ir_fn(mut out, "define private i64 @__blood_udiv_64_32(i32 %h, i32 %l, i32 %d) #0", [
+        ("entry", ["%s = call i32 @llvm.ctlz.i32(i32 %d, i1 true)", "%dn = shl i32 %d, %s", "%h64 = zext i32 %h to i64", "%hs = shl i64 %h64, 32", "%l64 = zext i32 %l to i64", "%n = or i64 %hs, %l64", "%s64 = zext i32 %s to i64", "%u = shl i64 %n, %s64", "%uhs = lshr i64 %u, 32", "%uh = trunc i64 %uhs to i32", "%ul = trunc i64 %u to i32", "%u1 = lshr i32 %ul, 16", "%u0 = and i32 %ul, 65535", "%q1 = call i32 @__blood_udiv_digit(i32 %uh, i32 %u1, i32 %dn)", "%m1s = shl i32 %uh, 16", "%m1 = or i32 %m1s, %u1", "%p1 = mul i32 %q1, %dn", "%r1 = sub i32 %m1, %p1", "%q0 = call i32 @__blood_udiv_digit(i32 %r1, i32 %u0, i32 %dn)", "%m0s = shl i32 %r1, 16", "%m0 = or i32 %m0s, %u0", "%p0 = mul i32 %q0, %dn", "%r0 = sub i32 %m0, %p0", "%r = lshr i32 %r0, %s", "%qs = shl i32 %q1, 16", "%q = or i32 %qs, %q0", "%r64 = zext i32 %r to i64", "%rs = shl i64 %r64, 32", "%q64 = zext i32 %q to i64", "%f = or i64 %rs, %q64", "ret i64 %f"]),
+    ])
     push_ir_fn(mut out, "define hidden { i64, i64 } @__aeabi_uldivmod(i64 %n, i64 %d) #0", [
-        ("entry", ["%nd = or i64 %n, %d", "%hi = lshr i64 %nd, 32", "%small = icmp eq i64 %hi, 0", "br i1 %small, label %narrow, label %step"]),
+        ("entry", ["%nd = or i64 %n, %d", "%hi = lshr i64 %nd, 32", "%small = icmp eq i64 %hi, 0", "br i1 %small, label %narrow, label %wide"]),
         ("narrow", ["%n32 = trunc i64 %n to i32", "%d32 = trunc i64 %d to i32", "%q32 = udiv i32 %n32, %d32", "%m32 = mul i32 %q32, %d32", "%r32 = sub i32 %n32, %m32", "%q64 = zext i32 %q32 to i64", "%r64 = zext i32 %r32 to i64", "br label %done"]),
-        // One quotient bit per turn: shift the top bit of the dividend into the remainder.
-        ("step", ["%i = phi i32 [ 64, %entry ], [ %in, %step ]", "%q = phi i64 [ %n, %entry ], [ %qn, %step ]", "%r = phi i64 [ 0, %entry ], [ %rn, %step ]", "%top = lshr i64 %q, 63", "%out = icmp slt i64 %r, 0", "%rs = shl i64 %r, 1", "%rb = or i64 %rs, %top", "%ge = icmp uge i64 %rb, %d", "%take = or i1 %out, %ge", "%sub = select i1 %take, i64 %d, i64 0", "%rn = sub i64 %rb, %sub", "%bit = zext i1 %take to i64", "%qs = shl i64 %q, 1", "%qn = or i64 %qs, %bit", "%in = sub i32 %i, 1", "%z = icmp eq i32 %in, 0", "br i1 %z, label %done, label %step"]),
-        ("done", ["%fq = phi i64 [ %q64, %narrow ], [ %qn, %step ]", "%fr = phi i64 [ %r64, %narrow ], [ %rn, %step ]", "%p0 = insertvalue { i64, i64 } poison, i64 %fq, 0", "%p1 = insertvalue { i64, i64 } %p0, i64 %fr, 1", "ret { i64, i64 } %p1"]),
+        ("wide", ["%nhs = lshr i64 %n, 32", "%nh = trunc i64 %nhs to i32", "%nl = trunc i64 %n to i32", "%dhs = lshr i64 %d, 32", "%dh = trunc i64 %dhs to i32", "%dl = trunc i64 %d to i32", "%short = icmp eq i32 %dh, 0", "br i1 %short, label %word, label %long"]),
+        // A one-word divisor: divide the high word, then carry its remainder into the low one.
+        ("word", ["%wq = udiv i32 %nh, %dl", "%wp = mul i32 %wq, %dl", "%wr = sub i32 %nh, %wp", "%wt = call i64 @__blood_udiv_64_32(i32 %wr, i32 %nl, i32 %dl)", "%wq64 = zext i32 %wq to i64", "%wqs = shl i64 %wq64, 32", "%wtl = and i64 %wt, 4294967295", "%wf = or i64 %wqs, %wtl", "%wrem = lshr i64 %wt, 32", "br label %done"]),
+        // A two-word divisor: estimate from its top 32 bits, make the estimate at most one too
+        // small, and correct it from the remainder.
+        ("long", ["%s = call i32 @llvm.ctlz.i32(i32 %dh, i1 true)", "%s64 = zext i32 %s to i64", "%dn = shl i64 %d, %s64", "%dts = lshr i64 %dn, 32", "%dt = trunc i64 %dts to i32", "%half = lshr i64 %n, 1", "%hhs = lshr i64 %half, 32", "%hh = trunc i64 %hhs to i32", "%hl = trunc i64 %half to i32", "%lt = call i64 @__blood_udiv_64_32(i32 %hh, i32 %hl, i32 %dt)", "%lq = and i64 %lt, 4294967295", "%lqs = shl i64 %lq, %s64", "%est = lshr i64 %lqs, 31", "%some = icmp ne i64 %est, 0", "%dec = zext i1 %some to i64", "%e = sub i64 %est, %dec", "%ep = mul i64 %e, %d", "%er = sub i64 %n, %ep", "%more = icmp uge i64 %er, %d", "%inc = zext i1 %more to i64", "%lf = add i64 %e, %inc", "%back = select i1 %more, i64 %d, i64 0", "%lrem = sub i64 %er, %back", "br label %done"]),
+        ("done", ["%fq = phi i64 [ %q64, %narrow ], [ %wf, %word ], [ %lf, %long ]", "%fr = phi i64 [ %r64, %narrow ], [ %wrem, %word ], [ %lrem, %long ]", "%p0 = insertvalue { i64, i64 } poison, i64 %fq, 0", "%p1 = insertvalue { i64, i64 } %p0, i64 %fr, 1", "ret { i64, i64 } %p1"]),
     ])
     push_ir_fn(mut out, "define hidden { i64, i64 } @__aeabi_ldivmod(i64 %n, i64 %d) #0", [
         ("entry", ["%ns = ashr i64 %n, 63", "%ds = ashr i64 %d, 63", "%nx = xor i64 %n, %ns", "%na = sub i64 %nx, %ns", "%dx = xor i64 %d, %ds", "%da = sub i64 %dx, %ds", "%u = call { i64, i64 } @__aeabi_uldivmod(i64 %na, i64 %da)", "%uq = extractvalue { i64, i64 } %u, 0", "%ur = extractvalue { i64, i64 } %u, 1", "%qs = xor i64 %ns, %ds", "%qx = xor i64 %uq, %qs", "%q = sub i64 %qx, %qs", "%rx = xor i64 %ur, %ns", "%r = sub i64 %rx, %ns", "%p0 = insertvalue { i64, i64 } poison, i64 %q, 0", "%p1 = insertvalue { i64, i64 } %p0, i64 %r, 1", "ret { i64, i64 } %p1"]),

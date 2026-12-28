@@ -1,11 +1,11 @@
 /// Runtime CPU feature probes for safe SIMD and kernel dispatch.
 ///
-/// Each probe inspects the running processor once per compilation unit via an atomic
-/// monotonic cache and returns `false` on targets or evaluation modes where the feature
-/// cannot execute safely (non-x86-64 targets, macOS x86-64, baseline `generic`/`ssse3`
-/// builds, explicitly disabled target features, the direct native backend, and the VM).
-/// Staged `const` initializers and compile-time evaluation (including `@deriver` functions in
-/// every mode) reject it as non-deterministic.
+/// Except for [[std.cpu.has_vectors]], each probe inspects the running processor once per
+/// compilation unit via an atomic monotonic cache and returns `false` on targets or evaluation
+/// modes where the feature cannot execute safely (non-x86-64 targets, macOS x86-64, baseline
+/// `generic`/`ssse3` builds, explicitly disabled target features, the direct native backend, and
+/// the VM). Staged `const` initializers and compile-time evaluation (including `@deriver`
+/// functions in every mode) reject those as non-deterministic.
 namespace std.cpu;
 
 // Bit positions mirror `TARGET_FEATURE_*` in `compiler/codegen/simd_target.blood`.
@@ -18,6 +18,17 @@ priv const AES: u16 = 32u16
 priv const VAES: u16 = 64u16
 
 priv fn cpu_has(mask: u16) -> bool = @intrinsic("cpu_has");
+
+/// Whether the target has vector registers. `false` on the nRF52 chips, where a `simd` value is
+/// taken apart into single bytes, so code with a scalar path should take it. `true` elsewhere.
+///
+/// Unlike the probes below this is a constant of the target: the compiler replaces the call by
+/// `SymbolHash` and drops the path not taken from the program. The body answers for older seed
+/// compilers and for compile-time evaluation.
+@inline(always)
+pub fn has_vectors() -> bool {
+    true
+}
 
 /// Whether the running CPU and OS support the x86-64-v4 AVX-512 base
 /// (`avx512f`, `avx512bw`, `avx512dq`, `avx512cd`, `avx512vl`) with OS-enabled ZMM state.

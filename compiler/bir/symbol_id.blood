@@ -458,6 +458,7 @@ priv const STEP_UNCOUNTED_SYMS: [SymbolHash; 63] = [
 
 priv const SPIN_LOOP_HINT_SYM: SymbolHash = symbol_hash(public_symbol("std.rt.spin_loop_hint"))
 priv const FRAME_ADDRESS_SYM: SymbolHash = symbol_hash(public_symbol("std.rt.frame_address"))
+priv const HAS_VECTORS_SYM: SymbolHash = symbol_hash(public_symbol("std.cpu.has_vectors"))
 /// Canonical `SymbolHash` of `std.rt.test_skip` (the unspecialized `@cold` leaf of
 /// `std.test.skip`), shared with `blood.eval` so the VM and native backends identify runtime skips
 /// by symbol identity rather than formatted assertion text.
@@ -492,6 +493,12 @@ pub fn unit_name_is_hot_lease_claim(unit_name: str) -> bool {
 /// display labels are stripped.
 pub fn unit_name_is_spin_loop_hint(unit_name: str) -> bool {
     unit_name_matches_sym(unit_name, SPIN_LOOP_HINT_SYM)
+}
+
+/// Whether `unit_name` is `std.cpu.has_vectors`, which [[compiler.fold_vector_probe]] answers for the
+/// target. Matched like [[compiler.unit_name_is_spin_loop_hint]].
+pub fn unit_name_is_has_vectors(unit_name: str) -> bool {
+    unit_name_matches_sym(unit_name, HAS_VECTORS_SYM)
 }
 
 /// Whether `unit_name` is `std.rt.frame_address` (lowered to `@llvm.frameaddress.p0(i32 0)`).

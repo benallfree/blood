@@ -279,6 +279,7 @@ priv fn dev_lower_program_deps(mut uin: compiler.UnitInput, move sites: compiler
         fail DevGap { reason: "std.Box primitive uses tagged-pointer LLVM lowering" }
     }
     let on = compiler.target_from_triple(uin.target) ?? fail DevGap { reason: "unknown target" }
+    compiler.fold_vector_probe(mut uin.function, uin.types, compiler.unit_vector_probe_def(uin.callees), false, on)
     if compiler.needs_target_prune(uin.function) {
         let triple: str = uin.target.clone()
         match dev_prune(mut uin.function, uin.types.clone(), on, triple) {
