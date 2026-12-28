@@ -1366,7 +1366,7 @@ test "Sqlite peer service provides begin_immediate, pragmas, rowid, changes, and
 
             assert err_of(try Sqlite.pragma_i64("encoding")) == .Some(sql.Error.Decode)
             assert err_of(try Sqlite.pragma_str("user_version")) == .Some(sql.Error.Decode)
-            assert err_of(try Sqlite.pragma_i64("no_such_pragma")) == .Some(sql.Error.Usage)
+            assert err_of(try Sqlite.pragma_i64("no_such_pragma")) == .Some(sql.Error.NotFound)
             assert err_of(try Sqlite.pragma_i64("bad; pragma")) == .Some(sql.Error.Usage)
             assert err_of(try Sqlite.pragma_str("bad.name")) == .Some(sql.Error.Usage)
             assert err_of(try Sqlite.pragma_exec("")) == .Some(sql.Error.Usage)
