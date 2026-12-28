@@ -339,11 +339,9 @@ test "fts5: MATCH syntax, phrase prefix, unicode61, and error parity" {
         fts_t_exec(mut db, "SELECT rowid FROM f WHERE f MATCH 'NEAR(a b)'")?
         assert (try db.exec("SELECT rowid FROM f WHERE NOT (f MATCH 'a')")) is .Err(.Sql { .. })
         fts_t_exec(mut db, "SELECT rowid FROM f WHERE f MATCH 'a' OR f MATCH 'b'")?
-        let bad_prep = match (try db.prepare("SELECT 1 MATCH 2")) {
-            .Ok(s) => { checked_finish(move s, mut db)?; false }
-            .Err(e) => e is .Sql,
-        }
-        assert bad_prep
+        // Without an FTS5 table a MATCH prepares, and fails when it is evaluated.
+        assert prepare_error(mut db, "SELECT 1 MATCH 2") is .None
+        assert (try db.exec("SELECT 1 MATCH 2")) is .Err(.Sql { .. })
         assert (try db.exec("SELECT id FROM docs WHERE a MATCH 'foo'")) is .Err(.Sql { .. })
         // Non-rowid-alias content_rowid.
         fts_t_exec(mut db, "CREATE TABLE ext(k INT, body TEXT); INSERT INTO ext VALUES(100, 'zebra'), (200, 'yak');")?
@@ -559,16 +557,16 @@ test "fts5: review regressions (shadow lock, DDL, MATCH grammar, CTE/subquery, c
         fts_t_exec(mut db, "INSERT INTO f(f, rank) VALUES('pgsz', 32)")?
         fts_t_exec(mut db, "INSERT INTO f(f, rank) VALUES('pgsz', 4050)")?
 
-        // MATCH rejected in generated columns, partial indexes, ordinary prepared joins, and DML expressions.
+        // MATCH rejected in generated columns and partial indexes.
         assert (try db.exec("CREATE TABLE g(x TEXT, y GENERATED ALWAYS AS (x MATCH 'foo'))")) is .Err(.Unsupported)
         assert (try db.exec("CREATE INDEX ix_m ON t(a) WHERE a MATCH 'foo'")) is .Err(.Unsupported)
-        assert (try db.exec("UPDATE t SET b = 'x' WHERE a MATCH 'foo'")) is .Err(.Unsupported)
+        // Elsewhere outside FTS5 it fails only for a row that evaluates it.
+        fts_t_exec(mut db, "UPDATE t SET b = 'x' WHERE a MATCH 'foo'")?
+        fts_t_exec(mut db, "BEGIN; INSERT INTO t VALUES(7, 'foo', 'y')")?
+        assert (try db.exec("UPDATE t SET b = 'x' WHERE a MATCH 'foo'")) is .Err(.Sql { .. })
+        fts_t_exec(mut db, "ROLLBACK")?
         fts_t_exec(mut db, "CREATE TABLE u(x TEXT); CREATE TABLE v(y TEXT);")?
-        let bad_join = match (try db.prepare("SELECT u.x FROM u JOIN v ON u.x = v.y WHERE u.x MATCH 'foo'")) {
-            .Ok(s) => { checked_finish(move s, mut db)?; false }
-            .Err(e) => e is .Unsupported,
-        }
-        assert bad_join
+        fts_t_exec(mut db, "SELECT u.x FROM u JOIN v ON u.x = v.y WHERE u.x MATCH 'foo'")?
 
         // Explicit empty conjunction vs implicit whitespace, and AND*/OR*/NOT*.
         fts_t_exec(mut db, "INSERT INTO t VALUES(1, 'foo bar', 'x'), (2, 'baz qux', 'y')")?

@@ -695,7 +695,9 @@ test "PRAGMA trusted_schema = OFF rejects FTS5 MATCH in views and triggers" {
         assert fts_t_row_count(mut db, "SELECT * FROM vm")? == 1
         assert fts_t_row_count(mut db, "SELECT * FROM v_col")? == 1
         assert fts_t_row_count(mut db, "SELECT * FROM v_sub")? == 1
-        assert (try db.exec("SELECT * FROM v_or")) is .Err(.Sql)
+        // A MATCH that no row evaluates does nothing here.
+        assert fts_t_row_count(mut db, "SELECT * FROM v_or")? == 1
+        assert fts_t_row_count(mut db, "SELECT * FROM v_lim")? == 1
         bm25_exec_all(mut db, ["INSERT INTO t_when VALUES (0);", "INSERT INTO t_when_sub VALUES (0);"])?
         let pre = db.prepare("SELECT * FROM vm")?
         let pre_flip = try db.exec("PRAGMA trusted_schema = OFF;")
@@ -711,12 +713,10 @@ test "PRAGMA trusted_schema = OFF rejects FTS5 MATCH in views and triggers" {
         let _ = db.exec("INSERT INTO src VALUES (3, 'tea');")?
         let _ = db.exec("CREATE VIEW vm2 AS SELECT rowid FROM f WHERE f MATCH 'tea';")?
 
-        // Views (table MATCH, column MATCH, short-circuited OR, subquery, newly created) are rejected.
-        for v in ["vm", "v_col", "v_or", "v_sub", "vm2"] {
+        // Views (table MATCH, column MATCH, short-circuited OR, subquery, LIMIT, newly created) are rejected.
+        for v in ["vm", "v_col", "v_or", "v_sub", "v_lim", "vm2"] {
             assert (try db.exec("SELECT * FROM $v")) is .Err(.Sql)
         }
-        // MATCH has no meaning in LIMIT.
-        assert (try db.exec("SELECT * FROM v_lim")) is .Err
         assert prepare_error(mut db, "SELECT * FROM vm") is .Some(.Sql)
 
         // Triggers (body, skipped WHEN 0, and skipped WHEN subquery) are rejected.
