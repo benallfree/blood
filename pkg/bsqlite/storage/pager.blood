@@ -283,6 +283,9 @@ pub struct Pager {
     pub real_clock: bool = false,
     /// When false, bypasses Fast* execution and prepare shortcuts in favor of canonical paths.
     pub fast_paths: bool = true,
+    /// Bytes every statement counts as already kept when it starts. Zero except in tests, which raise it to
+    /// reach `MAX_RETAINED` without holding that much memory.
+    priv retained_base: u64 = 0,
     /// Per-call wall-clock reading injected by an entry point when `real_clock` is active.
     priv real_now_ns: Option<i64> = .None,
     /// True when the active explicit transaction started as IMMEDIATE or EXCLUSIVE.

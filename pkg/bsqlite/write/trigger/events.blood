@@ -619,7 +619,7 @@ priv fn drive_event(mut p: Pager, cat: Catalog, mut facts: Evidence, mut state: 
 priv fn run_event(mut p: Pager, cat: Catalog, mut facts: Evidence, mut state: RuleState, mut work: StatementWork,
              mut tmp: TreeWork, move event: EventFrame, mode: Option<ConflictPolicy>, upsert: Option<UpsertPlan>,
              bindings: [OwnedVal], returning: Option<Query>, header: bool, mut out: Output) needs { std.sys.Fs } fails { Error } {
-    let stack = TriggerStack {}
+    let stack = TriggerStack { budget: CallBudget { bytes: p.retained_base } }
     let result = drive_event(mut p, cat, mut facts, mut state, mut work, mut tmp, move event, mode, upsert, bindings,
                              returning, header, mut out, mut stack)?
     if result is .Raise {

@@ -31,6 +31,8 @@ priv struct Results {
     priv distinct: std.SecureMap<Vec<u8>, u8>,
     priv cap: u64,
     priv retained: u64 = 0,
+    /// The part of `retained` that came from `Pager.retained_base`.
+    priv base: u64 = 0,
     priv skipped: u64 = 0,
     priv peak: u64 = 0,
     priv key_buf: std.bytes.Bytes = std.bytes.Bytes.new(),

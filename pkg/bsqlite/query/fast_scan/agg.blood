@@ -1038,6 +1038,7 @@ priv fn fast_agg_leaf_general(page: [u8], first: u64, content: u64, start: u64, 
 /// including any overflowing row, which the general loader would read in full.
 priv fn fast_agg_collect_with_key(mut p: Pager, q: Query, t: TableRef, plan: FastAggPlan, hash_key: std.crypto.SipKey) -> Option<Buckets> needs { std.sys.Fs } fails { Error } {
     let buckets = new_buckets_with_key(hash_key)
+    buckets.retained = p.retained_base
     let hits: Vec<GsEntry> = if plan.mode is .Grouped(_) { Vec.filled(1u64 << GS_CACHE_BITS, GsEntry.Empty) } else { [] }
     let sample = Rec { types: [], offs: [], body: 0 }
     let scratch = std.bytes.Bytes.new()
@@ -1212,7 +1213,7 @@ priv fn fast_agg_with_key(mut p: Pager, q: Query, t: TableRef, mode: Run, hash_k
     let collected: Option<Buckets> = fast_agg_collect_with_key(mut p, q, t, plan, hash_key)?
     let .Some(buckets) = collected else { return .BailToGeneric }
     let access = plan.filter.base.access()
-    let results = Results { rows: [], distinct: std.SecureMap.with_key<Vec<u8>, u8>(hash_key), cap: topk_cap(q), win: WinBuf { hash_key } }
+    let results = Results { rows: [], retained: p.retained_base, base: p.retained_base, distinct: std.SecureMap.with_key<Vec<u8>, u8>(hash_key), cap: topk_cap(q), win: WinBuf { hash_key } }
     let acc = Acc { results, buckets, header: mode.header, tmp: std.bytes.Bytes.new() }
     .Done(finish(q, t, access, mode, move acc, mut rel, mut out)?)
 }

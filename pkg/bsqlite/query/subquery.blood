@@ -2694,6 +2694,7 @@ priv fn run_correlated_rows(mut p: Pager, mut q: Query, t: TableRef, s: Schema, 
     q.defer_filter = .None
     q.stream = false
     let acc = accumulator_with_key(q, mode.header, env.hash_key)
+    count_kept(mut acc, p.retained_base)
     let base_lits = q.lits.len()
     let base_sets = q.sets.len()
     let saved_o = std.mem.replace(mut env.outer, .None)
