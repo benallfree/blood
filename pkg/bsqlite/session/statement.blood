@@ -590,8 +590,8 @@ priv fn select_program_body(epoch: Epoch, arity: u32, move query: Query) -> Prep
 }
 
 priv fn prepare_sql_checked(mut s: Session, text: str, form: ReadForm) -> PreparedSql needs { std.sys.Fs } fails { Error } {
-    let quotes: Option<str> = resolve_quotes(mut s, text)?
-    match move quotes {
+    let plain: Option<str> = plain_statement(mut s, text)?
+    match move plain {
         .Some(changed) => prepare_sql_text(mut s, changed, form)?,
         .None => prepare_sql_text(mut s, text, form)?,
     }
@@ -710,6 +710,7 @@ priv fn prepare_sql_text(mut s: Session, text: str, form: ReadForm) -> PreparedS
     }
     let params = number_slots_with_key(sql, s.hash_key)?
     fresh_catalog(mut s)?
+    let filled: Option<SchemaEdit> = if tok_is(sql, first, "CREATE") { require_writer(mut s)?; table_from_query(mut s, text[0..extent.end])? } else { .None }
     if tok_is(sql, first, "ALTER") { require_writer(mut s)?; prepare_names(mut s, text[0..extent.end])? }
     let .Some(cat) = s.catalog else { fail Error.Corrupt }
     let page_access = false
@@ -737,7 +738,7 @@ priv fn prepare_sql_text(mut s: Session, text: str, form: ReadForm) -> PreparedS
         uses_clock = true
         // The schema plan owns its replacement SQL, not a slice of text.
         let text_ddl = text[0..extent.end].clone()
-        let edit = try { schema_edit(cat, s.layout, text_ddl, schema_trust(s.pager))? } catch {
+        let edit = try { move filled ?? schema_edit(cat, s.layout, text_ddl, schema_trust(s.pager))? } catch {
             e => { if e is .Constraint { s.pager.err_ext = EXT_CONSTRAINT_UNIQUE }; fail e }
         }
         if edit is .Drop(names, _) {

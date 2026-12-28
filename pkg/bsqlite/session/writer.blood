@@ -2,7 +2,7 @@
 namespace bsqlite;
 
 priv fn require_writer(mut s: Session) fails { Error } {
-    if !writer_access(s.pager.lease.access) {
+    if !writer_access(s.pager.lease.access) || s.rules.query_only {
         s.pager.err_primary = ABI_READONLY
         fail Error.Transaction
     }
@@ -435,6 +435,9 @@ priv fn pragma_control(mut s: Session, op: PragmaOp, labels: bool, mut out: Outp
             pragma_output(op, [.Int(if on { 1 } else { 0 })], labels, mut out)?
         }
         .RecursiveTriggers => pragma_output(op, [.Int(if s.rules.recursive { 1 } else { 0 })], labels, mut out)?,
+        .QueryOnly => pragma_output(op, [.Int(if s.rules.query_only { 1 } else { 0 })], labels, mut out)?,
+        .SetQueryOnly(on) => s.rules.query_only = on,
+        .Reported(_, value) => pragma_output(op, [.Int(value)], labels, mut out)?,
         .SetRecursiveTriggers(on) => {
             if on != s.rules.recursive {
                 tick_semantics(mut s)?
@@ -477,7 +480,7 @@ priv fn pragma_control(mut s: Session, op: PragmaOp, labels: bool, mut out: Outp
             pragma_output(op, [.Int(if s.pager.fast_paths { 1 } else { 0 })], labels, mut out)?
         }
         .TableInfo(_) | .TableXInfo(_) | .IndexList(_) | .IndexInfo(_) | .IndexXInfo(_) |
-            .DatabaseList | .IntegrityCheck => introspection_report(mut s, op, labels, mut out)?,
+            .DatabaseList | .TableList | .IntegrityCheck | .QuickCheck => introspection_report(mut s, op, labels, mut out)?,
         .SetUserVersion(_) | .SetApplicationId(_) => {
             require_writer(mut s)?
             let boundary = open_write_boundary(mut s)?
@@ -1038,6 +1041,8 @@ priv enum SchemaEdit {
     NoChange,
     CreateTable { def: WriteDef, untrusted_check: bool },
     CreateIndex(DbIndex),
+    /// CREATE TABLE … AS: the table's own statement, and the INSERT that fills it.
+    CreateFilled(str, str),
     CreateFts(FtsTable),
     Delta(SchemaDelta),
     Drop(Vec<str>, Vec<TreeId>),

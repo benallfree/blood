@@ -321,6 +321,7 @@ priv fn apply_schema_edit(
     if s.catalog is .None { fail Error.Corrupt }
     match edit {
         .NoChange => .Unchanged,
+        .CreateFilled(_, _) => fail Error.Corrupt,
         .Delta => fail Error.Corrupt,
         .CreateTable { def, .. } => {
             let (make_seq, root, table_row, auto_rows) = {
@@ -621,6 +622,7 @@ priv fn change_schema(mut s: Session, sql: str) needs { std.sys.Fs } fails { Err
         }
     }
     fresh_catalog(mut s)?
+    if table_from_query(mut s, sql)? is .Some(made) { run_schema_edit(mut s, made)?; return }
     prepare_names(mut s, sql)?
     let .Some(cat) = s.catalog else { fail Error.Corrupt }
     let edit = try { schema_edit(cat, s.layout, sql, schema_trust(s.pager))? } catch {
@@ -636,6 +638,7 @@ priv fn change_schema(mut s: Session, sql: str) needs { std.sys.Fs } fails { Err
 }
 
 priv fn run_schema_edit(mut s: Session, edit: SchemaEdit) needs { std.sys.Fs } fails { Error } {
+    if edit is .CreateFilled(create, fill) { create_filled(mut s, create, fill)?; return }
     fts_flush(mut s)?
     stamp_sql_clock(mut s.pager)
     if edit is .Delta(delta) { execute_delta(mut s, delta.clone())?; return }
@@ -854,9 +857,10 @@ priv fn ss_execute(mut s: Session, sql: str, header: bool, mut out: Output, scan
         ensure_fresh_session(mut s)?
     }
     stamp_sql_clock(mut s.pager)
-    if resolve_quotes(mut s, sql)? is .Some(changed) {
+    if plain_statement(mut s, sql)? is .Some(changed) {
         fts_flush(mut s)?
-        if is_dml(b, t) { ss_page_access(mut s); return dml_statement(mut s, changed, header, mut out, .None)? }
+        let verb = lex_at(changed, 0)
+        if is_dml(changed, verb) { ss_page_access(mut s); return dml_statement(mut s, changed, header, mut out, .None)? }
         let done = read_statement(mut s, changed, header, mut out)?
         finish_read_rules(mut s, done)
         if !(done.plan is .NoTable) { ss_page_access(mut s) }
@@ -921,7 +925,7 @@ priv fn ss_reads_pages(op: Control, b: [u8], t: Token) -> bool {
             .SetUserVersion | .ApplicationId | .SetApplicationId | .WalCheckpoint |
             .ForeignKeyCheck | .ForeignKeyCheckTable | .ForeignKeyList |
             .TableInfo(_) | .TableXInfo(_) | .IndexList(_) | .IndexInfo(_) | .IndexXInfo(_) |
-            .IntegrityCheck,
+            .IntegrityCheck | .QuickCheck | .TableList(_),
         .Begin(mode) => mode is .Immediate || mode is .Exclusive,
         .Vacuum | .VacuumInto(_) => true,
         .Reindex(_) => true,

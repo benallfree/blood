@@ -1,0 +1,27 @@
+namespace bsqlite
+
+// How another thread stops a statement that runs too long: the host names a file
+// that doesn't exist, and creates it when the statement has to end. The engine
+// reaches nothing but the file service, so it can't watch a clock itself.
+
+priv const STOP_EVERY: u64 = 8192
+
+/// Counts one page read or one joined row, and looks for the stop file now and then.
+@inline
+priv fn check_limit(mut p: Pager) needs { std.sys.Fs } fails { Error } {
+    p.ticks += 1
+    if (p.ticks & (STOP_EVERY - 1)) == 0 && p.stop_path.len() != 0 { check_stop(p)? }
+}
+
+@cold
+priv fn check_stop(p: Pager) needs { std.sys.Fs } fails { Error } {
+    if (try std.sys.Fs.exists(p.stop_path)).ok() == .Some(true) { fail Error.Interrupted }
+}
+
+/// Statements of the connection fail with `Error.Interrupted` while a file named `path` exists.
+pub fn c_bs_stop_path(db: u64, path: str) -> i32 {
+    let c = match claim_db(db) { .Err(rc) => return rc, .Ok(held) => move held }
+    defer put_db(move c)
+    c.data[0].db.session.pager.stop_path = path.clone()
+    ABI_OK
+}

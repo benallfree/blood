@@ -590,7 +590,7 @@ priv fn mark_point_eq(q: Query, s: Schema, env: Scope, e: ExprId, only_src: Opti
 /// NULL-padded row).
 priv fn outer_is_point_lookup(q: Query, s: Schema, env: Scope) -> bool {
     let n = q.sources.len()
-    if n == 0 || n > MAX_POINT_JOIN_SOURCES { return false }
+    if n == 0 || n > MAX_POINT_JOIN_SOURCES || last_right_join(q) is .Some { return false }
     let all_mask = (1u64 << n) - 1
     let bounded = 0u64
     loop {
@@ -1142,12 +1142,13 @@ priv fn source_data(mut p: Pager, s: Schema, mut env: Scope, src: Source, src_id
     fail Error.NotFound
 }
 
-priv fn using_column(cols: [ColSpec], name: str, start: u64, end: u64) -> u32 fails { Error } {
+priv fn using_column(cols: [ColSpec], name: str, start: u64, end: u64, first: bool) -> u32 fails { Error } {
     let result: Option<u32> = .None
     for i in start..end {
         if cols[i].visibility is .Visible | .Hidden && name_eq(cols[i].name, name) {
             if result is .Some { fail Error.Ambiguous }
             result = .Some(i.to_u32())
+            if first { break }
         }
     }
     let .Some(ci) = result else { fail Error.NotFound }
@@ -1157,23 +1158,59 @@ priv fn using_column(cols: [ColSpec], name: str, start: u64, end: u64) -> u32 fa
 /// USING becomes an equality with the left operand first, so SQLite's
 /// collation precedence is preserved. The right column stays addressable by name.
 priv fn lower_using(mut q: Query, tracking: bool, i: u64, start: u64, mut cols: Vec<ColSpec>) fails { Error } {
+    let natural: bool = q.sources[i].natural
+    if natural {
+        let shared: Vec<str> = []
+        for r in start..cols.len() {
+            if !(cols[r].visibility is .Visible) { continue }
+            for l in 0..start {
+                if cols[l].visibility is .Visible && name_eq(cols[l].name, cols[r].name) { shared.push(cols[r].name.clone()); break }
+            }
+        }
+        q.sources[i].using_cols = move shared
+        q.sources[i].natural = false
+    }
+    let both: bool = q.sources[i].join is .Right | .Full
     for k in 0..q.sources[i].using_cols.len() {
         let name: str = q.sources[i].using_cols[k]
         let dup: bool = for j in 0..k { if name_eq(q.sources[i].using_cols[j], name) { break true } } else { false }
         if dup { continue }
-        let left: u32 = using_column(cols.view_of(), name, 0, start)?
-        let right: u32 = using_column(cols.view_of(), name, start, cols.len())?
+        let left: u32 = using_column(cols.view_of(), name, 0, start, natural)?
+        let right: u32 = using_column(cols.view_of(), name, start, cols.len(), false)?
         if tracking {
             remember_join(mut q, left)
             remember_join(mut q, right)
         }
         cols[right].visibility = if cols[right].visibility is .Hidden | .MergedHidden { .MergedHidden } else { .Merged }
-        let lhs: ExprId = push_node(mut q, ExprKind.Col(left))
+        let lhs: ExprId = push_node(mut q, either_side(q, left) ?? ExprKind.Col(left))
         let rhs: ExprId = push_node(mut q, ExprKind.Col(right))
         let eq: ExprId = push_node(mut q, ExprKind.Bin(ExprBin { op: CMP_EQ, lhs, rhs }))
         let on: ExprId = if q.sources[i].on is .Some(prev) { push_node(mut q, ExprKind.And(prev, eq)) } else { eq }
         q.sources[i].on = .Some(on)
+        if both {
+            // The shared column is the left value, or the right one where the left row is missing.
+            let first: u32 = q.args.len().to_u32()
+            q.args.push(lhs)
+            q.args.push(rhs)
+            q.either_all.push((left, first))
+            for k in 0..q.either.len() { if q.either[k].0 == left { let _ = try q.either.swap_remove(k); break } }
+            q.either.push((left, first))
+        }
     }
+}
+
+/// The left column behind a value made by `either_side`.
+priv fn shared_left(q: Query, kind: ExprKind) -> Option<u32> {
+    if kind is .Call(c) && c.func is .Coalesce {
+        for e in q.either_all { if e.1 == c.first { return .Some(e.0) } }
+    }
+    .None
+}
+
+/// What an unqualified name reads when column `ci` is shared by a RIGHT or FULL join.
+priv fn either_side(q: Query, ci: u32) -> Option<ExprKind> {
+    for e in q.either { if e.0 == ci { return .Some(ExprKind.Call(Call { func: .Coalesce, first: e.1, count: 2 })) } }
+    .None
 }
 
 priv fn tvf_hidden_needs(q: Query, bindings: [CteBinding]) -> (bool, bool) {

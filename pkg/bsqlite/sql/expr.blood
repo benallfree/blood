@@ -116,7 +116,7 @@ priv fn parse_stored_call(mut p: Parser, mut q: Query) -> ExprId fails { Error }
         }
         if p.word("ORDER") && p.word_at(1, "BY") {
             let order_limit: Option<u64> = if arg_count > 0 { .Some(MAX_CALL_ORDER_TERMS) } else { .None }
-            parse_agg_order_by(mut p, mut q, order_limit)?
+            let _ = parse_agg_order_by(mut p, mut q, order_limit)?
             has_order = true
         }
         p.expect_punct(')')?
@@ -143,14 +143,16 @@ priv fn parse_call(mut p: Parser, mut q: Query, name: str) -> ExprId fails { Err
     }
     let at: u64 = p.peek().off
     p.expect_punct('(')?
-    if name_eq(name, "string_agg") { return parse_aggregate(mut p, mut q, .Concat, true)? }
+    if name_eq(name, "string_agg") { return parse_aggregate(mut p, mut q, .Concat, true, .None)? }
     if name_eq(name, "json_group_array") || name_eq(name, "json_group_object") {
         let two: bool = name_eq(name, "json_group_object")
-        let id: ExprId = parse_aggregate(mut p, mut q, if two { .Concat } else { .Sum }, two)?
-        q.has_ordered_agg = true
-        return id
+        let inside: ExprId = parse_aggregate(mut p, mut q, .Concat, false, if two { .Object } else { .Array })?
+        let open: ExprId = push_text(mut q, if two { "{" } else { "[" })
+        let close: ExprId = push_text(mut q, if two { "}" } else { "]" })
+        let whole: ExprId = scalar_call(mut q, .Core(.Concat), [open, inside, close])
+        return scalar_call(mut q, .Json(.Json), [whole])
     }
-    if aggregate_of(name) is .Some(func) { return parse_aggregate(mut p, mut q, func, false)? }
+    if aggregate_of(name) is .Some(func) { return parse_aggregate(mut p, mut q, func, false, .None)? }
     if win_fn_of(name) is .Some(wf) { return parse_builtin_window(mut p, mut q, wf, at)? }
     if name_eq(name, "cast") {
         let e: ExprId = parse_expr(mut p, mut q, 0)?

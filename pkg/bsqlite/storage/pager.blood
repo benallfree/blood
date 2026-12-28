@@ -292,6 +292,9 @@ pub struct Pager {
     priv trusted_schema: bool = true,
     /// SipHash key inherited from the owning `Session` (or all-zero for bare pagers).
     priv hash_key: std.crypto.SipKey,
+    /// The file whose presence stops the running statement; see `c_bs_stop_path`.
+    priv stop_path: str = "",
+    priv ticks: u64 = 0,
     /// Optional primary ABI status override recorded right before failing (e.g. READONLY = -8).
     pub err_primary: i32 = 0,
     /// Optional SQLite extended error code recorded right before failing (e.g. UNIQUE = 2067).

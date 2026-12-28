@@ -445,6 +445,11 @@ fn Words.skip_to(mut w: Words, word: str) -> bool {
     false
 }
 
+priv fn skip_equals(mut w: Words) -> bool {
+    while w.at < w.toks.len() { if w.punct('=') { return true }; w.at += 1 }
+    false
+}
+
 priv fn has_table(s: Schema, name: str) -> bool { s.table_index(name) is .Some || s.fts_index(name) is .Some || builtin_source(name) }
 priv fn has_index(s: Schema, name: str) -> bool { find_name(s.indexes.view_of(), |i| name_eq(i.name, name)) is .Some }
 
@@ -516,7 +521,19 @@ priv fn explain_change(x: Explain, mut w: Words) -> (str, i32) {
     w.at += 1
     let values: str = ""
     loop {
-        if w.punct('(') { return ("", 0i32) }
+        if w.punct('(') {
+            let left = split_items(w.sql, w.off() + 1, find_close_paren(w.sql, w.off())).len()
+            if !skip_equals(mut w) { return ("", 0i32) }
+            w.at += 1
+            let right: u64 = 1
+            if w.punct('(') {
+                let inside = w.sql[(w.off() + 1)..find_close_paren(w.sql, w.off())].clone()
+                right = if w.toks.len() > w.at + 1 && starts_query(w.sql, w.toks[w.at + 1]) {
+                    if read_names(x, inside) is .Some(names) { names.len() } else { return ("", 0i32) }
+                } else { split_items(w.sql, w.off() + 1, find_close_paren(w.sql, w.off())).len() }
+            }
+            return (if left == right { "" } else { "$left columns assigned $right values" }, 0i32)
+        }
         let col = w.name()
         if table is .Some(i) && s.tables[i].col_index(col) is .None && !is_rowid_name(col) { return ("no such column: $col", 0i32) }
         if !w.punct('=') { return (near_text(w.sql, w.off()), 0i32) }
@@ -817,6 +834,7 @@ priv fn index_names_column(t: Table, ix: DbIndex, column: u64) -> bool {
 priv fn explain_failure(schema: Schema, sql: str, e: Error) -> (str, i32) {
     if e is .Constraint && !tok_is(sql, lex_at(sql, 0), "CREATE") { return ("", 0i32) }
     if e is .Io | .Full | .Busy | .Corrupt | .IntegerOverflow | .ResourceLimit { return ("", 0i32) }
+    if (try change_form(sql, default_hash_key())).ok() is .Some(.Some(plain)) { return explain_failure(schema, plain, e) }
     let w = Words { sql: sql.clone(), toks: words_of(sql), at: 0 }
     if w.toks.len() == 0 { return ("", 0i32) }
     let x = Explain { schema: schema.clone(), ctes: [], in_view: false, depth: 0 }
