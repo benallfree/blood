@@ -139,6 +139,8 @@ priv struct StatementWork {
     priv nested_total: u64 = 0, priv last_rowid: i64 = 0, priv has_insert: bool = false,
     priv record_last: bool = true,
     priv fts: FtsPending = FtsPending {},
+    /// Results of the subqueries in each DO UPDATE clause.
+    priv upserts: Vec<Vec<SubCacheEntry>> = [],
 }
 @derive(Copy, Eq)
 priv enum Decision { Apply, Skip }
@@ -195,6 +197,7 @@ priv fn reset_work_to(mut w: Workspace, mut work: StatementWork, floor: u64) {
     work.changes.heads.clear()
     work.changes.position = 0
     work.conflicts.clear()
+    work.upserts.clear()
     work.affected = 0
     work.view_rows = 0
     work.nested_total = 0
@@ -238,13 +241,13 @@ priv fn is_dml(b: [u8], t: Token) -> bool {
 /// Preserve statement-relative coordinates in cached compilers. The scanner
 /// never tokenizes a whole streamed VALUES list just to split its tail.
 @derive(Copy)
-priv struct SqlExtent { priv end: u64, priv returning: Option<u64>, priv main_verb: Token, priv conflict: Option<u64> }
+priv struct SqlExtent { priv end: u64, priv returning: Option<u64>, priv main_verb: Token, priv conflict: Option<u64>, priv queries: bool = false }
 @derive(Copy)
-priv struct InsertTail { priv values_end: u64, priv returning: u64 }
+priv struct InsertTail { priv values_end: u64, priv returning: u64, priv queries: bool = false }
 
 priv fn insert_tail(extent: SqlExtent, base: u64) -> InsertTail {
     let ret = extent.returning ?? extent.end
-    InsertTail { values_end: (extent.conflict ?? ret) - base, returning: ret - base }
+    InsertTail { values_end: (extent.conflict ?? ret) - base, returning: ret - base, queries: extent.queries }
 }
 
 priv fn sql_extent(sql: [u8], start: u64) -> SqlExtent fails { Error } {
@@ -267,12 +270,22 @@ priv fn scan_extent(sql: [u8], main: Token, mut out: TokenSink) -> SqlExtent fai
     let ret: Option<u64> = .None
     let conflict: Option<u64> = .None
     let depth = 0u64
+    // Whether a query, or IN with a table name, comes before the conflict and RETURNING clauses.
+    let queries = false
+    let after_open = false
+    let after_in = false
     loop {
         if t.kind == TK_BAD { fail Error.Sql { at: t.off } }
         if t.kind == TK_END || tok_punct(sql, t, ';') {
-            return SqlExtent { end: t.off, returning: ret, main_verb: main, conflict }
+            return SqlExtent { end: t.off, returning: ret, main_verb: main, conflict, queries }
         }
         out.push(t)
+        if ret is .None && conflict is .None && (after_open || after_in) {
+            if after_open && is_read(sql, t) { queries = true }
+            if after_in && is_ident_token(t) { queries = true }
+        }
+        after_open = tok_punct(sql, t, '(')
+        after_in = t.kind == TK_IDENT && tok_is(sql, t, "IN")
         if tok_punct(sql, t, '(') { depth += 1 }
         if tok_punct(sql, t, ')') && depth > 0 { depth -= 1 }
         if depth == 0 && t.kind == TK_IDENT && ret is .None {
@@ -579,10 +592,11 @@ priv fn ss_write_insert_key(b: [u8], mut key: std.bytes.Bytes) -> bool {
     if source.kind == TK_END { return false }
     let .Some(extent) = (try sql_extent(b, 0)).ok() else { return false }
     let ret = insert_tail(extent, 0).values_end
+    let whole = extent.queries
     if extent.end != b.len || ret < tok_after(source) { return false }
     key.clear()
     key.push_byte(SS_INSERT)
-    if !tok_is(b, source, "VALUES") {
+    if whole || !tok_is(b, source, "VALUES") {
         key.push_bytes(b)
         return true
     }
@@ -653,14 +667,14 @@ priv fn compile_insert(b: [u8], cat: Catalog, scanned: Option<InsertTail>, slots
             fail Error.Sql { at: next.off }
         }
         .Defaults
-    } else if tok_is(b, source, "VALUES") {
+    } else if tok_is(b, source, "VALUES") && !split.queries {
         if slots is .Some(src) {
             tuples = plan_values(b[0..stop], tok_after(source), targets.len(), src.uses, true)?
         }
         .Values
     } else {
         let select = b[source.off..stop]
-        if upsert is .Some && ambiguous_join(select) { fail Error.Sql { at: stop } }
+        if upsert is .Some && !tok_is(b, source, "VALUES") && ambiguous_join(select) { fail Error.Sql { at: stop } }
         .Select(parse_read(select, [], slot_source(slots, source.off))?)
     }
     let tail: [u8] = b[ret..b.len]

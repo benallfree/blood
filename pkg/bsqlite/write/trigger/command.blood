@@ -46,6 +46,7 @@ priv fn trigger_word(mut p: Parser, mut q: Query, t: Token) -> Option<ExprId> fa
     while base + p.peek().off < site.end { p.pos += 1 }
     let id = push_node(mut q, .Extension(q.operands.len().to_u32()))
     if site.kind == .RowId { q.exprs[id.raw].affinity = .Integer }
+    if site.aff != .None { q.exprs[id.raw].affinity = site.aff }
     q.exprs[id.raw].register_coll = site.coll
     q.operands.push(Operand { node: id, slot: site.slot })
     .Some(id)
