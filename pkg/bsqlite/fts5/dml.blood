@@ -25,9 +25,12 @@ priv fn fts_refuse(mut p: Pager, move text: str) -> Error {
     Error.Sql { at: 0 }
 }
 
+priv const EXT_CORRUPT_VTAB: i32 = 267
+
 /// Fails the way SQLite does when a table's parts don't fit together.
 priv fn fts_damaged(mut p: Pager) -> Error {
-    p.err_ext = 267i32
+    set_err_text(mut p, "database disk image is malformed")
+    p.err_ext = EXT_CORRUPT_VTAB
     Error.Corrupt
 }
 

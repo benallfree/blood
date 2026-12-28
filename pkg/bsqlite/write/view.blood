@@ -268,15 +268,12 @@ priv fn modify_virtual(mut p: Pager, cat: Catalog, id: ObjectRef, m: Mutation, m
                 assign_terms(ft.shape, m.query, m.targets.view_of(), old, p.stepped, .StrictInt, mut e.result, stmt_sql)?
             }
             .Update(move old, move next)
-        } else if m.returning is .Some {
-            let .Some(old) = virtual_load_row(mut p, cat, id, img.id, mut e.decode)? else { continue }
-            .Delete(move old)
         } else {
             .Delete(move img)
         }
         let event = mutation_event(cat, m, move change)?
         run_event(mut p, cat, mut facts, mut state, mut work, mut tmp, move event,
-                  m.policy, .None, [], m.returning, header, mut out)?
+                  m.policy, .None, [], .None, header, mut out)?
     }
 }
 

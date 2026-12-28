@@ -126,6 +126,7 @@ priv fn meta_from_err(p: Pager, e: Error) -> AbiErrMeta {
     let ext = match e {
         .Constraint => p.err_ext,
         .Busy => if p.err_ext == EXT_BUSY_SNAPSHOT { p.err_ext } else { 0 },
+        .Corrupt => if p.err_ext == EXT_CORRUPT_VTAB { p.err_ext } else { 0 },
         _ => if p.err_ext == EXT_MISSING_COLLATION { p.err_ext } else { 0 },
     }
     AbiErrMeta { primary, ext, offset: err_offset_of(e) }

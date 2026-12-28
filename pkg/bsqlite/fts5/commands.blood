@@ -68,7 +68,7 @@ priv fn fts_change_setting(mut p: Pager, sh: FtsShadows, name: str, value: Owned
     else if name_eq(name, "crisismerge") || name_eq(name, "secure-delete") { n is .Some(v) && v >= 0 }
     else if name_eq(name, "deletemerge") || name_eq(name, "insttoken") { n is .Some }
     else { false }
-    if !known { fail Error.Sql { at: 0 } }
+    if !known { fail fts_refuse(mut p, "SQL logic error") }
     fts_write_config(mut p, sh, name, if n is .Some(v) { .Int(v) } else { value }, mut tmp)?
     let st = fts_read_struct(mut p, sh, mut tmp.decode)?
     st.cookie = st.cookie.wrapping_add(1u32)
@@ -259,12 +259,12 @@ priv fn fts_check_index(mut p: Pager, cat: Catalog, ft: FtsTable, sh: FtsShadows
             at = end
         }
         if have != .Some(want) || avg.n_row != ids.len() || avg.sums != sums { fail fts_damaged(mut p) }
-    }
-    if sh.docsize is .Some(ds) {
-        let n: u64 = 0
-        let c = open_cursor(p, ds, .Current, .Asc)
-        let at = first(mut p, ds, mut c)?
-        while at is .Some { n += 1; at = advance(mut p, ds, mut c, mut tmp.decode)? }
-        if n != avg.n_row { fail fts_damaged(mut p) }
+        if sh.docsize is .Some(ds) {
+            let n: u64 = 0
+            let c = open_cursor(p, ds, .Current, .Asc)
+            let at = first(mut p, ds, mut c)?
+            while at is .Some { n += 1; at = advance(mut p, ds, mut c, mut tmp.decode)? }
+            if n != avg.n_row { fail fts_damaged(mut p) }
+        }
     }
 }

@@ -503,6 +503,7 @@ priv fn compile_change(sql: [u8], cat: Catalog, update: bool, slots: Option<Slot
     if !deferred { bind_write_with(mut q, table, alias, scope, .Reject)? }
     let operand: Option<u64> = if !deferred && slots is .None && dest is .Table { ss_operand(p, q) } else { .None }
     let returning = returning_query(mut p, table)?
+    if dest is .Virtual && returning is .Some { fail Error.Unsupported }
     let indexes = if update && dest is .Table(ti) { dependent_indexes(cat, ti.raw.to_u64(), targets.view_of())? } else { [] }
     let holes: Vec<Hole> = []
     let b: [u8] = sql

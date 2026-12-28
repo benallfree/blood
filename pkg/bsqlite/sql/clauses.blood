@@ -146,12 +146,13 @@ priv fn parse_expr(mut p: Parser, mut q: Query, min_prec: u8) -> ExprId fails { 
                 continue
             }
             if p.consume("MATCH") {
-                if negated || p.syntax is .SchemaExpr { fail Error.Unsupported }
+                if p.syntax is .SchemaExpr { fail Error.Unsupported }
                 let rhs: ExprId = parse_expr(mut p, mut q, 5)?
                 let first: u32 = q.args.len().to_u32()
                 q.args.push(lhs)
                 q.args.push(rhs)
                 lhs = push_node(mut q, ExprKind.Call(Call { func: Scalar.Core(CoreFn.FtsMatch), first, count: 2u32 }))
+                if negated { lhs = push_node(mut q, .Not(lhs)) }
                 continue
             }
             if p.consume("IN") {
