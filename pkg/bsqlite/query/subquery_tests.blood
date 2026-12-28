@@ -840,9 +840,10 @@ test "memoized expr_eval_class preserves EP_HasFunc and alias depth bounds" {
     let row_in = push_row_test(mut q, one, ca, 2, .RowListIn(false, 1))
     let row_cmp = push_row_test(mut q, one, ca, 2, .RowListCmp(CMP_EQ))
     let sub_mem = push_subquery(mut q, "SELECT 1", .None, .Membership(fn_call, false), [], false)
-    let sum94 = one
-    for _ in 0..93 { sum94 = push_node(mut q, .Bin(ExprBin { op: OP_ADD, lhs: sum94, rhs: one })) }
-    let deep_mem = push_subquery(mut q, "SELECT 1", .None, .Membership(sum94, false), [], false)
+    // One subquery level and one alias above this sum still fit in MAX_EXPR_DEPTH.
+    let deep_sum = one
+    for _ in 0..MAX_EXPR_DEPTH - 3 { deep_sum = push_node(mut q, .Bin(ExprBin { op: OP_ADD, lhs: deep_sum, rhs: one })) }
+    let deep_mem = push_subquery(mut q, "SELECT 1", .None, .Membership(deep_sum, false), [], false)
     q.exprs[deep_mem.raw].kind = .Lit(.Int(0))
     // Literal EP_HasFunc expectations plus deep-to-shallow AtLeast -> Exact parity.
     for node in [one, bitnot, alias_fn, coll_fn, row_in, deep_mem] { assert !expr_has_ep_func(q, node, 0) }
@@ -858,12 +859,12 @@ test "memoized expr_eval_class preserves EP_HasFunc and alias depth bounds" {
     let deep_not = push_node(mut q, .Not(push_node(mut q, .And(zero, deep_mem))))
     assert expr_eval_class(q, deep_not, false, false, 0) is .Pure
     // Alias memo respects MAX_EXPR_DEPTH headroom without evicting the exact entry.
-    let al_deep = push_node(mut q, .Alias(sum94))
+    let al_deep = push_node(mut q, .Alias(deep_sum))
     let am = eval_memo_new()
     assert expr_eval_class_in(q, al_deep, false, false, 1, mut am) is .Pure
     assert expr_eval_class_in(q, al_deep, false, false, 2, mut am) is .HasSub
-    assert am.alias.get_cloned(.Expr(sum94.raw)) == .Some(AliasMemo { cls: .Pure, rel_depth: 93 })
-    assert am.alias_cap.get_cloned(EvalCapKey { key: .Expr(sum94.raw), depth: 3 }) == .Some(.HasSub)
+    assert am.alias.get_cloned(.Expr(deep_sum.raw)) == .Some(AliasMemo { cls: .Pure, rel_depth: MAX_EXPR_DEPTH - 3 })
+    assert am.alias_cap.get_cloned(EvalCapKey { key: .Expr(deep_sum.raw), depth: 3 }) == .Some(.HasSub)
     assert expr_eval_class_in(q, al_deep, false, false, 1, mut am) is .Pure
     assert expr_eval_class(q, push_node(mut q, .And(alias_fn, zero)), false, false, 0) is .LitZero
     assert expr_eval_class(q, push_node(mut q, .And(row_in, zero)), false, false, 0) is .LitZero
