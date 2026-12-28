@@ -38,7 +38,7 @@ priv fn alter_table_empty(mut p: Pager, cat: Catalog, table: TableId) -> bool ne
 }
 
 priv fn shadows_rowid(t: Table, name: str) -> bool {
-    !t.without_rowid && (name_eq(name, "rowid") || name_eq(name, "oid") || name_eq(name, "_rowid_"))
+    !t.without_rowid && is_rowid_alias(name)
 }
 
 priv fn alter_column(t: Table, mut d: Ddl) -> ColumnId fails { Error } {
@@ -218,7 +218,7 @@ priv fn add_definition(t: Table, sites: DefinitionSites, text: str, mut rule: Al
     rule.non_constant_default = dflt_is_dynamic(added.dflt)
     rule.stored_added = added.generated && !added.generated_virtual
     if added.dflt is .Expr(expr) {
-        let q = bind_default_expr(expr)?
+        let q = bind_default_expr(expr.text)?
         q.dup_coll_exprs = []
         let retained: u64 = 0
         ss_charge_default_expr(q, mut retained)?
@@ -279,6 +279,9 @@ priv fn plan_alter(cat: Catalog, rows: [SchemaLine], sql: str) -> SchemaDelta fa
     let name = object_name(mut d)?
     let target = span_text(sql, name)
     if is_schema_table(target) { fail Error.Unsupported }
+    if cat.schema.fts_index(target) is .Some || fts_is_shadow(cat.schema, target) {
+        fail Error.Unsupported
+    }
     let .Some(ti) = cat.schema.table_index(target) else { fail Error.NotFound }
     if admit_prefix(target, "sqlite_") { fail Error.Unsupported }
     let t = cat.schema.tables[ti]
@@ -294,7 +297,9 @@ priv fn plan_alter(cat: Catalog, rows: [SchemaLine], sql: str) -> SchemaDelta fa
     let rule = AlterRule { table }
     let rewrite: RowRewrite = .Metadata
     let changed = match op {
-        .AddColumn(text) => add_definition(t, sites, text, mut rule, mut rewrite, cat.schema.hash_key)?,
+        .AddColumn(text) => {
+            add_definition(t, sites, text, mut rule, mut rewrite, cat.schema.hash_key)?
+        }
         .AddCheck(text) => {
             rewrite = .Validate(rule.table)
             add_check(t, sites, text, mut rule, cat.schema.hash_key)?

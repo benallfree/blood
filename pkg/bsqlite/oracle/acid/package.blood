@@ -3,4 +3,5 @@ Package {
     name: "bsqlite.acid"
     src: "."
     entry: "bsqlite.acid.main"
+    deps: [Dep { name: "bsqlite", caps: [.Clock, .Fs, .Stdio] }]
 }

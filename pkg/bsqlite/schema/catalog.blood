@@ -37,8 +37,10 @@ priv struct SchemaRowPos {
 priv struct SqlObjects {
     priv triggers: Vec<TriggerRule> = [],
     priv references: Vec<ReferenceRule> = [],
-    priv order: Vec<CatalogEntry>, priv names: Vec<NameUse> = [],
-    priv joins: Vec<(ObjectRef, ColumnId, ObjectRef)> = [], priv state: BindingState = .Deferred,
+    priv order: Vec<CatalogEntry>,
+    /// Bound name spans; zero-length `.Column` entries mark `USING` join columns.
+    priv names: Vec<NameUse> = [],
+    priv state: BindingState = .Deferred,
     /// Why a view or trigger can't be bound, when `state` says so.
     priv fault: str = "",
     priv bytes: CatalogBytes = CatalogBytes {},

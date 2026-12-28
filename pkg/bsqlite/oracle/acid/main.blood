@@ -10,6 +10,7 @@ priv struct Fail {
 priv struct EnvCtx {
     priv blood: str,
     priv sqlite: str,
+    priv runner: str,
     priv probe: str,
     priv darwin: bool,
 }
@@ -91,13 +92,13 @@ __attribute__((constructor)) static void begin(void) {
     logfd = open(getenv("BSQLITE_TRACE"), O_CREAT|O_WRONLY|O_EXCL|O_CLOEXEC, 0600);
     if (logfd < 0) _exit(120);
 }
-static void record(const char *event, int fd, const char *name, int full) {
+static void record(const char *event, int fd, const char *name, const char *kind) {
     if (logfd < 0) return;
     int saved = errno;
     char path[PATH_MAX];
     if (!name && fcntl(fd, F_GETPATH, path) != 0) _exit(121);
     if (dprintf(logfd, "%s(%d<%s>%s)\n", event, fd, name ? name : path,
-                full ? ", F_FULLFSYNC" : "") < 0) _exit(122);
+                kind) < 0) _exit(122);
     if (cut && strcmp(event,cut)==0 && --remaining==0) {
         dprintf(logfd, "killed by SIGKILL\n");
         kill(getpid(), SIGKILL);
@@ -106,21 +107,22 @@ static void record(const char *event, int fd, const char *name, int full) {
     errno = saved;
 }
 static ssize_t probed_write(int f,const void *p,size_t n,off_t at) {
-    record("pwrite64",f,NULL,0);
+    record("pwrite64",f,NULL,"");
     return pwrite(f,p,n,at);
 }
-static int probed_resize(int f,off_t n) { record("ftruncate",f,NULL,0); return ftruncate(f,n); }
-static int probed_sync(int f) { record("fsync",f,NULL,0); return fsync(f); }
-static int probed_unlink(const char *p) { record("unlink",-1,p,0); return unlink(p); }
+static int probed_resize(int f,off_t n) { record("ftruncate",f,NULL,""); return ftruncate(f,n); }
+static int probed_sync(int f) { record("fsync",f,NULL,""); return fsync(f); }
+static int probed_unlink(const char *p) { record("unlink",-1,p,""); return unlink(p); }
 static int probed_fcntl(int f,int cmd,...) {
     if (cmd == F_FULLFSYNC) {
-        record("fsync",f,NULL,1);
+        record("fsync",f,NULL,", F_FULLFSYNC");
         int rc = fcntl(f,cmd,0);
         int saved = errno;
         if (logfd >= 0) dprintf(logfd,"F_FULLFSYNC returned %d\n",rc);
         errno = saved;
         return rc;
     }
+    if (cmd == F_BARRIERFSYNC) { record("fsync",f,NULL,", F_BARRIERFSYNC"); return fcntl(f,cmd,0); }
     if (cmd == F_GETFD || cmd == F_GETFL) return fcntl(f,cmd);
     va_list ap;
     va_start(ap,cmd);
@@ -444,6 +446,19 @@ priv fn files_snap(db: str) -> Vec<FileSnap> needs { std.sys.Fs } fails { Fail }
 priv fn snap_eq(a: Vec<FileSnap>, b: Vec<FileSnap>) -> bool {
     if a.len() != b.len() { return false }
     for i: u64 in 0u64..a.len() {
+        if a[i].suffix != b[i].suffix || a[i].present != b[i].present { return false }
+        if !bytes_eq_v(a[i].data, b[i].data) { return false }
+    }
+    true
+}
+
+/// Whether a read left the database alone: main, `-wal` and `-journal` keep every byte.
+/// A reader may create or repair the shared `-shm` index and record its read mark there.
+/// It removes an index it made, or leaves it when main is read-only, as SQLite does.
+priv fn snap_eq_data(a: Vec<FileSnap>, b: Vec<FileSnap>) -> bool {
+    if a.len() != b.len() { return false }
+    for i: u64 in 0u64..a.len() {
+        if a[i].suffix == "-shm" { continue }
         if a[i].suffix != b[i].suffix || a[i].present != b[i].present { return false }
         if !bytes_eq_v(a[i].data, b[i].data) { return false }
     }
@@ -821,14 +836,30 @@ priv fn run_sqlite(ctx: EnvCtx, db: str, sql: str) -> Vec<u8> needs { std.sys.Pr
     r.stdout
 }
 
+/// The first line where two outputs differ, so a long result still shows the cause.
+priv fn first_diff(got: [u8], want: [u8]) -> str {
+    let g: Vec<str> = std.text.split(std.text.from_utf8_lossy(got), "\n")
+    let w: Vec<str> = std.text.split(std.text.from_utf8_lossy(want), "\n")
+    let i: u64 = 0u64
+    while i < g.len() && i < w.len() && g[i] == w[i] { i = i + 1u64 }
+    let left: str = if i < g.len() { g[i].clone() } else { "<end>" }
+    let right: str = if i < w.len() { w[i].clone() } else { "<end>" }
+    "line ${i + 1u64}: got='${preview(left, 256u64)}' want='${preview(right, 256u64)}'"
+}
+
 priv fn check(ctx: EnvCtx, db: str, query: str, expected: [u8]) needs { std.sys.Process } fails { Fail } {
+    check_after(ctx, db, "", query, expected)?
+}
+
+/// `check`, with `setup` run first on the sqlite3 side only.
+priv fn check_after(ctx: EnvCtx, db: str, setup: str, query: str, expected: [u8]) needs { std.sys.Process } fails { Fail } {
     let actual: Vec<u8> = run_blood(ctx, db, query)?
     ensure(std.bytes.eq(actual.view_of(), expected),
-        "Blood mismatch on '$query': got='${preview(actual.view_of(), 256u64)}' want='${preview(expected, 256u64)}'")?
-    let data: Vec<u8> = run_sqlite(ctx, db, "PRAGMA integrity_check; PRAGMA foreign_key_check; $query")?
+        "Blood mismatch on '$query': ${first_diff(actual.view_of(), expected)}")?
+    let data: Vec<u8> = run_sqlite(ctx, db, "PRAGMA integrity_check; PRAGMA foreign_key_check; $setup$query")?
     let want: Vec<u8> = prefix_bytes("ok\n", expected)
     ensure(bytes_eq_v(data, want),
-        "sqlite3 mismatch on '$query': got='${preview(data.view_of(), 400u64)}' want='${preview(expected, 256u64)}'")?
+        "sqlite3 mismatch on '$query': ${first_diff(data.view_of(), want.view_of())}")?
 }
 
 priv fn check_s(ctx: EnvCtx, db: str, query: str, expected: str) needs { std.sys.Process } fails { Fail } {
@@ -837,10 +868,15 @@ priv fn check_s(ctx: EnvCtx, db: str, query: str, expected: str) needs { std.sys
 }
 
 priv fn both(ctx: EnvCtx, db: str, ref_db: str, sql: str) needs { std.sys.Process } fails { Fail } {
-    let want: Vec<u8> = run_sqlite(ctx, ref_db, sql)?
+    both_after(ctx, db, ref_db, "", sql)?
+}
+
+/// `both`, with `setup` run first on the sqlite3 side only.
+priv fn both_after(ctx: EnvCtx, db: str, ref_db: str, setup: str, sql: str) needs { std.sys.Process } fails { Fail } {
+    let want: Vec<u8> = run_sqlite(ctx, ref_db, "$setup$sql")?
     let got: Vec<u8> = run_blood(ctx, db, sql)?
     ensure(bytes_eq_v(got, want),
-        "parity mismatch on '${tail_str(sql, 200u64)}': got='${preview(got.view_of(), 256u64)}' want='${preview(want.view_of(), 256u64)}'")?
+        "parity mismatch on '${tail_str(sql, 200u64)}': ${first_diff(got.view_of(), want.view_of())}")?
 }
 
 priv fn build_probe(ctx: EnvCtx) needs { std.sys.Process } fails { Fail } {
@@ -900,6 +936,19 @@ priv fn traced(
     let sv: Vec<u8> = bytes_of(sql)
     run_raw(argv, sv.view_of(), "", .Some(env), 120u64)?
 }
+/// The position, among all writes in a trace, of write number `k` to `file`.
+priv fn nth_write(trace: str, file: str, k: u64) -> u64 fails { Fail } {
+    let all: u64 = 0u64
+    let hits: u64 = 0u64
+    for line in std.text.lines(trace) {
+        if !std.text.starts_with(line, "pwrite64(") { continue }
+        all = all + 1u64
+        if std.text.contains(line, "$file>") { hits = hits + 1u64 }
+        if hits == k { return all }
+    }
+    fail Fail { msg: "expected $k writes to $file, got $hits" }
+}
+
 // ── Test suites ───────────────────────────────────────────────────────────────
 
 priv fn oracle(ctx: EnvCtx, folder: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Fail } {
@@ -1016,12 +1065,13 @@ pub fn main() -> u8 {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemProcess, std.tasks.Tasks = std.tasks.PoolTasks } {
         std.sys.Process.ignore_sigpipe()
         let args: Vec<str> = std.os.args()
-        if args.len() != 2u64 {
+        if args.len() == 2u64 && args[0u64] == "hold" { return hold(args[1u64]) }
+        if args.len() != 3u64 {
             std.sys.Stdio.eprintln("usage: acid.sh bsqlite sqlite3")
             return 2u8
         }
         try {
-            run_all(args[0u64].clone(), args[1u64].clone())?
+            run_all(args[0u64].clone(), args[1u64].clone(), args[2u64].clone())?
             0u8
         } catch {
             Fail { msg } => {

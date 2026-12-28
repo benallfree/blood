@@ -71,13 +71,11 @@ priv fn edge_cases(ctx: EnvCtx, folder: str) needs { std.sys.Fs, std.sys.Process
     check_s(ctx, small, "SELECT i FROM k ORDER BY i", "0\n1\n2\n")?
     say("512-byte schema root, tiny index cells, commit and schema counters: parity, integrity_check=ok, foreign_key_check=empty")
 
-    let refu: str = "$folder/refusal.db"
-    let _ = run_sqlite(ctx, refu, "CREATE TABLE x(a); CREATE TRIGGER t AFTER INSERT ON x BEGIN SELECT 1; END;")?
-    let orig: Vec<u8> = fs_read(refu)?
-    let _ = run_blood_opt(ctx, refu, "INSERT INTO x VALUES(1);", false)?
-    ensure(bytes_eq_v(fs_read(refu)?, orig) && !fs_exists("$refu-wal")?, "trigger refusal changed main or created wal")?
-    check_s(ctx, refu, "SELECT count(*) FROM x", "0\n")?
-    say("unsupported trigger refused: unchanged main, integrity_check=ok, foreign_key_check=empty")
+    let trig: str = "$folder/trigger.db"
+    let _ = run_sqlite(ctx, trig, "CREATE TABLE x(a); CREATE TABLE seen(a); CREATE TRIGGER t AFTER INSERT ON x BEGIN INSERT INTO seen VALUES(new.a+1); END;")?
+    let _ = run_blood(ctx, trig, "INSERT INTO x VALUES(1);")?
+    check_s(ctx, trig, "SELECT a FROM x; SELECT a FROM seen", "1\n2\n")?
+    say("stock trigger fires on a Blood insert: integrity_check=ok, foreign_key_check=empty")
 }
 
 priv fn refusals(ctx: EnvCtx, folder: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Fail } {
@@ -86,13 +84,13 @@ priv fn refusals(ctx: EnvCtx, folder: str) needs { std.sys.Fs, std.sys.Process, 
     let dbytes: Vec<u8> = fs_read(db)?
     ensure(dbytes.len() >= 20u64 && dbytes[18u64] == 1u8 && dbytes[19u64] == 1u8, "expected DELETE header")?
     let rejected: [str; 11] = [
-        "CREATE TABLE child(id INT REFERENCES t(id))",
-        "CREATE TRIGGER tr AFTER INSERT ON t BEGIN SELECT 1; END;",
-        "CREATE TABLE g(a INT, b INT GENERATED ALWAYS AS (a+1) STORED)",
-        "CREATE INDEX pi ON t(x) WHERE x > 0",
-        "CREATE INDEX ei ON t(x + 1)",
-        "CREATE VIEW v AS SELECT * FROM t",
-        "ALTER TABLE t ADD COLUMN z INT",
+        "CREATE TEMP TABLE tt(a)",
+        "CREATE TEMP VIEW tv AS SELECT 1",
+        "CREATE TEMP TRIGGER tr AFTER INSERT ON t BEGIN SELECT 1; END;",
+        "CREATE VIRTUAL TABLE r USING rtree(id,a,b)",
+        "CREATE INDEX nope ON t(missing)",
+        "EXPLAIN SELECT 1",
+        "DETACH other",
         "ATTACH 'other.db' AS other",
         "CREATE TABLE bad(a INT DEFAULT)",
         "BOGUS SQL",
@@ -127,17 +125,37 @@ priv fn refusals(ctx: EnvCtx, folder: str) needs { std.sys.Fs, std.sys.Process, 
     fs_unlink_ok(journal)
     say("DELETE and missing paths: 11 refusals and 3 empty inputs each; exact files, no sidecars")
 
-    let setups: [str; 7] = ["", "", "", "", "", "PRAGMA encoding='UTF-16';", "PRAGMA auto_vacuum=FULL;"]
-    let ddls: [str; 7] = [
+    let written: [str; 7] = [
         "CREATE TRIGGER tr AFTER INSERT ON ok BEGIN SELECT 1; END;",
-        "CREATE TABLE child(id INT REFERENCES ok(x))",
-        "CREATE TABLE g(a INT, b INT GENERATED ALWAYS AS (a+1) STORED)",
-        "CREATE INDEX pi ON ok(x) WHERE x > 0",
-        "CREATE INDEX ei ON ok(x + 1)",
+        "CREATE TABLE child(id INT REFERENCES ok(x));",
+        "CREATE TABLE g(a INT, b INT GENERATED ALWAYS AS (a+1) STORED);",
+        "CREATE INDEX pi ON ok(x) WHERE x > 0;",
+        "CREATE INDEX ei ON ok(x + 1);",
+        "CREATE VIEW v AS SELECT * FROM ok;",
+        "ALTER TABLE ok ADD COLUMN z INT;",
+    ]
+    for i: u64 in 0u64..7u64 {
+        // Each engine writes a schema the other one made.
+        let theirs: str = "$folder/schema-stock$i.db"
+        let ours: str = "$folder/schema-blood$i.db"
+        let ddl: str = "CREATE TABLE ok(x INT PRIMARY KEY); ${written[i]}"
+        let _ = run_sqlite(ctx, theirs, ddl)?
+        let _ = run_blood(ctx, ours, ddl)?
+        let _ = run_blood(ctx, theirs, "INSERT INTO ok(x) VALUES(42)")?
+        let _ = run_sqlite(ctx, ours, "INSERT INTO ok(x) VALUES(42)")?
+        check_s(ctx, theirs, "SELECT x FROM ok", "42\n")?
+        check_s(ctx, ours, "SELECT x FROM ok", "42\n")?
+    }
+    say("7 schema features made by either engine and written by the other: integrity_check=ok")
+
+    let setups: [str; 4] = ["", "", "PRAGMA encoding='UTF-16';", "PRAGMA auto_vacuum=FULL;"]
+    let ddls: [str; 4] = [
+        "CREATE VIRTUAL TABLE r USING rtree(id,a,b);",
+        "CREATE TABLE c(s TEXT COLLATE uint);",
         "",
         "",
     ]
-    for i: u64 in 0u64..7u64 {
+    for i: u64 in 0u64..4u64 {
         let base: str = "unsupported$i.db"
         let path: str = "$folder/$base"
         let _ = run_sqlite(ctx, path, "${setups[i]} CREATE TABLE ok(x INT PRIMARY KEY); ${ddls[i]}")?
@@ -148,7 +166,7 @@ priv fn refusals(ctx: EnvCtx, folder: str) needs { std.sys.Fs, std.sys.Process, 
         ensure(bytes_eq_s(run_sqlite(ctx, path, "PRAGMA integrity_check; SELECT count(*) FROM ok")?, "ok\n0\n"),
             "unsupported schema $i integrity")?
     }
-    say("7 unsupported schemas: exact files, no sidecars, integrity_check=ok")
+    say("4 unsupported schemas: exact files, no sidecars, integrity_check=ok")
 }
 
 priv fn crashes(ctx: EnvCtx, folder: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Fail } {
@@ -168,15 +186,11 @@ priv fn crashes(ctx: EnvCtx, folder: str) needs { std.sys.Fs, std.sys.Env, std.s
     let suffixes: [str; 2] = ["", "COMMIT;"]
     for si: u64 in 0u64..2u64 {
         let suffix: str = suffixes[si]
-        let script: str = "PRAGMA synchronous=FULL; BEGIN; INSERT INTO log VALUES(2000,'yes'); $suffix SELECT body FROM log;"
-        let sv: Vec<u8> = bytes_of(script)
-        let cp: ChildPipe = spawn_pipe(cmd_blood(ctx, db), "", 30u64, false)?
+        let cp: ChildPipe = spawn_hold(ctx, db, 30u64)?
         let step_err: Option<str> = try {
-            try { cp.child.write_all(sv.view_of())? } catch { e => fail io_fail("crash write", e) }
-            cp.child.close_stdin()
-            let first: Option<u8> = cp_read_byte(mut cp, 15u64)?
-            ensure(first is .Some(88u8), "expected first byte 'X'")?
-            let _ = run_blood_opt(ctx, db, "DELETE FROM log;", false)?
+            let rows: Vec<str> = cp_send_until(mut cp, "PRAGMA synchronous=FULL; BEGIN; INSERT INTO log VALUES(2000,'yes'); $suffix SELECT count(*) FROM log;", "ready", 15u64)?
+            ensure(rows.len() == 1u64 && rows[0u64] == "1201", "expected 1201 rows in the held connection")?
+            if suffix.is_empty() { check_busy(ctx, db, "DELETE FROM log;")? }
             .None
         } catch { Fail { msg } => .Some(msg) }
         let ex: std.sys.Exit = cp_kill_wait(move cp, 10u64)?
@@ -191,8 +205,13 @@ priv fn crashes(ctx: EnvCtx, folder: str) needs { std.sys.Fs, std.sys.Env, std.s
         say("kill -9 $when commit: $n rows; both readers agree, integrity_check=ok, foreign_key_check=empty")
     }
     let trace: str = "$folder/trace"
-    let nth1: u64 = if fs_exists("$db-shm")? { 4u64 } else { 3u64 }
-    let r1: RunOut = traced(ctx, db, "BEGIN; UPDATE log SET body=body||'Y'; COMMIT;", trace, .Some("pwrite64"), .Some(nth1))?
+    let append: str = "BEGIN; UPDATE log SET body=body||'Y'; COMMIT;"
+    // Cut at the third write to `-wal`; the connection writes its own `-shm` first.
+    let rehearsal: str = "$folder/crash-rehearsal.db"
+    copy_db(db, rehearsal)?
+    ensure(is_ok(traced(ctx, rehearsal, append, trace, .None, .None)?.exit), "WAL append rehearsal failed")?
+    let nth1: u64 = nth_write(fs_read_lossy(trace)?, "$rehearsal-wal", 3u64)?
+    let r1: RunOut = traced(ctx, db, append, trace, .Some("pwrite64"), .Some(nth1))?
     let t1: str = fs_read_lossy(trace)?
     ensure(is_sigkill(r1.exit), "expected SIGKILL during WAL append, got ${exit_str(r1.exit)} err=${preview(r1.stderr.view_of(), 400u64)} trace=${tail_str(t1, 400u64)}")?
     ensure(fs_size("$db-wal")? > 100000u64, "expected wal > 100000")?
@@ -203,7 +222,10 @@ priv fn crashes(ctx: EnvCtx, folder: str) needs { std.sys.Fs, std.sys.Env, std.s
     let ckpt_db: str = "$folder/crash-ckpt.db"
     run_blood_keep_wal(ctx, db, ckpt_db, "PRAGMA wal_autocheckpoint=0; BEGIN; UPDATE log SET body=body||'Y'; COMMIT;")?
     let initial: Vec<u8> = fs_read(ckpt_db)?
-    let nth2: u64 = 2u64
+    let ckpt_rehearsal: str = "$folder/ckpt-rehearsal.db"
+    copy_db(ckpt_db, ckpt_rehearsal)?
+    ensure(is_ok(traced(ctx, ckpt_rehearsal, "PRAGMA wal_checkpoint(TRUNCATE);", trace, .None, .None)?.exit), "checkpoint rehearsal failed")?
+    let nth2: u64 = nth_write(fs_read_lossy(trace)?, ckpt_rehearsal, 2u64)?
     let r2: RunOut = traced(ctx, ckpt_db, "PRAGMA wal_checkpoint(TRUNCATE);", trace, .Some("pwrite64"), .Some(nth2))?
     ensure(is_sigkill(r2.exit), "expected SIGKILL during checkpoint, got ${exit_str(r2.exit)}")?
     let installed: Vec<u8> = fs_read(ckpt_db)?
@@ -264,7 +286,7 @@ priv fn stock_crashes(ctx: EnvCtx, folder: str) needs { std.sys.Fs, std.sys.Env,
                 let twin: str = "$folder/$base.stock"
                 write_snap(state, twin)?
                 ensure(bytes_eq_s(run_blood(ctx, db, probe)?, expected), "$db Blood first mismatch")?
-                ensure(snap_eq(files_snap(db)?, state), "$db read modified files")?
+                ensure(snap_eq_data(files_snap(db)?, state), "$db read modified files")?
                 ensure(bytes_eq_s(run_sqlite(ctx, twin, "PRAGMA integrity_check;$probe")?, "ok\n$expected"), "$twin sqlite mismatch")?
 
                 if mode == "DELETE" && !commit {
@@ -315,7 +337,10 @@ priv fn concurrency_and_aliases(ctx: EnvCtx, folder: str) needs { std.sys.Fs, st
         let tr_idem: str = "$folder/idem.trace"
         let ir: RunOut = traced(ctx, db_upg, "PRAGMA journal_mode=WAL;", tr_idem, .None, .None)?
         ensure(is_ok(ir.exit), "idem trace failed")?
-        ensure(std.text.trim(fs_read_lossy(tr_idem)?) == "", "idem trace not empty")?
+        // The new connection builds and removes its own `-shm`; nothing else may be written.
+        for hit in std.text.lines(fs_read_lossy(tr_idem)?) {
+            ensure(std.text.contains(hit, "$db_upg-shm>"), "repeated journal_mode=WAL wrote: $hit")?
+        }
         let s2: Vec<u8> = bytes_of("INSERT INTO t VALUES(2,'two');\nSELECT 'RDY2';\n")
         try { c_conn.child.write_all(s2.view_of())? } catch { e => fail io_fail("upg w2", e) }
         loop {
@@ -654,7 +679,7 @@ priv fn interop_edges(ctx: EnvCtx, folder: str) needs { std.sys.Fs, std.sys.Proc
     }
     let gbad_rw: [str; 2] = [
         "CREATE TRIGGER broken",
-        "CREATE INDEX nope ON t(x+1)",
+        "CREATE INDEX nope ON t(missing)",
     ]
     for gi: u64 in 0u64..2u64 {
         // Writable scripts still run wal_close after a rejected statement,
@@ -684,6 +709,8 @@ priv fn settings_and_empty(ctx: EnvCtx, folder: str) needs { std.sys.Fs, std.sys
         let size: u64 = sizes[si]
         for mi: u64 in 0u64..2u64 {
             let mode: str = modes[mi]
+            // On macOS bsqlite gives a WAL database synchronous=1, as Apple's SQLite does; a plain build uses 2.
+            let wal_sync: str = if ctx.darwin && mode == "wal" { "PRAGMA synchronous=1;" } else { "" }
             let db: str = "$folder/empty-$size-$mode-0.db"
             let ref_db: str = "$folder/empty-$size-$mode-1.db"
             fs_touch(db)?
@@ -692,12 +719,12 @@ priv fn settings_and_empty(ctx: EnvCtx, folder: str) needs { std.sys.Fs, std.sys
             ensure(snap_only_empty_main(files_snap(db)?) && fs_size(ref_db)? == 0u64, "empty stayed empty")?
             both(ctx, db, ref_db, "BEGIN; CREATE TABLE t(x); ROLLBACK;$meta")?
             ensure(fs_size(db)? == 0u64, "empty after rollback")?
-            both(ctx, db, ref_db, "PRAGMA page_size=$size; PRAGMA page_size; PRAGMA page_count; PRAGMA journal_mode('$mode'); PRAGMA main.synchronous; CREATE TABLE t(id INTEGER PRIMARY KEY,v TEXT); INSERT INTO t VALUES(1,'initial'); PRAGMA main.synchronous; PRAGMA main.journal_mode=$mode; PRAGMA user_version=-2147483648; PRAGMA main.application_id=0x53514C33; BEGIN; PRAGMA user_version=42; SAVEPOINT trial; PRAGMA application_id=1; PRAGMA user_version; PRAGMA application_id; ROLLBACK TO trial; PRAGMA application_id; RELEASE trial; ROLLBACK;${meta}${local}")?
+            both_after(ctx, db, ref_db, wal_sync, "PRAGMA page_size=$size; PRAGMA page_size; PRAGMA page_count; PRAGMA journal_mode('$mode'); PRAGMA main.synchronous; CREATE TABLE t(id INTEGER PRIMARY KEY,v TEXT); INSERT INTO t VALUES(1,'initial'); PRAGMA main.synchronous; PRAGMA main.journal_mode=$mode; PRAGMA user_version=-2147483648; PRAGMA main.application_id=0x53514C33; BEGIN; PRAGMA user_version=42; SAVEPOINT trial; PRAGMA application_id=1; PRAGMA user_version; PRAGMA application_id; ROLLBACK TO trial; PRAGMA application_id; RELEASE trial; ROLLBACK;${meta}${local}")?
             let hdr: Vec<u8> = fs_read(db)?
             let want_ps: u64 = if size == 65536u64 { 1u64 } else { size }
             ensure(u16_be(hdr.view_of(), 16u64) == want_ps, "page_size header")?
-            let w1: Vec<u8> = run_sqlite(ctx, ref_db, "${meta}SELECT * FROM t;")?
-            check(ctx, db, "${meta}SELECT * FROM t;", w1.view_of())?
+            let w1: Vec<u8> = run_sqlite(ctx, ref_db, "$wal_sync${meta}SELECT * FROM t;")?
+            check_after(ctx, db, wal_sync, "${meta}SELECT * FROM t;", w1.view_of())?
             let _ = run_blood(ctx, db, "PRAGMA wal_checkpoint(TRUNCATE);")?
             let _ = run_sqlite(ctx, ref_db, "PRAGMA wal_checkpoint(TRUNCATE);")?
             both(ctx, db, ref_db, "PRAGMA synchronous=FULL; PRAGMA user_version=7; PRAGMA application_id=-1; PRAGMA wal_checkpoint(PASSIVE); PRAGMA main.wal_checkpoint(FULL); PRAGMA wal_checkpoint=RESTART; PRAGMA user_version=8; PRAGMA wal_checkpoint; PRAGMA wal_checkpoint('truncate');$meta")?
@@ -708,13 +735,19 @@ priv fn settings_and_empty(ctx: EnvCtx, folder: str) needs { std.sys.Fs, std.sys
             fs_chmod(db, 292u32)?
             let ro_err: Option<str> = try {
                 let before: Vec<FileSnap> = files_snap(db)?
-                both(ctx, db, ref_db, same)?
-                ensure(snap_eq(files_snap(db)?, before), "0444 settings mutated")?
+                both_after(ctx, db, ref_db, wal_sync, same)?
+                ensure(snap_eq_data(files_snap(db)?, before), "0444 settings mutated")?
                 .None
             } catch { Fail { msg } => .Some(msg) }
             fs_chmod(db, 420u32)?
             if ro_err is .Some(msg) { fail Fail { msg } }
-            both(ctx, db, ref_db, "PRAGMA journal_mode=DELETE; PRAGMA synchronous; PRAGMA journal_mode=wal;PRAGMA synchronous; PRAGMA page_count; PRAGMA synchronous; PRAGMA journal_mode=delete;PRAGMA synchronous; UPDATE t SET v='ok';")?
+            let modes_sql: str = "PRAGMA journal_mode=DELETE; PRAGMA synchronous; PRAGMA journal_mode=wal;PRAGMA synchronous; PRAGMA page_count; PRAGMA synchronous; PRAGMA journal_mode=delete;PRAGMA synchronous; UPDATE t SET v='ok';"
+            let modes_want: Vec<str> = std.text.lines(std.text.from_utf8_lossy(run_sqlite(ctx, ref_db, modes_sql)?.view_of()))
+            ensure(modes_want.len() == 8u64, "expected 8 mode rows, got ${modes_want.len()}")?
+            if ctx.darwin { modes_want[5u64] = "1" }
+            let modes_got: Vec<u8> = run_blood(ctx, db, modes_sql)?
+            let modes_text: Vec<u8> = bytes_of("${join_str(modes_want, "\n")}\n")
+            ensure(bytes_eq_v(modes_got, modes_text), "mode settings: ${first_diff(modes_got.view_of(), modes_text.view_of())}")?
             let w2: Vec<u8> = run_sqlite(ctx, ref_db, "${meta}SELECT * FROM t;")?
             check(ctx, db, "${meta}SELECT * FROM t;", w2.view_of())?
         }
@@ -866,6 +899,8 @@ priv fn km_trace(
                 let fsync_n: u64 = 0u64
                 for li: u64 in 0u64..raw_lines.len() {
                     if std.text.starts_with(raw_lines[li], "fsync(") {
+                        // A commit uses F_BARRIERFSYNC; every other sync is a full one.
+                        if std.text.contains(raw_lines[li], "-wal>, F_BARRIERFSYNC") { continue }
                         ensure(std.text.contains(raw_lines[li], "F_FULLFSYNC"), "fallback fsync: ${raw_lines[li]}")?
                         fsync_n = fsync_n + 1u64
                     }

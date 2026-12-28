@@ -4,7 +4,7 @@
 #
 # It follows the `macos` job of .github/workflows/compiler-release.yml: a profile-guided ThinLTO
 # build of blood.drive.main, a std-store sealed by the finished binary, plasma-dev (Blood's blood-dev), the staged docs,
-# then tools/check-release-tarball.sh and a run of the unpacked archive. The build uses about 10 GB
+# then `plasma-dev release-check` and a run of the unpacked archive. The build uses about 10 GB
 # of memory. <new-work-dir> must not exist yet; the script leaves it in place, logs included.
 #
 # Environment:
@@ -76,7 +76,6 @@ esac
 step "sealing the standard library"
 BLOOD_STD_STORE=0 "$stage/plasma" build --std-store "$stage/std-store"
 [ -s "$stage/std-store/sysroot.k2" ] || die "the std-store has no sysroot.k2"
-chmod -R u+rwX,go+rX,go-w "$stage/std-store"
 
 step "building plasma-dev"
 cp -R "$root/std" "$work/bdev/std"
@@ -87,6 +86,7 @@ cd "$work/bdev"
 BLOOD_STD_STORE=0 BLOOD_CACHE_DIR="$work/bdev-db" "$stage/plasma" build bdev.main -o "$stage/plasma-dev"
 strip -x "$stage/plasma-dev"
 codesign --force --sign - --timestamp=none "$stage/plasma-dev"
+codesign --verify --strict "$stage/plasma-dev"
 chmod 0755 "$stage/plasma" "$stage/plasma-dev"
 
 step "packaging"
@@ -96,10 +96,11 @@ set -- --stage --root "$root" --version "$release" --bdev "$stage/plasma-dev" \
     --share-out "$stage/share" --readme-out "$stage/README.md"
 if [ -n "${BLOOD_PREV_SIGS_DIR:-}" ]; then set -- "$@" --prev-dir "$BLOOD_PREV_SIGS_DIR"; fi
 sh tools/stage-compiler-share.sh "$@"
+(. .github/release/lib.sh && check_release_metadata_parity --allow-older-seed --root . --staged-skill "$stage/share/skill/SKILL.md")
 archive=plasma-$version-macos-arm64.tar.gz
 tar --format=pax --owner=0 --group=0 --numeric-owner --no-xattrs -czf "$out/$archive" \
     -C "$stage" plasma plasma-dev std-store share LICENSE README.md THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt
-sh tools/check-release-tarball.sh --strict --name plasma --target macos-arm64 "$out/$archive"
+"$stage/plasma-dev" release-check --strict --name plasma --target macos-arm64 "$out/$archive"
 
 step "running the unpacked archive"
 mkdir "$work/unpack" "$work/home"
@@ -108,7 +109,10 @@ cd "$work/unpack"
 HOME=$work/home
 export HOME
 codesign --verify --strict ./plasma
+codesign --verify --strict ./plasma-dev
+./plasma-dev --version
 sh "$root/tools/check-packaged-std.sh" "$PWD/plasma"
+sh "$root/tools/smoke-real-pkg.sh" "$PWD/plasma" "$root/pkg/toml"
 ./plasma new hello
 cd hello
 ../plasma test

@@ -397,7 +397,8 @@ priv fn drive_event(mut p: Pager, cat: Catalog, mut facts: Evidence, mut state: 
                 }
                 .Delete => {
                     let .Some(row) = frame.event.old else { fail Error.Corrupt }
-                    if fts_apply_delete(mut p, cat, cat.schema.fts[fi], row.id, mut facts, mut tmp)? { wrote = .Done(row.id) }
+                    let gone = fts_apply_delete(mut p, cat, fi, mut work.fts, row.id, mut facts, mut tmp)?
+                    if gone { wrote = .Done(row.id) }
                 }
             }
             if wrote is .Clash {

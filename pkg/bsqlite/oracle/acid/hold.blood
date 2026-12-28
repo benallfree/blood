@@ -1,0 +1,50 @@
+/// A `bsqlite` connection that stays open between statements, for the crash and locking tests.
+/// The command-line tool ends its transaction before it prints, so it cannot hold one.
+namespace bsqlite.acid;
+
+/// Runs the statements read from stdin on one connection and prints their rows as TSV.
+/// Each input line holds statements separated by `;`, which no string may contain.
+/// `.print WORD` prints a marker, as in the sqlite3 shell, so `cp_send_until` drives both.
+priv fn hold(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        let db: bsqlite.Database = bsqlite.Database.open_rw(path)?
+        defer bsqlite.Database.close(move db)
+        let input: std.bytes.Bytes = std.bytes.Bytes.new()
+        let pos: u64 = 0u64
+        loop {
+            let view: [u8] = input.view_of()
+            let nl: u64 = std.bytes.find_byte(view, pos, view.len, 10u8)
+            if nl == view.len {
+                if (try { std.sys.Stdio.read_in(mut input)? } catch { _ => fail bsqlite.Error.Io }) == 0u64 { break }
+                continue
+            }
+            let line: str = std.text.from_utf8_lossy(view[pos..nl])
+            pos = nl + 1u64
+            if std.text.starts_with(line, ".print ") {
+                let marker: str = "${line[7u64..line.len()]}\n"
+                try { std.sys.Stdio.write_out(marker)? } catch { _ => fail bsqlite.Error.Io }
+                continue
+            }
+            for part in std.text.split(line, ";") {
+                let sql: str = std.text.trim(part)
+                if sql.is_empty() { continue }
+                if std.text.starts_with(sql, "SELECT ") {
+                    let _ = db.write_tsv(sql, false, 1i32)?
+                } else {
+                    let _ = db.exec(sql)?
+                }
+            }
+        }
+        0u8
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln("bsqlite: ${bsqlite.error_text(e)}")
+            1u8
+        },
+    }
+}
+
+/// Starts this program again as a held `bsqlite` connection to `db`.
+priv fn spawn_hold(ctx: EnvCtx, db: str, timeout_sec: u64) -> ChildPipe needs { std.sys.Process } fails { Fail } {
+    spawn_pipe([ctx.runner.clone(), "hold", db.clone()], "", timeout_sec, false)?
+}

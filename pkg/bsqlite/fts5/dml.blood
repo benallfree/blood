@@ -226,14 +226,15 @@ priv fn fts_drop_from_avg(mut p: Pager, mut avg: FtsAvg, lens: [u64]) fails { Er
 }
 
 /// Removes a row from the index and the tables beside it. The caller writes `terms`, which gets
-/// the postings that say so, and `avg`. Answers whether there was such a row.
+/// the postings that say so, and `avg`. Answers about how many bytes those postings take, or
+/// `.None` when there was no such row.
 priv fn fts_remove_row(
     mut p: Pager, cat: Catalog, ft: FtsTable, sh: FtsShadows, cfg: FtsConfig, id: i64,
     mut avg: FtsAvg, mut terms: FtsTerms, mut tmp: TreeWork,
-) -> bool needs { std.sys.Fs } fails { Error } {
+) -> Option<u64> needs { std.sys.Fs } fails { Error } {
     if ft.content is .ContentlessDelete {
         let .Some(ds) = sh.docsize else { fail Error.Corrupt }
-        let .Some((sizes, origin)) = fts_get_docsize_cd(mut p, ds, id, mut tmp.decode)? else { return false }
+        let .Some((sizes, origin)) = fts_get_docsize_cd(mut p, ds, id, mut tmp.decode)? else { return .None }
         if origin < 0i64 { fail Error.Corrupt }
         if origin != 0i64 {
             let lens = fts_decode_sizes(sizes.view_of(), ft.cols.len())?
@@ -241,19 +242,21 @@ priv fn fts_remove_row(
             fts_contentless_delete_origin(mut p, sh, cfg, origin.to_u64(), id, mut tmp)?
         }
         fts_del_rowid(mut p, ds, id, mut tmp)?
-        return true
+        return .Some(0)
     }
     let vals: Option<Vec<OwnedVal>> = if sh.content is .Some(cs) {
         fts_get_content_row(mut p, cs, id, ft.cols.len(), mut tmp.decode)?
     } else { fts_external_row(mut p, cat.schema, ft, id)? }
+    let bytes: Option<u64> = .None
     if vals is .Some(row) {
         let lens: Vec<u64> = []
-        let _ = fts_build_doc_terms(ft, id, row.view_of(), mut terms, mut lens)?
+        let built = fts_build_doc_terms(ft, id, row.view_of(), mut terms, mut lens)?
         fts_drop_from_avg(mut p, mut avg, lens.view_of())?
+        bytes = .Some(built)
     }
     if sh.docsize is .Some(ds) { fts_del_rowid(mut p, ds, id, mut tmp)? }
     if sh.content is .Some(cs) { fts_del_rowid(mut p, cs, id, mut tmp)? }
-    vals is .Some
+    bytes
 }
 
 /// The sizes of a row's columns from its `_docsize` record.
@@ -298,6 +301,37 @@ priv enum FtsWrite {
     Clash,
 }
 
+/// Lazily open shadow specs, config, and averages for the active pending batch.
+priv fn fts_ensure_batch(
+    mut p: Pager, cat: Catalog, fi: u64, ft: FtsTable, kind: FtsBatchKind,
+    mut pending: FtsPending, mut tmp: TreeWork,
+) needs { std.sys.Fs } fails { Error } {
+    if pending.prior.setup is .Some {
+        if pending.prior.slot != fi || pending.prior.terms.delete != (kind is .Delete) {
+            fail .Corrupt
+        }
+        return
+    }
+    let sh = fts_open_shadows_cat(cat, ft)?
+    let cfg = fts_read_config(mut p, sh, mut tmp.decode)?
+    let avg = fts_read_avg(mut p, sh, ft.cols.len(), mut tmp.decode)?
+    pending.prior.slot = fi
+    pending.prior.avg = move avg
+    pending.prior.setup = .Some(Box.new(FtsSetup { sh, cfg }))
+    pending.prior.terms.ids = std.SecureMap.with_key<Vec<u8>, u8>(p.hash_key)
+    pending.prior.terms.delete = kind is .Delete
+}
+
+/// Whether a table without content of its own already has the rowid. One batch can't hold it twice.
+priv fn fts_indexed_before(mut p: Pager, pending: FtsPending, id: i64, mut tmp: TreeWork) -> bool needs { std.sys.Fs } fails { Error } {
+    if pending.prior.bytes == 0 { return false }
+    let .Some(ctx_box) = pending.prior.setup else { fail .Corrupt }
+    let ctx = ctx_box.view()
+    if ctx.sh.content is .Some { return false }
+    let .Some(ds) = ctx.sh.docsize else { return false }
+    fts_rowid_exists(mut p, ds, id, mut tmp.decode)?
+}
+
 /// Runs one INSERT: of a row, or of a command when the hidden column named after the table has a value.
 priv fn fts_apply_insert(
     mut p: Pager, cat: Catalog, fi: u64, mut pending: FtsPending, row: WriteRow, automatic: bool,
@@ -306,14 +340,11 @@ priv fn fts_apply_insert(
     let ft = cat.schema.fts[fi]
     let ncols = ft.cols.len()
     let is_row = ncols >= row.vals.len() || (row.vals[ncols] is .Null)
-    if pending.batch && is_row {
-        if pending.prior.setup is .None {
-            let sh = fts_open_shadows_cat(cat, ft)?
-            let cfg = fts_read_config(mut p, sh, mut tmp.decode)?
-            pending.prior.slot = fi
-            pending.prior.avg = fts_read_avg(mut p, sh, ncols, mut tmp.decode)?
-            pending.prior.setup = .Some(Box.new(FtsSetup { sh, cfg }))
-            pending.prior.terms.ids = std.SecureMap.with_key<Vec<u8>, u8>(p.hash_key)
+    if pending.batch is .Active && is_row {
+        fts_ensure_batch(mut p, cat, fi, ft, .Insert, mut pending, mut tmp)?
+        if !automatic && fts_indexed_before(mut p, pending, row.id, mut tmp)? {
+            fts_spill(mut p, cat, mut pending, mut facts, mut tmp)?
+            fts_ensure_batch(mut p, cat, fi, ft, .Insert, mut pending, mut tmp)?
         }
         let .Some(ctx_box) = pending.prior.setup else { fail .Corrupt }
         let ctx = ctx_box.view()
@@ -361,8 +392,31 @@ priv fn fts_finish_row(mut p: Pager, sh: FtsShadows, cfg: FtsConfig, avg: FtsAvg
 }
 
 /// Removes the row with rowid `id`.
-priv fn fts_apply_delete(mut p: Pager, cat: Catalog, ft: FtsTable, id: i64, mut facts: Evidence, mut tmp: TreeWork) -> bool needs { std.sys.Fs } fails { Error } {
+priv fn fts_apply_delete(
+    mut p: Pager, cat: Catalog, fi: u64, mut pending: FtsPending, id: i64,
+    mut facts: Evidence, mut tmp: TreeWork,
+) -> bool needs { std.sys.Fs } fails { Error } {
+    let ft = cat.schema.fts[fi]
     if ft.content is .Contentless { fail fts_refuse(mut p, "cannot DELETE from contentless fts5 table: ${ft.name}") }
+    if pending.batch is .Active && ft.content is .Normal {
+        fts_ensure_batch(mut p, cat, fi, ft, .Delete, mut pending, mut tmp)?
+        let .Some(ctx_box) = pending.prior.setup else { fail .Corrupt }
+        let ctx = ctx_box.view()
+        let before = p.mutation
+        let gone = fts_remove_row(
+            mut p, cat, ft, ctx.sh, ctx.cfg, id, mut pending.prior.avg, mut pending.prior.terms, mut tmp,
+        )?
+        fts_advance_facts(cat, ctx.sh, before, p.mutation, mut facts)
+        let .Some(bytes) = gone else {
+            if pending.prior.bytes == 0 { pending.prior = FtsBatch {} }
+            return false
+        }
+        pending.prior.bytes += bytes
+        if pending.prior.bytes >= FTS_BATCH_BYTES {
+            fts_spill(mut p, cat, mut pending, mut facts, mut tmp)?
+        }
+        return true
+    }
     let sh = fts_open_shadows_cat(cat, ft)?
     let cfg = fts_read_config(mut p, sh, mut tmp.decode)?
     let before = p.mutation
@@ -371,7 +425,7 @@ priv fn fts_apply_delete(mut p: Pager, cat: Catalog, ft: FtsTable, id: i64, mut 
     let found = fts_remove_row(mut p, cat, ft, sh, cfg, id, mut avg, mut gone, mut tmp)?
     fts_finish_row(mut p, sh, cfg, avg, gone, fts_new_terms(p, false), mut tmp)?
     fts_advance_facts(cat, sh, before, p.mutation, mut facts)
-    found || (ft.content is .External)
+    found is .Some || (ft.content is .External)
 }
 
 /// Fails when an UPDATE that sets `targets` isn't possible on this kind of table. Answers false when

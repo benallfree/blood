@@ -7,9 +7,28 @@ namespace blood;
 
 pub const BLOOD_VERSION_MAJOR: u16 = 0u16
 pub const BLOOD_VERSION_MINOR: u16 = 0u16
-pub const BLOOD_VERSION_PATCH: u16 = 25u16
+pub const BLOOD_VERSION_PATCH: u16 = 26u16
 pub const BLOOD_VERSION_BUILD: u16 = 1u16
 /// The Blood release this compiler contains. Bundled migrations are named after it.
 pub const BLOOD_RELEASE: str = "$BLOOD_VERSION_MAJOR.$BLOOD_VERSION_MINOR.$BLOOD_VERSION_PATCH"
-pub const BLOOD_VERSION: str = "$BLOOD_RELEASE-plasma.$BLOOD_VERSION_BUILD"
-pub const BLOOD_VERSION_QUAD: str = "$BLOOD_RELEASE.$BLOOD_VERSION_BUILD"
+/// This fork's SemVer suffix. `BLOOD_VERSION_QUAD` leaves it out, because it is numeric.
+priv const BLOOD_VERSION_PRERELEASE: str = "-plasma.$BLOOD_VERSION_BUILD"
+
+/// Formats the display version (with optional prerelease suffix) and the strictly numeric
+/// four-part Windows PE version quad (`MAJOR.MINOR.PATCH.BUILD`).
+priv fn blood_version_strings(
+    major: u16,
+    minor: u16,
+    patch: u16,
+    build: u16,
+    prerelease: str,
+) -> (str, str) {
+    ("$major.$minor.$patch$prerelease", "$major.$minor.$patch.$build")
+}
+
+pub const BLOOD_VERSION: str = blood_version_strings(
+    BLOOD_VERSION_MAJOR, BLOOD_VERSION_MINOR, BLOOD_VERSION_PATCH, BLOOD_VERSION_BUILD, BLOOD_VERSION_PRERELEASE,
+).0
+pub const BLOOD_VERSION_QUAD: str = blood_version_strings(
+    BLOOD_VERSION_MAJOR, BLOOD_VERSION_MINOR, BLOOD_VERSION_PATCH, BLOOD_VERSION_BUILD, BLOOD_VERSION_PRERELEASE,
+).1
