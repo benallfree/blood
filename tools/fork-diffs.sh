@@ -81,7 +81,8 @@ apply_change() {
 # Make branch $1 a commit of tree $2 on $3, with message $4, unless it is that already.
 set_branch() {
     old=$(git rev-parse -q --verify "refs/heads/$1" || :)
-    if [ -n "$old" ] && [ "$(git rev-parse "$old^{tree}")" = "$2" ] && [ "$(git rev-parse "$old^")" = "$3" ]; then
+    if [ -n "$old" ] && [ "$(git rev-parse "$old^{tree}")" = "$2" ] && [ "$(git rev-parse "$old^")" = "$3" ] &&
+        [ "$(git log -1 --format=%B "$old")" = "$4" ]; then
         return 0
     fi
     git update-ref "refs/heads/$1" "$(printf '%s\n' "$4" | git commit-tree "$2" -p "$3")"
