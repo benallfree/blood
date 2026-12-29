@@ -78,7 +78,7 @@ test "blood run: verb spec, help tiers, and CLI parsing" {
         }
     }
     assert cli_usage().contains("run")
-    assert cli_help_all().contains("  blood run")
+    assert cli_help_all().contains("  plasma run")
     assert verb_help("run").contains("--dev | --release") && verb_help("run").contains("[-- ARGS...]")
 
     // Bare `blood run` defaults to dev=true, empty entry, empty args.

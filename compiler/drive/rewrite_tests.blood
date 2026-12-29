@@ -28,7 +28,7 @@ test "rewrite CLI parses valid flags, hints, and rejects invalid combinations" {
         ..
     })
     assert cli_usage().contains("rewrite")
-    assert cli_help_all().contains("  blood rewrite")
+    assert cli_help_all().contains("  plasma rewrite")
     let help = verb_help("rewrite")
     assert help.contains("--pass") && help.contains("--apply") && help.contains("--allow-dirty")
     assert help.contains("--in") && help.contains("--list") && !help.contains("--allow-manifest")
