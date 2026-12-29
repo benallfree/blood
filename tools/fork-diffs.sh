@@ -141,6 +141,6 @@ if grep -Eq 'compare/[0-9a-f]{40}\.\.\.diff/' README.md; then
     sed -E "s#compare/[0-9a-f]{40}\.\.\.diff/#compare/$release...diff/#g" README.md > "$GIT_INDEX_FILE.readme"
     if ! cmp -s "$GIT_INDEX_FILE.readme" README.md; then
         cat "$GIT_INDEX_FILE.readme" > README.md
-        echo "README.md now links to $release; commit it"
+        echo "README.md now links to $release; commit it and run this again with --into plasma"
     fi
 fi
