@@ -1,10 +1,10 @@
 /// Runtime CPU feature probes for safe SIMD and kernel dispatch.
 ///
-/// Except for [[std.cpu.has_vectors]], each probe inspects the running processor once per
-/// compilation unit via an atomic monotonic cache and returns `false` on targets or evaluation
-/// modes where the feature cannot execute safely (non-x86-64 targets, macOS x86-64, baseline
-/// `generic`/`ssse3` builds, explicitly disabled target features, the direct native backend, and
-/// the VM). Staged `const` initializers and compile-time evaluation (including `@deriver`
+/// Except for [[std.cpu.has_vectors]] and [[std.cpu.has_large_stack]], each probe inspects the
+/// running processor once per compilation unit via an atomic monotonic cache and returns `false` on
+/// targets or evaluation modes where the feature cannot execute safely (non-x86-64 targets, macOS
+/// x86-64, baseline `generic`/`ssse3` builds, explicitly disabled target features, the direct
+/// native backend, and the VM). Staged `const` initializers and compile-time evaluation (including `@deriver`
 /// functions in every mode) reject those as non-deterministic.
 namespace std.cpu;
 
@@ -27,6 +27,14 @@ priv fn cpu_has(mask: u16) -> bool = @intrinsic("cpu_has");
 /// compilers and for compile-time evaluation.
 @inline(always)
 pub fn has_vectors() -> bool {
+    true
+}
+
+/// Whether the stack holds working tables of tens of kilobytes. `false` on the nRF52 chips, whose
+/// whole stack is 3 to 32 KiB, so code with such a table should take a path without it. `true`
+/// elsewhere. Like [[std.cpu.has_vectors]], a constant of the target that the compiler folds.
+@inline(always)
+pub fn has_large_stack() -> bool {
     true
 }
 

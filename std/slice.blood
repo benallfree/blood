@@ -1618,11 +1618,12 @@ priv fn sort_unstable_str_msd<T: std.Ord>(mut xs: [T]) {
 /// same small/stack tiers and use a zero-allocation 6-bit buffered block-wise in-place MSD radix sort
 /// above `4096`, and native out-of-order 24-byte `str` slices (`len >= 512`) run an iterative zero-allocation 257-bucket MSD
 /// radix sort;
-/// all other slices run [[sort_unstable_core_by]] specialized to `UseOrd`, with O(n log n) worst case.
+/// all other slices, and every slice where [[std.cpu.has_large_stack]] is `false`, run
+/// [[sort_unstable_core_by]] specialized to `UseOrd`, with O(n log n) worst case.
 pub fn std.slice.sort_unstable<T: std.Ord>(mut xs: [T]) {
     let n: u64 = xs.len;
     if n < 2 { return };
-    if n <= std.u32.MAX_U64 {
+    if n <= std.u32.MAX_U64 && std.cpu.has_large_stack() {
         let kind: u8 = sl_u64_radix_kind<T>()
         if kind != 0u8 && std.perf.steps() == 0u64 {
             if n > RADIX_INSERT_LEN && finish_ordered_ord<T>(mut xs) { return }
@@ -3341,6 +3342,10 @@ priv fn radix_lsd8_run_u32<T: RadixWord + std.Copy, K: RadixKey<T> + std.Copy>(m
 priv fn radix_sort<T: RadixWord + std.Copy + std.Ord>(mut xs: [T]) {
     let n: u64 = xs.len;
     if n < 2 { return };
+    if !std.cpu.has_large_stack() {
+        std.slice.sort_unstable<T>(mut xs);
+        return
+    };
     if radix_is_small<T>(n) {
         radix_insertion<T>(mut xs);
         return
@@ -3574,11 +3579,12 @@ priv fn sort_unstable_radix32_any<T>(mut xs: [T]) {
 
 /// Stable LSD radix core: one scratch buffer for `len >= 256` (up to `u32.MAX` items) with a
 /// single-pass 4- or 8-byte stack histogram and skipped-lane scatter via [[radix_lsd4_run_u32]] /
-/// [[radix_lsd8_run_u32]]; otherwise the existing in-place stable sort handles small lengths.
+/// [[radix_lsd8_run_u32]]; otherwise the existing in-place stable sort handles small lengths and
+/// targets without [[std.cpu.has_large_stack]].
 priv fn stable_radix_run<T: RadixWord + std.Copy + std.Ord>(mut xs: [T]) {
     let n: u64 = xs.len;
     if n < 2u64 { return };
-    if n >= 256u64 && n <= std.u32.MAX_U64 {
+    if n >= 256u64 && n <= std.u32.MAX_U64 && std.cpu.has_large_stack() {
         if finish_trivial_ord<T>(mut xs) {
             return
         };

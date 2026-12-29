@@ -391,7 +391,7 @@ priv fn db_select_rt_decls(
     types: Vec<compiler.BirTypeNode>, enums: Vec<compiler.UnitEnumDef>, leaves: Vec<compiler.UnitLeaf>, callees: Vec<compiler.UnitCallee>,
 ) -> Vec<compiler.UnitRtDecl> fails { compiler.BodyGap } {
     let needed_rt = compiler.needed_unit_rt_syms(uf, eff_steps, unchecked, types, enums)
-    compiler.need_vector_probe_trap(mut needed_rt, callees)
+    compiler.need_target_probe_trap(mut needed_rt, callees)
     let n = rt_table.len()
     if env.rt_index.len() == n && env.rt_type_deps.len() == n {
         let mark: Vec<bool> = []

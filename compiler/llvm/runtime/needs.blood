@@ -636,10 +636,10 @@ pub fn needed_unit_rt_syms(f: BirFunction, steps: StepCount, unchecked: bool, ty
     out
 }
 
-/// Adds the trap [[compiler.fold_vector_probe]] leaves in the blocks it cuts. The cut runs after
-/// `needed_unit_rt_syms` has read the unit, so a unit that calls `std.cpu.has_vectors` asks for it here.
-pub fn need_vector_probe_trap(mut needed: Vec<str>, callees: Vec<UnitCallee>) {
-    if unit_vector_probe_def(callees) is .None { return }
+/// Adds the trap [[compiler.fold_target_probes]] leaves in the blocks it cuts. The cut runs after
+/// `needed_unit_rt_syms` has read the unit, so a unit that calls a target probe asks for it here.
+pub fn need_target_probe_trap(mut needed: Vec<str>, callees: Vec<UnitCallee>) {
+    if unit_target_probe_defs(callees).is_empty() { return }
     let trap = rt_lo_sym(RtLoBit.TrapAssertionFailed)
     if !needed.contains(trap) { needed.push(trap) }
 }
