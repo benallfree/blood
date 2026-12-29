@@ -1307,13 +1307,13 @@ pub fn cli_usage() -> str {
     out
 }
 
-/// `blood --help-all`: every verb, grouped by task, one synopsis line each.
+/// `plasma --help-all`: every verb, grouped by task, one synopsis line each.
 pub fn cli_help_all() -> str {
     let out = HELP_USAGE
     for g in HELP_GROUPS {
         out.push("\n${g.title}\n")
         for sp in help_group_verbs(g) {
-            if sp.args_help == "" { out.push("  blood ${sp.verb}\n") } else { out.push("  blood ${help_column(sp.verb, 16)}${sp.args_help}\n") }
+            if sp.args_help == "" { out.push("  $DRIVE_CLI_NAME ${sp.verb}\n") } else { out.push("  $DRIVE_CLI_NAME ${help_column(sp.verb, 16)}${sp.args_help}\n") }
         }
     }
     let globals = std.text.join(global_flag_helps(GlobalFlagScope {}), ", ")

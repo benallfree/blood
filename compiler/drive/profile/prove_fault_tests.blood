@@ -578,9 +578,9 @@ test "profile --prove reuses std proofs once on a staged-catalog head" {
         assert !(std.sys.Fs.exists("${cache}/HEAD") ?? true)
 
         let want_cache_root = if std.path.host_flavor() is .Windows {
-            std.path.join_in(.Windows, std.path.join_in(.Windows, cache_home, "blood"), "cache")
+            std.path.join_in(.Windows, std.path.join_in(.Windows, cache_home, "plasma"), "cache")
         } else {
-            "${cache_home}/blood"
+            "${cache_home}/plasma"
         }
         let cache_root = cli_user_cache_dir()
         assert cache_root == want_cache_root

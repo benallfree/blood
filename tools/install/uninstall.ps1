@@ -7,7 +7,7 @@
 .DESCRIPTION
     Removes only files and directories recorded in .blood-install-manifest.json
     (plus stale tombstones and empty owned parent directories) and removes the
-    Blood bin entry from HKCU\Environment\Path while preserving REG_EXPAND_SZ
+    Plasma bin entry from HKCU\Environment\Path while preserving REG_EXPAND_SZ
     and broadcasting WM_SETTINGCHANGE("Environment").
 
     Preserves %LOCALAPPDATA%\plasma (caches, toolchain probes, keys) unless
@@ -1046,7 +1046,7 @@ function Invoke-BloodTombstoneSweep {
                 if ($DeferredSet.Add($scanExt)) { $DeferredFiles.Add($scopeSpec.Dir) }
                 if ($DetectBloodBinary) {
                     $bloodDeferred = $true
-                    Write-Warning "Could not inspect '$($scopeSpec.Dir)' for running Blood tombstones; deferring std-store cleanup: $scanErr"
+                    Write-Warning "Could not inspect '$($scopeSpec.Dir)' for running Plasma tombstones; deferring std-store cleanup: $scanErr"
                 } else {
                     Write-Warning "Could not inspect '$($scopeSpec.Dir)' for tombstones: $scanErr"
                 }
@@ -1515,9 +1515,9 @@ function Invoke-BloodUninstall {
         if ($pathChanged) {
             $isEnvSubKey = ([string]::IsNullOrWhiteSpace($EnvRegistrySubKey) -or $EnvRegistrySubKey.Equals("Environment", [System.StringComparison]::OrdinalIgnoreCase))
             if ($isEnvSubKey) {
-                Write-Host "Removed Blood bin entry from user PATH (REG_EXPAND_SZ preserved) and broadcast WM_SETTINGCHANGE."
+                Write-Host "Removed Plasma bin entry from user PATH (REG_EXPAND_SZ preserved) and broadcast WM_SETTINGCHANGE."
             } else {
-                Write-Host "Removed Blood bin entry from user PATH (REG_EXPAND_SZ preserved)."
+                Write-Host "Removed Plasma bin entry from user PATH (REG_EXPAND_SZ preserved)."
             }
         }
     } elseif ($NoPathUpdate) {
@@ -1575,7 +1575,7 @@ function Invoke-BloodUninstall {
                 $ptrAttrs = Get-BloodAttributesOrNull -Path $currentPtrExt
                 if ($null -ne $ptrAttrs) {
                     if ($deferredSet.Add($currentPtrExt)) { $deferredFiles.Add($currentPtrPath) }
-                    Write-Warning "Deferred removal of '$currentPtrRel' because a Blood executable is still in use. Close running blood processes and re-run uninstall.ps1 to finish cleanup."
+                    Write-Warning "Deferred removal of '$currentPtrRel' because a Plasma executable is still in use. Close running plasma processes and re-run uninstall.ps1 to finish cleanup."
                 }
             } catch {
                 $ptrErr = $_
@@ -1597,7 +1597,7 @@ function Invoke-BloodUninstall {
     }
 
     # 4. Remove ONLY manifest-owned directories (never blindly sweeping unrelated share\blood\std-store*
-    #    directories absent from the manifest). Defer owned std-store slots while a Blood executable is
+    #    directories absent from the manifest). Defer owned std-store slots while a Plasma executable is
     #    still deferred, and remove unlocked std-store slots all-or-nothing from their live path via
     #    rename-to-tombstone so an open descendant file or mapping handle blocks the rename instead of
     #    leaving the slot partially deleted; once handles are closed, the live path is still removed
@@ -1616,7 +1616,7 @@ function Invoke-BloodUninstall {
         if ($null -eq $dirAttrs) { continue }
         if ($isSlot -and $bloodBinaryDeferred) {
             if ($deferredSet.Add($pd.Ext)) { $deferredFiles.Add($pd.Full) }
-            Write-Warning "Deferred removal of directory '$($pd.Raw)' because a Blood executable is still in use. Close running blood processes and re-run uninstall.ps1 to finish cleanup."
+            Write-Warning "Deferred removal of directory '$($pd.Raw)' because a Plasma executable is still in use. Close running plasma processes and re-run uninstall.ps1 to finish cleanup."
             continue
         }
         if ($isSlot) {
@@ -1628,13 +1628,13 @@ function Invoke-BloodUninstall {
                 $defKey = ConvertTo-BloodExtendedPath -Path $defPath
                 if ($deferredSet.Add($defKey)) { $deferredFiles.Add($defPath) }
                 $defSuffix = if (-not $defPath.Equals($pd.Full, [System.StringComparison]::OrdinalIgnoreCase)) { " (moved to '$defPath')" } else { "" }
-                Write-Warning "Directory '$($pd.Raw)'$defSuffix is locked by a running process (e.g. mapped std-store pack). Close running blood processes and re-run uninstall.ps1 to finish cleanup."
+                Write-Warning "Directory '$($pd.Raw)'$defSuffix is locked by a running process (e.g. mapped std-store pack). Close running plasma processes and re-run uninstall.ps1 to finish cleanup."
             }
         } elseif (Remove-BloodDirectoryItem -Root $resolvedRoot -DirPath $pd.Full) {
             $removedFiles.Add($pd.Raw)
         } elseif (-not (Test-BloodPathMissingSafe -ExtendedPath $pd.Ext)) {
             if ($deferredSet.Add($pd.Ext)) { $deferredFiles.Add($pd.Full) }
-            Write-Warning "Directory '$($pd.Raw)' is locked by a running process (e.g. mapped std-store pack). Close running blood processes and re-run uninstall.ps1 to finish cleanup."
+            Write-Warning "Directory '$($pd.Raw)' is locked by a running process (e.g. mapped std-store pack). Close running plasma processes and re-run uninstall.ps1 to finish cleanup."
         }
     }
 
@@ -1758,9 +1758,9 @@ function Invoke-BloodUninstall {
         if (Test-Path -LiteralPath $cacheDir) {
             Remove-Item -LiteralPath $cacheDir -Recurse -Force
             $cachePurged = $true
-            Write-Host "Purged Blood cache/data directory: $cacheDir"
+            Write-Host "Purged Plasma cache/data directory: $cacheDir"
         } else {
-            Write-Host "No Blood cache/data directory found at: $cacheDir"
+            Write-Host "No Plasma cache/data directory found at: $cacheDir"
         }
     } else {
         Write-Host "Preserved user caches/keys in '$cacheDir' (pass -PurgeCache to remove)."
@@ -1771,13 +1771,13 @@ function Invoke-BloodUninstall {
     } elseif ($manifestBackupLeft) {
         Write-Host "Partially uninstalled Plasma from: $resolvedRoot (removed uninstall.ps1, but could not remove manifest backup '$($manifestBackup.DisplayPath)'; remove it manually once unlocked)."
     } elseif ($deferredFiles.Count -gt 0) {
-        Write-Host "Partially uninstalled Plasma from: $resolvedRoot ($($deferredFiles.Count) locked item(s) deferred; kept uninstall.ps1 and .blood-install-manifest.json; close running blood processes and re-run uninstall.ps1 to finish cleanup)."
+        Write-Host "Partially uninstalled Plasma from: $resolvedRoot ($($deferredFiles.Count) locked item(s) deferred; kept uninstall.ps1 and .blood-install-manifest.json; close running plasma processes and re-run uninstall.ps1 to finish cleanup)."
     } else {
         $remainingEntries = @(Get-ChildItem -LiteralPath $resolvedRoot -Force -ErrorAction SilentlyContinue)
         if ($remainingEntries.Count -gt 0) {
-            Write-Host "Removed Blood-owned files from: $resolvedRoot (preserved non-owned user files)."
+            Write-Host "Removed Plasma-owned files from: $resolvedRoot (preserved non-owned user files)."
         } else {
-            Write-Host "Removed Blood-owned files from: $resolvedRoot (directory could not be removed; it may be in use as a working directory)."
+            Write-Host "Removed Plasma-owned files from: $resolvedRoot (directory could not be removed; it may be in use as a working directory)."
         }
     }
 

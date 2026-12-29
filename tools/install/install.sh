@@ -499,7 +499,7 @@ main() {
     ver=$(resolve_latest_version "$repo")
   fi
   ver=${ver#v}
-  is_semver "$ver" || die "invalid version '$ver': expected X.Y.Z-plasma.N (e.g. 0.0.25-plasma.1)"
+  is_semver "$ver" || die "invalid version '$ver': expected X.Y.Z-plasma.N (e.g. 0.0.26-plasma.1)"
 
   case "$ver" in
     *-plasma.*) program=plasma ;;

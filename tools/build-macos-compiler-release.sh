@@ -18,6 +18,9 @@ export LC_ALL COPYFILE_DISABLE
 umask 022
 
 die() { printf 'build-macos-compiler-release: %s\n' "$*" >&2; exit 1; }
+# macOS 27's codesign leaves bytes of a longer old signature after the new one, and release-check
+# refuses them, so the old signature goes first.
+sign() { codesign --remove-signature "$1" && codesign --force --sign - --timestamp=none "$1" && codesign --verify --strict "$1"; }
 step() { printf '== %s %s\n' "$(date +%T)" "$*"; }
 
 [ $# -eq 3 ] || die "usage: $0 <seed-blood-bin> <new-work-dir> <out-dir>"
@@ -65,8 +68,7 @@ unset BLOOD_PGO_USE
 otool -l "$stage/plasma" > "$work/blood.otool"
 if grep -q __llvm_prf_ "$work/blood.otool"; then die "the release compiler still has profiling code"; fi
 strip -x "$stage/plasma"
-codesign --force --sign - --timestamp=none "$stage/plasma"
-codesign --verify --strict "$stage/plasma"
+sign "$stage/plasma"
 got=$("$stage/plasma" --version | head -n 1)
 case $got in
     "plasma $version "*) ;;
@@ -85,8 +87,7 @@ printf 'Workspace { members: ["std", "pkg/binfmt", "pkg/tar", "apps/bdev"] }\n' 
 cd "$work/bdev"
 BLOOD_STD_STORE=0 BLOOD_CACHE_DIR="$work/bdev-db" "$stage/plasma" build bdev.main -o "$stage/plasma-dev"
 strip -x "$stage/plasma-dev"
-codesign --force --sign - --timestamp=none "$stage/plasma-dev"
-codesign --verify --strict "$stage/plasma-dev"
+sign "$stage/plasma-dev"
 chmod 0755 "$stage/plasma" "$stage/plasma-dev"
 
 step "packaging"

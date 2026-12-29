@@ -1312,7 +1312,7 @@ function Get-BloodVersionFromBanner {
     <#
     .SYNOPSIS
         Extracts the semantic version from the first line of 'plasma.exe --version'
-        output (for example 'plasma 0.0.25-plasma.1 (#199df3de, store vintage #c0ae8ad1)').
+        output (for example 'plasma 0.0.26-plasma.1 (#199df3de, store vintage #c0ae8ad1)').
         Returns $null when the banner does not carry a Blood version (such as the
         cross-arch PE verification placeholder or an unexpected line).
     #>
@@ -1561,7 +1561,7 @@ function Resolve-BloodStagedPayloadRoot {
             return $inner
         }
     }
-    throw "Invalid Blood archive layout: expected bin\plasma.exe at archive root."
+    throw "Invalid Plasma archive layout: expected bin\plasma.exe at archive root."
 }
 
 function Get-BloodPeMachine {
@@ -2385,7 +2385,7 @@ function Invoke-BloodInstall {
                 $expectedSha = Find-BloodArchiveChecksum -ChecksumsContent $checksumsText -ArchiveFileName $archiveFileName
                 if ([string]::IsNullOrWhiteSpace($expectedSha)) {
                     if ([string]::IsNullOrWhiteSpace($ArchiveUrl) -and $urls.ArchiveName -match '-windows-aarch64\.zip$') {
-                        throw "No Windows ARM64 archive is published for v$resolvedVersion; Blood for Windows is currently x86_64-only. Retry with -Arch x64."
+                        throw "No Windows ARM64 archive is published for v$resolvedVersion; Plasma for Windows is currently x86_64-only. Retry with -Arch x64."
                     }
                     if (-not [string]::IsNullOrWhiteSpace($ArchiveUrl)) {
                         throw "Checksums file does not include '$($urls.ArchiveName)'."
@@ -2462,7 +2462,7 @@ function Invoke-BloodInstall {
             throw "Staged archive missing share\blood\std-store."
         }
         if (-not (Test-BloodStdStoreK2Valid -StdStoreDir $stagedStdStore)) {
-            throw "Invalid Blood archive: share\blood\std-store is missing a non-empty K2 sysroot.k2 or sealed k2-std\<key>\std.pack."
+            throw "Invalid Plasma archive: share\blood\std-store is missing a non-empty K2 sysroot.k2 or sealed k2-std\<key>\std.pack."
         }
 
         # 4. Smoke-run staged plasma.exe --version (or verify PE32+ 0xAA64 header when cross-staging on x64)
@@ -2475,7 +2475,7 @@ function Invoke-BloodInstall {
         if (Test-BloodVersionUnresolved -Version $resolvedVersion) {
             $bannerVersion = Get-BloodVersionFromBanner -Banner $versionBanner
             if ([string]::IsNullOrWhiteSpace($bannerVersion)) {
-                throw "Could not determine Blood version from archive '$archiveFileName' or staged 'plasma.exe --version' output ('$versionBanner'). Pass -Version X.Y.Z."
+                throw "Could not determine Plasma version from archive '$archiveFileName' or staged 'plasma.exe --version' output ('$versionBanner'). Pass -Version X.Y.Z."
             }
             $resolvedVersion = $bannerVersion
         }
@@ -2970,7 +2970,7 @@ function Invoke-BloodInstall {
             if ($pathRes.Changed) {
                 Write-Host "Added '$pathToken' to user PATH (REG_EXPAND_SZ) and broadcast WM_SETTINGCHANGE."
             } else {
-                Write-Host "User PATH already contains Blood bin directory ($pathToken)."
+                Write-Host "User PATH already contains Plasma bin directory ($pathToken)."
             }
             if ($pathRes.ProcessChanged) {
                 Write-Host "Updated this session's PATH (`$env:Path) with '$liveBinDir'."

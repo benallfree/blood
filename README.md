@@ -6,13 +6,13 @@ is still Blood: the files, packages and `BLOOD_` settings keep their names, and 
 Everything below the line is Blood's own README, and its install commands install Blood without these changes. Plasma is
 not affiliated with or endorsed by the Blood project.
 
-## What it adds to Blood 0.0.25
+## What it adds to Blood 0.0.26
 
 | Branch | What it changes | In `main` |
 |---|---|---|
 | [`mod/bsqlite`](https://github.com/bloodhq/plasma/tree/mod/bsqlite) | [`pkg/bsqlite`](pkg/bsqlite/), the SQLite engine written in Blood, runs more of SQLite's SQL: recursive `WITH`, `RIGHT`, `FULL` and `NATURAL` joins, `UPDATE FROM`, `CREATE TABLE AS`, `VACUUM INTO`, indexes on expressions, full trigger bodies, JSON aggregates and more of FTS5. | Yes |
 | [`mod/embed`](https://github.com/bloodhq/plasma/tree/mod/embed) | `@embed` puts a file or a folder in the program at compile time, optionally compressed. [`std.embed.Mount`](std/embed_fs.blood) shows those files to code that reads through `std.sys.Fs`. | Yes |
-| [`mod/nrf52`](https://github.com/bloodhq/plasma/tree/mod/nrf52) | The compiler builds firmware for seven Nordic nRF52 chips. It has been tested in the QEMU emulator and has not run on a real chip. | No. It needs Blood code newer than 0.0.25 |
+| [`mod/nrf52`](https://github.com/bloodhq/plasma/tree/mod/nrf52) | The compiler builds firmware for seven Nordic nRF52 chips. It has been tested in the QEMU emulator and has not run on a real chip. | No. It needs Blood code newer than 0.0.26 |
 
 ## Install
 
@@ -41,9 +41,9 @@ Windows SDK.
 
 Plasma installs next to Blood without replacing it. It has its own command, toolchain folder (`~/.plasma`) and cache
 (`~/.cache/plasma`); on Windows both folders are in `%LOCALAPPDATA%\Plasma`. Where Blood's documentation or a compiler
-message says to run `blood`, run `plasma`. `plasma --version` prints a version such as `0.0.25-plasma.1`, and
+message says to run `blood`, run `plasma`. `plasma --version` prints a version such as `0.0.26-plasma.1`, and
 `plasma pkg add` fetches Blood's own packages from this repository at the same tag. A project whose `toolchain` is
-`0.0.25` runs on it unchanged.
+`0.0.26` runs on it unchanged.
 
 ## How it tracks Blood
 
@@ -53,7 +53,7 @@ message says to run `blood`, run `plasma`. `plasma --version` prints a version s
 - When Blood publishes a release, we merge it into each mod and test the mod, then merge the release and the mods
   into `main`. This text and Plasma's own release setup are changed on `main` itself.
 - We don't rebase or force-push `main` or the `mod/` branches, so a commit you depend on stays there.
-- A `main` that passed its tests gets a tag such as `v0.0.25-plasma.1`: the Blood release, then our own number.
+- A `main` that passed its tests gets a tag such as `v0.0.26-plasma.1`: the Blood release, then our own number.
   [`releases/plasma`](releases/plasma/README.md) has the release steps.
 
 ---

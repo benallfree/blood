@@ -101,7 +101,7 @@ test "blood new: CLI parse, NoStore policy, help/guide wiring, and no-project by
         assert (try parse_args(["new", "--workspace=1"], DRIVE_DEFAULT_DB, blood.diag.RenderFormat.Tty)) is Result.Err
         assert cli_usage().contains("new")
         let help_all = cli_help_all()
-        assert help_all.contains("blood new             [PATH] [--name PKG] [--lib | --workspace]")
+        assert help_all.contains("plasma new             [PATH] [--name PKG] [--lib | --workspace]")
         let vh = verb_help("new")
         assert vh.contains("[PATH] [--name PKG] [--lib | --workspace]") && vh.contains("--name=") && vh.contains("--lib") && vh.contains("--workspace")
         let g = guide_text()
@@ -689,7 +689,7 @@ test "blood new: --lib scaffolds entry-free manifest and pure lib.blood, checks 
 
         // Library next steps for POSIX, Windows, and ".".
         let here_lib = new_lib_next_steps(".", "my_lib", std.path.PathFlavor.Posix)
-        assert here_lib == "created Blood library 'my_lib' in .\n\nNext steps:\n  blood check\n  blood test\n"
+        assert here_lib == "created Blood library 'my_lib' in .\n\nNext steps:\n  plasma check\n  plasma test\n"
         let dash_posix = new_lib_next_steps("-lib", "my_lib", std.path.PathFlavor.Posix)
         assert dash_posix.contains("  cd -- '-lib'\n")
         let bracket_win = new_lib_next_steps("lib[1]", "my_lib", std.path.PathFlavor.Windows)

@@ -649,7 +649,7 @@ test "cli_parse: build --cdylib --emit-header, --emit-ir, --std-store and profil
     assert try { let _ = pa(["profile", "a.blood", "b.blood"])?; false } catch { e => e is CliError.ExtraOperand { .. } }
     assert cli_help_all().contains("--emit-header")
     assert has_flag_token(cli_help_all(), "--emit")
-    assert !has_flag_token(help_line_for_verb(cli_help_all(), "  blood build"), "--staticlib")
+    assert !has_flag_token(help_line_for_verb(cli_help_all(), "  plasma build"), "--staticlib")
 }
 
 test "cli_parse: --emit-header rejects missing or flag-like next token while keeping inline, dash, and prefixed paths" {
@@ -705,7 +705,7 @@ test "cli_parse: guide accepts optional non-empty topic, rejects empty topic and
     assert pa(["guide", "overview"])?.cmd is Command.Guide { topic: "overview" }
     assert pa(["guide", "list"])?.cmd is Command.Guide { topic: "list" }
     assert pa(["guide", "ownership"])?.cmd is Command.Guide { topic: "ownership" }
-    assert cli_usage().contains("blood guide list")
+    assert cli_usage().contains("plasma guide list")
     assert try { let _ = pa(["guide", ""])?; false } catch {
         CliError.BadOperand { verb: "guide", arg: "", want } => want.contains("'overview'") && want.contains("std") && want.contains("list")
         _ => ?
@@ -1497,7 +1497,7 @@ test "cli_parse: removed placeholder flags are absent from help and fail with Un
     let usage = cli_usage()
     let all = cli_help_all()
     for i in 0..VERB_SPECS.len() {
-        assert help_line_for_verb(all, "  blood ${VERB_SPECS[i].verb}") != ""
+        assert help_line_for_verb(all, "  plasma ${VERB_SPECS[i].verb}") != ""
     }
 
     // All 6 removed verb-local placeholder flags plus their 2 companion modifiers fail with UnknownFlag.
@@ -2719,8 +2719,8 @@ test "cli_parse: build --emit selects output kind, conflicts with legacy flags, 
     // `--emit` and `--export-rt` are advertised; internal/legacy flags stay parsed but are hidden from build's help.
     let bh = verb_help("build")
     let all = cli_help_all()
-    let build_line = help_line_for_verb(all, "  blood build")
-    let build_usage = help_line_for_verb(bh, "usage: blood build")
+    let build_line = help_line_for_verb(all, "  plasma build")
+    let build_usage = help_line_for_verb(bh, "usage: plasma build")
     let build_flags = help_line_for_verb(bh, "flags:")
     assert has_flag_token(bh, "--emit") && has_flag_token(all, "--emit")
     assert bh.contains("--emit exe|dylib|cdylib|staticlib|ir") && all.contains("--emit exe|dylib|cdylib|staticlib|ir")

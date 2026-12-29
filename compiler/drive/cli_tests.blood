@@ -95,7 +95,7 @@ test "guide: the primer advertises only live verbs, never one the parser refuses
 test "drive cli: --help names the usage header and guide, --help-all groups the rest" {
     let u = cli_usage()
     assert u.starts_with("usage: plasma [options] <verb> [args]\n")
-    assert u.contains("blood --help-all") && u.contains("blood guide")
+    assert u.contains("plasma --help-all") && u.contains("plasma guide")
     assert !u.contains("build-std-store")
     let all = cli_help_all()
     assert all.contains("Project & Packages") && all.contains("pkg") && all.contains("cache")
@@ -124,10 +124,10 @@ test "drive cli: end-to-end help and unknown command refusals" {
         let id = blood.emit.BinaryIdentity.from_hash(ct_gc_hash(502), "")?
 
         let help = drive_run_default(mut disk, ["--help"], "st", id.clone())
-        assert help.code == 0u8 && help.text.starts_with("usage: blood")
+        assert help.code == 0u8 && help.text.starts_with("usage: plasma")
 
         let all = drive_run_default(mut disk, ["--help-all"], "st", id.clone())
-        assert all.code == 0u8 && all.text.contains("Reference") && all.text.contains("blood guide")
+        assert all.code == 0u8 && all.text.contains("Reference") && all.text.contains("plasma guide")
         let help_all = drive_run_default(mut disk, ["help", "--all"], "st", id.clone())
         assert help_all.code == 0u8 && help_all.text == all.text
         let help_plain = drive_run_default(mut disk, ["help"], "st", id.clone())
@@ -136,7 +136,7 @@ test "drive cli: end-to-end help and unknown command refusals" {
         let help_json = drive_run_default(mut disk, ["--json", "help"], "st", id.clone())
         let help_json_want = "${blood.drive_core.json_obj([("ok", "true"), ("text", blood.drive_core.json_str(cli_usage()))])}\n"
         assert help_json.code == 0u8 && ct_valid_json(help_json.text) && help_json.text == help_json_want
-        assert help_json.text.starts_with("{\"ok\":true,\"text\":") && !help_json.text.contains("\"error\":") && help_json.text.contains("usage: blood")
+        assert help_json.text.starts_with("{\"ok\":true,\"text\":") && !help_json.text.contains("\"error\":") && help_json.text.contains("usage: plasma")
         let help_all_json = drive_run_default(mut disk, ["--json", "help", "--all"], "st", id.clone())
         let help_all_json_want = "${blood.drive_core.json_obj([("ok", "true"), ("text", blood.drive_core.json_str(cli_help_all()))])}\n"
         assert help_all_json.code == 0u8 && ct_valid_json(help_all_json.text) && help_all_json.text == help_all_json_want
@@ -2414,7 +2414,7 @@ test "drive cli: structured JSON errors, verb-scoped usage, and --format=json ea
         let js = drive_run_default(mut disk, ["test", "--bogus", "--json"], "st", id.clone())
         assert js.code == 2u8 && ct_valid_json(js.text)
         let want = "${blood.drive_core.json_obj([("ok", "false"), ("error", "\"unknown_flag\""), ("message", "\"unknown flag '--bogus'\""), ("verb", "\"test\""), ("flag", "\"--bogus\"")])}\n"
-        assert js.text == want && !js.text.contains("usage: blood")
+        assert js.text == want && !js.text.contains("usage: plasma")
 
         let fj = drive_run_default(mut disk, ["--format=json", "check", "--bogus"], "st", id.clone())
         assert fj.code == 2u8 && fj.text.contains("\"error\":\"unknown_flag\"") && fj.text.contains("\"verb\":\"check\"")

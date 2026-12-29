@@ -237,7 +237,7 @@ test "host_cache_validate_root_for and allowlists reject dangerous paths and str
 }
 
 test "host_cache_roots_for_env: matches emit/xdg defaults, deduplicates, and isolates overrides" {
-    // POSIX with XDG_CACHE_HOME set: all default roots share XDG_CACHE_HOME/blood.
+    // POSIX with XDG_CACHE_HOME set: all default roots share XDG_CACHE_HOME/plasma.
     let xdg_env = HostCacheEnv {
         flavor: std.path.PathFlavor.Posix,
         home: "/home/alice",
@@ -894,11 +894,11 @@ test "cli cache prune: parsing, --frozen guard, XDG/HOME roots, BLOOD_RT_NOCACHE
         assert auto_forb_rep.removed_entries == 1u64 && !(std.sys.Fs.exists(forb_k2) ?? true)
 
         // hc_resolve_roots_with_ctx probes aliases only on mismatched Posix alias-candidate pairs.
-        let res_ov_env = HostCacheEnv { home: "$raw_tmp/rh", obj_cache: "$raw_tmp_real/rx/blood/objs", xdg_cache_home: "$raw_tmp/rx" }
+        let res_ov_env = HostCacheEnv { home: "$raw_tmp/rh", obj_cache: "$raw_tmp_real/rx/plasma/objs", xdg_cache_home: "$raw_tmp/rx" }
         let res_ov_ctx = hc_ctx_new(move res_ov_env)
         let res_ov = hc_resolve_roots_with_ctx(mut res_ov_ctx, .Auto)
         assert res_ov.len() == 8u64 && res_ov[0u64].allow_objs
-        let res_merge_env = HostCacheEnv { home: "$raw_tmp/rh", obj_cache: "$raw_tmp_real/rx/blood/k2-std", xdg_cache_home: "$raw_tmp/rx" }
+        let res_merge_env = HostCacheEnv { home: "$raw_tmp/rh", obj_cache: "$raw_tmp_real/rx/plasma/k2-std", xdg_cache_home: "$raw_tmp/rx" }
         let res_merge_ctx = hc_ctx_new(move res_merge_env)
         let res_merge = hc_resolve_roots_with_ctx(mut res_merge_ctx, .Explicit)
         assert res_merge.len() == 14u64 && res_merge[0u64].allow_objs && res_merge[0u64].allow_k2_std
@@ -989,11 +989,11 @@ test "host_cache: OS ancestor aliases, auto-prune match normalization, and path 
         flavor: std.path.PathFlavor.Posix,
         home: "/home/alice",
         xdg_cache_home: "/tmp/x",
-        obj_cache: "/private/tmp/x/blood/k2-std",
+        obj_cache: "/private/tmp/x/plasma/k2-std",
     }
     assert hc_roots_for_env_with_aliases(merge_k2_env, .Explicit, none).len() == 15u64
     assert hc_roots_for_env_with_aliases(merge_k2_env, .Explicit, tmp_alias)
-        == expected_objs_merged_k2_roots("/tmp/x/blood", merge_k2_env.obj_cache)
+        == expected_objs_merged_k2_roots("/tmp/x/plasma", merge_k2_env.obj_cache)
     let ext_alias_env = HostCacheEnv {
         flavor: std.path.PathFlavor.Posix,
         home: "/home/alice",
@@ -4162,13 +4162,13 @@ test "cache prune: symlinked ancestor above root, XDG_CACHE_HOME, and HOME/.bloo
         blood.drive_core.ensure_cache_dir("$root/forb-target/objs")?
         let forb_target_obj = "$root/forb-target/objs/o${HC_HEX_1}.o"
         hc_test_write_sized(forb_target_obj, 64, 7)?
-        std.os.symlink("$root/forb-target", "$root/forb-base/blood")?
+        std.os.symlink("$root/forb-target", "$root/forb-base/plasma")?
         blood.drive_core.host_setenv("XDG_CACHE_HOME", "$root/forb-base")
-        blood.drive_core.host_setenv("TMPDIR", "$root/forb-base/blood")
+        blood.drive_core.host_setenv("TMPDIR", "$root/forb-base/plasma")
         let fb_cli = exec_cache(.Prune { max_gb: .Some(0), dry_run: false }, false, .Compact)
         assert fb_cli.code == 2 && fb_cli.text.contains("forbidden")
         let fb_ctx = hc_ctx_new(hc_current_env())
-        let fb_w = auto_prune_if_under_with_warning("$root/forb-base/blood/objs", .Bytes { limit: 0 }, now, mut fb_ctx)
+        let fb_w = auto_prune_if_under_with_warning("$root/forb-base/plasma/objs", .Bytes { limit: 0 }, now, mut fb_ctx)
         assert fb_w is .Some(w) && w.contains("forbidden")
         assert std.sys.Fs.exists(forb_target_obj)?
         blood.drive_core.host_setenv("XDG_CACHE_HOME", xdg)

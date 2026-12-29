@@ -311,7 +311,7 @@ test "update_handle_body skips missing host archive when current or newer than s
     provide { std.os.Libc } {
         let sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
         let url = "https://release.invalid"
-        let exe = "C:\\Blood\\bin\\blood.exe"
+        let exe = "C:\\Blood\\bin\\plasma.exe"
         let root = "C:\\Blood"
         let same_other = "{\"release\":{\"version\":\"0.0.22\",\"rollout_percent\":100,"
         same_other.push("\"targets\":{\"linux-x64\":{\"sha256\":\"$sha\"}}}}")
@@ -456,7 +456,7 @@ test "update_is_managed_install_for honors explicit POSIX and Windows path style
     assert update_win_install_root("\\\\?\\C:\\a/b\\toolchains\\v0.1.0\\blood.exe", "\\\\?\\C:\\a/b\\", "0.1.2") == Option.Some(("\\\\?\\C:\\a/b\\toolchains\\v0.1.2", true))
     assert update_win_install_root("C:..\\Blood\\toolchains\\v0.1.0\\blood.exe", "C:..\\Blood", "0.1.2") is Option.None
     assert update_win_install_root("C:\\Users\\dev\\Blood\\toolchains\\v0.1.0\\blood.exe", "", "0.1.2") is Option.None
-    assert update_win_install_root("C:\\Users\\dev\\Blood\\bin\\blood.exe", "", "0.1.2") == Option.Some(("C:\\Users\\dev\\Blood", false))
+    assert update_win_install_root("C:\\Users\\dev\\Blood\\bin\\plasma.exe", "", "0.1.2") == Option.Some(("C:\\Users\\dev\\Blood", false))
 }
 
 test "update_extract_etag_header parses case-insensitively and keeps the last valid ETag" {
@@ -531,7 +531,7 @@ test "toolchain_update_exec_with handles offline, 404, 304, paused rollout, and 
         assert cached_code == 0u8 && cached_out.contains("plasma 0.1.0 is up to date")
         let cached_log = upd_read("$ctrl/curl.log")?
         assert cached_log.contains("If-None-Match: \"etag-a\"")
-        assert cached_log.contains("blood/stable/0.1.0")
+        assert cached_log.contains("plasma/stable/0.1.0")
 
         upd_remove("$tc_root/update-stable.etag")
         let paused_manifest = "{\"release\":{\"version\":\"0.1.2\",\"rollout_percent\":0,\"targets\":{}}}"
@@ -768,7 +768,7 @@ test "toolchain_update_exec_with gates partial rollout cohorts locally without t
         assert !high_log.contains("root_")
         assert provide { std.sys.SystemFs } { (try std.sys.Fs.lstat("$root_high/update-stable.etag")).ok() is Option.None }
         let win_dispatch_tc_root = "C:\\Users\\dev\\AppData\\Local\\Blood\\"
-        let win_dispatch_exe = "c:\\users\\dev\\appdata\\local\\plasma\\toolchains\\v0.1.0\\bin\\blood.exe"
+        let win_dispatch_exe = "c:\\users\\dev\\appdata\\local\\blood\\toolchains\\v0.1.0\\bin\\blood.exe"
         upd_set_ctrl(ctrl.clone(), "200", manifest25.clone(), "ETag: \"etag-partial\"\r\n")?
         let (dispatch_hint_out, dispatch_hint_code) = toolchain_update_exec_with(false, false, "0.1.0", win_dispatch_exe, win_dispatch_tc_root, project, std.os.Os.Windows, std.os.CpuArch.X86_64)
         assert dispatch_hint_code == 0u8
@@ -875,7 +875,7 @@ test "toolchain_update_exec_with refuses unmanaged installs and prints Windows i
         host_setenv(TOOLCHAIN_REPO_ENV, "anomalyco/blood")
 
         upd_set_ctrl(ctrl.clone(), "200", manifest.clone(), "")?
-        let (ordinary_out, ordinary_code) = toolchain_update_exec_with(false, false, "0.1.0", "C:\\Users\\O'Brien\\AppData\\Local\\Programs\\Blood\\bin\\blood.exe", tc_root, project, std.os.Os.Windows, std.os.CpuArch.X86_64)
+        let (ordinary_out, ordinary_code) = toolchain_update_exec_with(false, false, "0.1.0", "C:\\Users\\O'Brien\\AppData\\Local\\Programs\\Blood\\bin\\plasma.exe", tc_root, project, std.os.Os.Windows, std.os.CpuArch.X86_64)
         assert ordinary_code == 0u8
         assert ordinary_out.contains("-InstallRoot 'C:\\Users\\O''Brien\\AppData\\Local\\Programs\\Blood'")
         assert !ordinary_out.contains("-NoPathUpdate")
@@ -883,14 +883,14 @@ test "toolchain_update_exec_with refuses unmanaged installs and prints Windows i
 
         let win_tc_root = "C:\\Users\\dev\\AppData\\Local\\Blood\\"
         upd_set_ctrl(ctrl.clone(), "200", manifest.clone(), "")?
-        let (dispatch_out, dispatch_code) = toolchain_update_exec_with(false, false, "0.1.0", "c:\\users\\dev\\appdata\\local\\plasma\\toolchains\\v0.1.0\\bin\\blood.exe", win_tc_root, project, std.os.Os.Windows, std.os.CpuArch.X86_64)
+        let (dispatch_out, dispatch_code) = toolchain_update_exec_with(false, false, "0.1.0", "c:\\users\\dev\\appdata\\local\\blood\\toolchains\\v0.1.0\\bin\\blood.exe", win_tc_root, project, std.os.Os.Windows, std.os.CpuArch.X86_64)
         assert dispatch_code == 0u8
         assert dispatch_out.contains("-Version '0.1.2' -Repo 'anomalyco/blood' -ExpectedSha256 '$h_win' -InstallRoot 'C:\\Users\\dev\\AppData\\Local\\Blood\\toolchains\\v0.1.2' -NoPathUpdate")
         assert dispatch_out.contains("Then activate it in PowerShell 7 with:\n  $$env:BLOOD_TOOLCHAIN = '0.1.2'\n(Or pin a project with: plasma toolchain use 0.1.2)\n")
         assert !dispatch_out.contains("plasma toolchain default")
 
         upd_set_ctrl(ctrl.clone(), "200", manifest.clone(), "")?
-        let (drive_root_out, drive_root_code) = toolchain_update_exec_with(false, false, "0.1.0", "C:\\bin\\blood.exe", tc_root, project, std.os.Os.Windows, std.os.CpuArch.X86_64)
+        let (drive_root_out, drive_root_code) = toolchain_update_exec_with(false, false, "0.1.0", "C:\\bin\\plasma.exe", tc_root, project, std.os.Os.Windows, std.os.CpuArch.X86_64)
         assert drive_root_code == 0u8
         assert !drive_root_out.contains("-InstallRoot")
 
@@ -918,12 +918,12 @@ test "toolchain_update_exec_with refuses unmanaged installs and prints Windows i
         assert newline_tc_out.contains("install path contains unsafe characters for PowerShell command")
 
         upd_set_ctrl(ctrl.clone(), "200", manifest.clone(), "")?
-        let (ctrl_out, ctrl_code) = toolchain_update_exec_with(false, false, "0.1.0", "C:\\Users\\bad\n;whoami\\bin\\blood.exe", tc_root, project, std.os.Os.Windows, std.os.CpuArch.X86_64)
+        let (ctrl_out, ctrl_code) = toolchain_update_exec_with(false, false, "0.1.0", "C:\\Users\\bad\n;whoami\\bin\\plasma.exe", tc_root, project, std.os.Os.Windows, std.os.CpuArch.X86_64)
         assert ctrl_code == 2u8
         assert ctrl_out.contains("install path contains unsafe characters for PowerShell command")
 
         upd_set_ctrl(ctrl.clone(), "200", manifest.clone(), "")?
-        let (curly_out, curly_code) = toolchain_update_exec_with(false, false, "0.1.0", "C:\\Users\\bad\u{2019}\\bin\\blood.exe", tc_root, project, std.os.Os.Windows, std.os.CpuArch.X86_64)
+        let (curly_out, curly_code) = toolchain_update_exec_with(false, false, "0.1.0", "C:\\Users\\bad\u{2019}\\bin\\plasma.exe", tc_root, project, std.os.Os.Windows, std.os.CpuArch.X86_64)
         assert curly_code == 2u8
         assert curly_out.contains("install path contains unsafe characters for PowerShell command")
     }
@@ -1012,7 +1012,7 @@ test "toolchain_update_exec_with rejects SHA-256 mismatch and installs a verifie
         assert upd_read("$tc_root/update-stable.etag")? == "0.1.2 https://release.invalid \"etag-success\"\n"
         assert upd_read("$project/workspace.blood")? == ws_before
         let ok_log = upd_read("$ctrl/curl.log")?
-        assert ok_log.contains("blood/stable/0.1.0")
+        assert ok_log.contains("plasma/stable/0.1.0")
         assert ok_log.contains("https://release.invalid/plasma/cli/stable.json")
         assert !ok_log.contains("rollout_bucket")
         assert !ok_log.contains("?")
@@ -1317,7 +1317,7 @@ test "driveUpdateC64C67" {
         assert !hint_out.contains("\n\n")
 
         // Non-dispatcher Windows and POSIX partial-rollout hints omit activation guidance.
-        let (win_standalone_out, win_standalone_code) = update_handle_body(false, "0.1.0", "C:\\Blood\\bin\\blood.exe", win_root, "https://release.invalid", ".", std.os.Os.Windows, "windows-x64", partial_manifest, Option<str>.None)
+        let (win_standalone_out, win_standalone_code) = update_handle_body(false, "0.1.0", "C:\\Blood\\bin\\plasma.exe", win_root, "https://release.invalid", ".", std.os.Os.Windows, "windows-x64", partial_manifest, Option<str>.None)
         assert win_standalone_code == 0u8
         assert win_standalone_out.contains("rolling out (25%)")
         assert win_standalone_out.contains("install.ps1")
@@ -1364,20 +1364,20 @@ test "driveUpdateC64C67" {
         assert update_is_managed_install_for(PathStyle.Windows, "\\\\?\\C:\\Blood\\toolchains\\v0.1.0\\blood.exe", "\\\\?\\c:\\blood")
 
         // Standalone Windows install root keeps verbatim literal segments and rejects traversal.
-        assert update_win_install_root("\\\\?\\C:\\a/b\\bin\\blood.exe", "", "0.1.2") == Option.Some(("\\\\?\\C:\\a/b", false))
-        assert update_win_install_root("\\\\?\\C:\\evil/bin/blood.exe", "", "0.1.2") is Option.None
-        assert update_win_install_root("\\\\?\\C:\\a\\..\\b\\bin\\blood.exe", "", "0.1.2") is Option.None
-        assert update_win_install_root("C:/Blood/bin/blood.exe", "", "0.1.2") == Option.Some(("C:\\Blood", false))
-        assert update_win_install_root("\\\\?\\C:\\a/../b\\bin\\blood.exe", "", "0.1.2") == Option.Some(("\\\\?\\C:\\a/../b", false))
-        assert update_win_install_root("\\\\?\\C:\\a/\\bin\\blood.exe", "", "0.1.2") == Option.Some(("\\\\?\\C:\\a/", false))
-        assert update_win_install_root("C:\\bin\\blood.exe", "", "0.1.2") is Option.None
-        assert update_win_install_root("\\\\?\\C:\\bin\\blood.exe", "", "0.1.2") is Option.None
-        assert update_win_install_root("\\\\srv\\share\\bin\\blood.exe", "", "0.1.2") is Option.None
-        assert update_win_install_root("\\\\?\\UNC\\srv\\share\\bin\\blood.exe", "", "0.1.2") is Option.None
-        assert update_win_install_root("///bin/blood.exe", "", "0.1.2") is Option.None
-        assert update_win_install_root("\\\\\\bin\\blood.exe", "", "0.1.2") is Option.None
-        assert update_win_install_root("////bin/blood.exe", "", "0.1.2") is Option.None
-        assert update_win_install_root("\\\\\\\\bin\\blood.exe", "", "0.1.2") is Option.None
+        assert update_win_install_root("\\\\?\\C:\\a/b\\bin\\plasma.exe", "", "0.1.2") == Option.Some(("\\\\?\\C:\\a/b", false))
+        assert update_win_install_root("\\\\?\\C:\\evil/bin/plasma.exe", "", "0.1.2") is Option.None
+        assert update_win_install_root("\\\\?\\C:\\a\\..\\b\\bin\\plasma.exe", "", "0.1.2") is Option.None
+        assert update_win_install_root("C:/Blood/bin/plasma.exe", "", "0.1.2") == Option.Some(("C:\\Blood", false))
+        assert update_win_install_root("\\\\?\\C:\\a/../b\\bin\\plasma.exe", "", "0.1.2") == Option.Some(("\\\\?\\C:\\a/../b", false))
+        assert update_win_install_root("\\\\?\\C:\\a/\\bin\\plasma.exe", "", "0.1.2") == Option.Some(("\\\\?\\C:\\a/", false))
+        assert update_win_install_root("C:\\bin\\plasma.exe", "", "0.1.2") is Option.None
+        assert update_win_install_root("\\\\?\\C:\\bin\\plasma.exe", "", "0.1.2") is Option.None
+        assert update_win_install_root("\\\\srv\\share\\bin\\plasma.exe", "", "0.1.2") is Option.None
+        assert update_win_install_root("\\\\?\\UNC\\srv\\share\\bin\\plasma.exe", "", "0.1.2") is Option.None
+        assert update_win_install_root("///bin/plasma.exe", "", "0.1.2") is Option.None
+        assert update_win_install_root("\\\\\\bin\\plasma.exe", "", "0.1.2") is Option.None
+        assert update_win_install_root("////bin/plasma.exe", "", "0.1.2") is Option.None
+        assert update_win_install_root("\\\\\\\\bin\\plasma.exe", "", "0.1.2") is Option.None
 
         // Windows verbatim roots join manifest control files and UPGRADE.md with backslashes.
         let (win_headers, win_body) = update_manifest_paths_for("\\\\?\\C:\\tmp\\blood-upd", PathStyle.Windows)
@@ -1520,7 +1520,7 @@ test "update upgrade guidance: skipped-release notes, nofollow release docs, and
         assert adj_code == 1u8 && !adj_out.contains("Older release notes:")
         let (skip_out, skip_code) = update_handle_body(true, "0.0.20", "", tc, "https://release.invalid", root, .Linux, "linux-x64", m22, .None)
         assert skip_code == 1u8 && skip_out.contains("Older release notes: https://github.com/anomalyco/blood/releases (notes above cover only v0.0.22)\n")
-        let (win_out, win_code) = update_handle_body(false, "0.0.20", "C:\\Blood\\bin\\blood.exe", "C:\\Blood", "https://release.invalid", root, .Windows, "windows-x64", m22, .None)
+        let (win_out, win_code) = update_handle_body(false, "0.0.20", "C:\\Blood\\bin\\plasma.exe", "C:\\Blood", "https://release.invalid", root, .Windows, "windows-x64", m22, .None)
         assert win_code == 0u8 && win_out.contains("Older release notes: https://github.com/anomalyco/blood/releases (notes above cover only v0.0.22)\n")
     }
 }
@@ -1612,27 +1612,27 @@ test "update_handle_body downgrade hint names install.ps1 on Windows" {
 }
 
 test "update_parse_win_install_path_update honors explicit false and defaults otherwise" {
-    let ok_false = "{\"product\":\"blood\",\"path_updated\":false}"
+    let ok_false = "{\"product\":\"plasma\",\"path_updated\":false}"
     assert update_parse_win_install_path_update(ok_false) == .Skip
-    let ok_true = "{\"product\":\"blood\",\"path_updated\":true}"
+    let ok_true = "{\"product\":\"plasma\",\"path_updated\":true}"
     assert update_parse_win_install_path_update(ok_true) == .Default
     assert update_parse_win_install_path_update("{\"path_updated\":false}") == .Default
     let wrong_prod = "{\"product\":\"other\",\"path_updated\":false}"
     assert update_parse_win_install_path_update(wrong_prod) == .Default
     let defaults = [
         "{}",
-        "{\"product\":\"blood\",\"path_updated\":null}",
-        "{\"product\":\"blood\",\"path_updated\":\"false\"}",
-        "{\"product\":\"blood\",\"path_updated\":0}",
+        "{\"product\":\"plasma\",\"path_updated\":null}",
+        "{\"product\":\"plasma\",\"path_updated\":\"false\"}",
+        "{\"product\":\"plasma\",\"path_updated\":0}",
         "{\"product\":1,\"path_updated\":false}",
         "{not json",
         "[]",
-        "{\"product\":\"blood\",\"path_updated\":false,\"path_updated\":true}",
+        "{\"product\":\"plasma\",\"path_updated\":false,\"path_updated\":true}",
     ]
     for raw in defaults {
         assert update_parse_win_install_path_update(raw) == .Default
     }
-    let last_false = "{\"product\":\"blood\",\"path_updated\":true,\"path_updated\":false}"
+    let last_false = "{\"product\":\"plasma\",\"path_updated\":true,\"path_updated\":false}"
     assert update_parse_win_install_path_update(last_false) == .Skip
 }
 
@@ -1656,11 +1656,11 @@ test "update Windows install guidance preserves -NoPathUpdate from install manif
         upd_mkdir(dir_none)?
         upd_mkdir(join_root_rel(dir_is_dir, manifest_name))?
         upd_mkdir(dir_big)?
-        let skip_json = "{\"product\":\"blood\",\"path_updated\":false}\n"
-        let keep_json = "{\"product\":\"blood\",\"path_updated\":true}\n"
+        let skip_json = "{\"product\":\"plasma\",\"path_updated\":false}\n"
+        let keep_json = "{\"product\":\"plasma\",\"path_updated\":true}\n"
         upd_write(join_root_rel(dir_skip, manifest_name), skip_json)?
         upd_write(join_root_rel(dir_keep, manifest_name), keep_json)?
-        let big_prefix = std.bytes.of_str("{\"product\":\"blood\",\"path_updated\":false}")
+        let big_prefix = std.bytes.of_str("{\"product\":\"plasma\",\"path_updated\":false}")
         let big_bytes: Vec<u8> = Vec.filled(UPDATE_MAX_MANIFEST_BYTES + 1, ' ')
         for i in 0..big_prefix.len() {
             big_bytes[i] = big_prefix[i]
@@ -1710,7 +1710,7 @@ test "update Windows install guidance preserves -NoPathUpdate from install manif
             let win_keep = dir_keep.replace("/", "\\")
             let win_none = dir_none.replace("/", "\\")
             let .Ok(out_skip) = update_win_install_instructions(
-                "0.0.21", "anomalyco/blood", h_win, "$win_skip\\bin\\blood.exe", "",
+                "0.0.21", "anomalyco/blood", h_win, "$win_skip\\bin\\plasma.exe", "",
             ) else {
                 assert false
                 return
@@ -1728,7 +1728,7 @@ test "update Windows install guidance preserves -NoPathUpdate from install manif
             }
             if alt_skip != "" {
                 let .Ok(out_alt) = update_win_install_instructions(
-                    "0.0.21", "anomalyco/blood", h_win, "$alt_skip\\bin\\blood.exe", "",
+                    "0.0.21", "anomalyco/blood", h_win, "$alt_skip\\bin\\plasma.exe", "",
                 ) else {
                     assert false
                     return
@@ -1736,7 +1736,7 @@ test "update Windows install guidance preserves -NoPathUpdate from install manif
                 assert out_alt.contains("-InstallRoot '$alt_skip' -NoPathUpdate")
             }
             let .Ok(out_keep) = update_win_install_instructions(
-                "0.0.21", "anomalyco/blood", h_win, "$win_keep\\bin\\blood.exe", "",
+                "0.0.21", "anomalyco/blood", h_win, "$win_keep\\bin\\plasma.exe", "",
             ) else {
                 assert false
                 return
@@ -1744,7 +1744,7 @@ test "update Windows install guidance preserves -NoPathUpdate from install manif
             assert out_keep.contains("-InstallRoot '$win_keep'")
             assert !out_keep.contains("-NoPathUpdate")
             let .Ok(out_none) = update_win_install_instructions(
-                "0.0.21", "anomalyco/blood", h_win, "$win_none\\bin\\blood.exe", "",
+                "0.0.21", "anomalyco/blood", h_win, "$win_none\\bin\\plasma.exe", "",
             ) else {
                 assert false
                 return
