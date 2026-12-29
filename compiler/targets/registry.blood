@@ -1,7 +1,8 @@
 /// The targets built into the compiler, and the one place that lists them.
 namespace compiler;
 
-/// The definition of `s`. A new target adds its file under `compiler/targets/` and a line here.
+/// The definition of `s`. A new target adds its file under `compiler/targets/builtin/` and a line
+/// here.
 @budget(max_heap_allocs: 0)
 pub fn TargetSpec.definition(s: TargetSpec) -> TargetDefinition {
     match s {
@@ -36,9 +37,11 @@ pub fn compiler.target_definition(t: LlvmTarget) -> TargetDefinition { TargetSpe
 pub fn TargetSpec.hooks(s: TargetSpec) -> TargetHooks {
     match s {
         .Darwin => apple_hooks(),
-        .Linux { arch, .. } => linux_hooks(arch),
+        .Linux { arch: .X86_64, .. } => linux_x64_hooks(),
+        .Linux { arch: .Aarch64, .. } => linux_arm64_hooks(),
         .Windows => windows_hooks(),
-        .Android => android_hooks(),
-        .Wasm32(env) => wasm_hooks(env),
+        .Android => android_arm64_hooks(),
+        .Wasm32(.Freestanding) => wasm32_unknown_hooks(),
+        .Wasm32(.WasiP1) => wasm32_wasi_hooks(),
     }
 }

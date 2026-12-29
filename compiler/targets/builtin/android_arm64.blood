@@ -1,9 +1,5 @@
-/// Android on arm64: Linux's kernel with Bionic as the C library.
+/// Android on arm64.
 namespace compiler;
-
-pub const SYSTEM_ANDROID: TargetSystem = TargetSystem {
-    os: .Android, env: .Android, errno: .BionicErrno, nonlazy_c_calls: false, ..SYSTEM_LINUX_GNU
-}
 
 pub const TARGET_ANDROID_ARM64: TargetDefinition = TargetDefinition {
     target: .Aarch64Android,
@@ -30,6 +26,6 @@ priv fn android_futex_wake_all(mut out: str) {
     push_futex_syscall_wake_all(mut out, DECL_ANDROID_SYSCALL_LINE, "98")
 }
 
-pub fn android_hooks() -> TargetHooks {
+pub fn android_arm64_hooks() -> TargetHooks {
     TargetHooks { futex_wake_all: android_futex_wake_all, freestanding_runtime: .None }
 }

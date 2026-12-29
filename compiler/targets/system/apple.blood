@@ -1,0 +1,38 @@
+/// Apple's systems. The app platforms, each device and simulator, share everything but their name with
+/// macOS.
+namespace compiler;
+
+priv const DARWIN_O_CREAT: i32 = 512
+priv const DARWIN_O_EXCL: i32 = 2048
+priv const DARWIN_O_CLOEXEC: i32 = 16777216
+/// Darwin's flags for creating a file that must not exist, without `O_NOFOLLOW`, whose value depends
+/// on the CPU.
+pub const DARWIN_CREATE_NEW: i32 = std.os.O_WRONLY | DARWIN_O_CREAT | DARWIN_O_EXCL | DARWIN_O_CLOEXEC
+
+pub const SYSTEM_MACOS: TargetSystem = TargetSystem {
+    os: .MacOs, env: .Darwin, obj_format: .MachO, weak_strategy: .MachOWeak,
+    blame_section: .MachOText, errno: .DarwinError, nonlazy_c_calls: false,
+}
+pub const SYSTEM_IOS: TargetSystem = TargetSystem { os: .Ios, ..SYSTEM_MACOS }
+pub const SYSTEM_IOS_SIMULATOR: TargetSystem = TargetSystem { os: .IosSimulator, ..SYSTEM_MACOS }
+pub const SYSTEM_MAC_CATALYST: TargetSystem = TargetSystem { os: .MacCatalyst, ..SYSTEM_MACOS }
+pub const SYSTEM_TVOS: TargetSystem = TargetSystem { os: .Tvos, ..SYSTEM_MACOS }
+pub const SYSTEM_TVOS_SIMULATOR: TargetSystem = TargetSystem { os: .TvosSimulator, ..SYSTEM_MACOS }
+pub const SYSTEM_VISIONOS: TargetSystem = TargetSystem { os: .VisionOs, ..SYSTEM_MACOS }
+pub const SYSTEM_VISIONOS_SIMULATOR: TargetSystem = TargetSystem { os: .VisionOsSimulator, ..SYSTEM_MACOS }
+pub const SYSTEM_WATCHOS: TargetSystem = TargetSystem { os: .WatchOs, ..SYSTEM_MACOS }
+pub const SYSTEM_WATCHOS_SIMULATOR: TargetSystem = TargetSystem { os: .WatchOsSimulator, ..SYSTEM_MACOS }
+
+priv const DECL_OS_SYNC_WAKE_ALL_LINE: str = base_c_decl_line("os_sync_wake_by_address_all", PtrWidth.B64)
+
+priv fn apple_futex_wake_all(mut out: str) {
+    out.push(DECL_OS_SYNC_WAKE_ALL_LINE)
+    out.push("\ndefine internal void @__blood_futex_wake_all(i64 %a) cold noinline #0 {\n")
+    out.push("entry:\n  %p = inttoptr i64 %a to ptr\n")
+    out.push("  %r = call i32 @os_sync_wake_by_address_all(ptr %p, i64 4, i32 0)\n")
+    out.push("  ret void\n}\n\n")
+}
+
+pub fn apple_hooks() -> TargetHooks {
+    TargetHooks { futex_wake_all: apple_futex_wake_all, freestanding_runtime: .None }
+}

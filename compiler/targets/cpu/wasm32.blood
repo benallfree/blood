@@ -1,0 +1,4 @@
+/// WebAssembly with 32-bit pointers.
+namespace compiler;
+
+pub const CPU_WASM32: TargetCpu = TargetCpu { arch: .Wasm32, ptr_width: .B32, endian: .Little }

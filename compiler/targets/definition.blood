@@ -6,6 +6,9 @@
 /// may itself be the base of the next, so there is no fixed number of layers. The compiler reads
 /// only the finished record.
 ///
+/// `cpu/` and `system/` hold the layers, which can't be built for on their own. `builtin/` holds the
+/// targets, each naming the layers it uses.
+///
 /// Definitions are constants and hold no functions. What a target does, rather than what it is,
 /// goes in `compiler/targets/hooks.blood`.
 namespace compiler;
@@ -78,10 +81,6 @@ pub fn TargetDefinition.profile(d: TargetDefinition) -> TargetProfile {
         blame_section: d.system.blame_section, errno: d.system.errno, endian: d.cpu.endian,
     }
 }
-
-pub const CPU_ARM64: TargetCpu = TargetCpu { arch: .Aarch64, ptr_width: .B64, endian: .Little }
-pub const CPU_X64: TargetCpu = TargetCpu { arch: .X86_64, ptr_width: .B64, endian: .Little }
-pub const CPU_WASM32: TargetCpu = TargetCpu { arch: .Wasm32, ptr_width: .B32, endian: .Little }
 
 /// `setjmp` on a Unix C library or WebAssembly: one argument, restored with `_longjmp`. 256 bytes
 /// cover Bionic arm64 (256), glibc x86-64 (200), Darwin arm64 (192) and x86-64 (148), and

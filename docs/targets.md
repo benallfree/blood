@@ -1,8 +1,8 @@
 # Build targets
 
 Pass a short name or an LLVM triple to `--target` on `blood build`, `blood run` or `blood profile`.
-Each target is defined in [`compiler/targets/`](../compiler/targets/registry.blood), one file per
-platform.
+Each target is defined in `compiler/targets/builtin/` and listed in
+[`registry.blood`](../compiler/targets/registry.blood).
 
 ## Supported targets
 

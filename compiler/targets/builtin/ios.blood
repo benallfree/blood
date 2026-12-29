@@ -1,0 +1,14 @@
+/// iOS on arm64, device and simulator.
+/// A device build takes the toolchain's generic CPU. The simulator runs on the Mac and takes its CPU
+/// flag.
+namespace compiler;
+
+pub const TARGET_IOS: TargetDefinition = TargetDefinition {
+    target: .Aarch64Ios, name: .Some("ios-arm64"), triple: "arm64-apple-ios17.4",
+    system: SYSTEM_IOS, cpu_flag: .None, ..TARGET_MACOS_ARM64
+}
+
+pub const TARGET_IOS_SIMULATOR: TargetDefinition = TargetDefinition {
+    target: .Aarch64IosSimulator, name: .Some("ios-sim-arm64"), triple: "arm64-apple-ios17.4-simulator",
+    system: SYSTEM_IOS_SIMULATOR, ..TARGET_MACOS_ARM64
+}

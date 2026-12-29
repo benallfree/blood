@@ -1,0 +1,16 @@
+/// The hosts of a WebAssembly module: none at all, or WASI preview 1.
+namespace compiler;
+
+/// A module that brings its own runtime and expects nothing from the host.
+pub const SYSTEM_WASM_FREESTANDING: TargetSystem = TargetSystem {
+    os: .Unknown, env: .Wasm, obj_format: .Wasm, weak_strategy: .WasmWeak,
+    blame_section: .Omitted, errno: .FreestandingStub, nonlazy_c_calls: false,
+}
+pub const SYSTEM_WASI: TargetSystem = TargetSystem {
+    os: .Wasi, blame_section: .DotBloodBlame, errno: .WasiWeakLocation, ..SYSTEM_WASM_FREESTANDING
+}
+
+/// One thread runs, so there is never another to wake.
+pub fn wasm_futex_wake_all(mut out: str) {
+    out.push("define internal void @__blood_futex_wake_all(i64 %a) cold noinline #0 {\nentry:\n  ret void\n}\n\n")
+}

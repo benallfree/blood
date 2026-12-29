@@ -1,0 +1,23 @@
+/// Linux's kernel with glibc or musl.
+namespace compiler;
+
+priv const LINUX_O_CREAT: i32 = 64
+priv const LINUX_O_EXCL: i32 = 128
+priv const LINUX_O_CLOEXEC: i32 = 524288
+/// Linux's flags for creating a file that must not exist, without `O_NOFOLLOW`, whose value depends
+/// on the CPU.
+pub const LINUX_CREATE_NEW: i32 = std.os.O_WRONLY | LINUX_O_CREAT | LINUX_O_EXCL | LINUX_O_CLOEXEC
+
+pub const SYSTEM_LINUX_GNU: TargetSystem = TargetSystem {
+    os: .Linux, env: .Gnu, obj_format: .Elf, weak_strategy: .ElfComdat,
+    blame_section: .DotBloodBlame, errno: .GlibcLocation, nonlazy_c_calls: true,
+}
+pub const SYSTEM_LINUX_MUSL: TargetSystem = TargetSystem { env: .Musl, ..SYSTEM_LINUX_GNU }
+
+/// `setjmp` with declarations that skip the PLT, as every other C function on Linux has.
+pub const SETJMP_LINUX: TargetSetjmpAbi = TargetSetjmpAbi {
+    setjmp_decl: DECL_UNIX_SETJMP_NONLAZY, longjmp_decl: DECL_UNIX_LONGJMP_NONLAZY, ..SETJMP_UNIX
+}
+
+/// Declares `syscall` for the futex hooks.
+pub const DECL_LINUX_SYSCALL_LINE: str = base_c_decl_line_nonlazy("syscall")

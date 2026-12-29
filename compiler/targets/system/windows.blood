@@ -1,0 +1,18 @@
+/// Windows with the MSVC runtime.
+namespace compiler;
+
+pub const SYSTEM_WINDOWS: TargetSystem = TargetSystem {
+    os: .Windows, env: .Msvc, obj_format: .Coff, weak_strategy: .CoffComdat,
+    blame_section: .Omitted, errno: .MsvcErrno, nonlazy_c_calls: false,
+}
+
+priv const DECL_WAKE_BY_ADDRESS_ALL_LINE: str = base_c_decl_line("WakeByAddressAll", PtrWidth.B64)
+
+priv fn windows_futex_wake_all(mut out: str) {
+    out.push(DECL_WAKE_BY_ADDRESS_ALL_LINE)
+    out.push("\ndefine internal void @__blood_futex_wake_all(i64 %a) cold noinline #0 {\nentry:\n  %p = inttoptr i64 %a to ptr\n  call void @WakeByAddressAll(ptr %p)\n  ret void\n}\n\n")
+}
+
+pub fn windows_hooks() -> TargetHooks {
+    TargetHooks { futex_wake_all: windows_futex_wake_all, freestanding_runtime: .None }
+}

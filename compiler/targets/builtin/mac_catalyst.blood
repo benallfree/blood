@@ -1,0 +1,7 @@
+/// iOS apps on macOS (Mac Catalyst), on arm64.
+namespace compiler;
+
+pub const TARGET_MAC_CATALYST: TargetDefinition = TargetDefinition {
+    target: .Aarch64MacCatalyst, name: .Some("maccatalyst-arm64"), triple: "arm64-apple-ios17.4-macabi",
+    system: SYSTEM_MAC_CATALYST, ..TARGET_MACOS_ARM64
+}

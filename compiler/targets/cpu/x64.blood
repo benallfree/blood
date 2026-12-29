@@ -1,0 +1,4 @@
+/// x86-64.
+namespace compiler;
+
+pub const CPU_X64: TargetCpu = TargetCpu { arch: .X86_64, ptr_width: .B64, endian: .Little }

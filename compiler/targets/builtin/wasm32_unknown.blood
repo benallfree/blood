@@ -1,0 +1,22 @@
+/// WebAssembly with no host. The module carries its own runtime.
+namespace compiler;
+
+pub const TARGET_WASM32_UNKNOWN: TargetDefinition = TargetDefinition {
+    target: .Wasm32Unknown,
+    name: .Some("wasm32-unknown"),
+    triple: "wasm32-unknown-unknown",
+    cpu: CPU_WASM32,
+    system: SYSTEM_WASM_FREESTANDING,
+    c_abi: .Wasm32, c_narrow_int_ext: .SignZeroExt, c_bool_ext: .ZeroExt,
+    data_layout: "e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-i128:128-n32:64-S128-ni:1:10:20",
+    cpu_flag: .Some("-msimd128"),
+    crash_layout: .None,
+    setjmp: SETJMP_UNIX,
+    create_new_open_flags: .None,
+}
+
+priv fn wasm_freestanding_runtime(rt: RtInput) -> Result<str, BodyGap> { try rt.emit_wasm_rt_ir() }
+
+pub fn wasm32_unknown_hooks() -> TargetHooks {
+    TargetHooks { futex_wake_all: wasm_futex_wake_all, freestanding_runtime: .Some(wasm_freestanding_runtime) }
+}
