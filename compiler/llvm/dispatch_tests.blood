@@ -1,0 +1,71 @@
+namespace compiler
+
+/// An interpreter loop: block 0 enters it, block 1 is its `while true`, block 2 loads the opcode and
+/// switches on it, blocks 3..`arms + 3` go back to block 1 and the last one returns. With `shared`, an arm reads the
+/// head's register. The result is the function's body and the module's other records.
+priv fn dispatch_ir(cases: u64, arms: u64, shared: bool, steps: StepCount) -> (str, str) fails { BodyGap } {
+    let m = empty_module()
+    m.refs = [tcallee(0x7F01)]
+    m.types = [ty_scalar(BirScalar.U8), BirTypeNode.Bool]
+    let slots: Vec<BirSlot> = [jt_test_slot(0, "op", 0, .ParamValue), jt_test_slot(1, "out", 0, .Local)]
+    let params: Vec<BirParam> = [BirParam { name: "op", slot: 0, ty: 0, convention: .Read }]
+    let end = (arms + 3).to_u32()
+    let table: Vec<BirSwitchCase> = [BirSwitchCase { case: i, block: (3 + i % arms).to_u32() } for i in 0u64..cases]
+    let blocks: Vec<BirBlock> = [
+        quiet_block(0, [], BirTerminator.Jump { target: 1 }),
+        quiet_block(1, [quiet_inst(BirOp.Const { dst: 2, value: BirLiteral.Bool { value: true } })], BirTerminator.Branch { cond: 2, then_bb: 2, else_bb: end, weights: Option.None }),
+        quiet_block(2, [jt_load(0, 0)], BirTerminator.Switch { discr: 0, discr_ty: .U8, cases: table, default_bb: end }),
+    ]
+    for i in 0u64..arms {
+        let insts: Vec<BirInst> = if shared && i == 0 { [jt_store(1, 0)] } else { [] }
+        blocks.push(quiet_block((3 + i).to_u32(), insts, BirTerminator.Jump { target: 1 }))
+    }
+    blocks.push(jt_test_ret_block(end, 1, 0))
+    let w = jt_wrap_fn(m, params, slots, [0, 0, 1], blocks)
+    let f = w.functions[0].function.clone()
+    let memo = emit_memo(w)
+    let abi = for_function(w, mut memo.abi, f)
+    let ops = body_ops(f)
+    let own = match move f.counted { Option.Some(value) => value, Option.None => fail BodyGap { reason: "missing ownership" } }
+    f.counted = Option<FnOwnership>.None
+    let e = Emit { memo, md: module_metadata(false), traps: trap_table(), glue: Vec.new(), flags: unit_flags(), bounds: BoundsPolicy.Checked }
+    let run = FnEmit {
+        ctx: FnCtx { f: move f, target: LlvmTarget.Aarch64MacOs, abi, ownership: move own, strings: static_strings() },
+        key: tsym(0x7F01),
+        steps,
+        ops,
+        scan: check_scan(),
+    }
+    let def = emit_function(mut e, mut run, w)?
+    let rows: str = ""
+    for r in e.traps.sites { rows.push(r.text) }
+    (def.body, rows)
+}
+
+test "dispatch: every arm of an interpreter loop has its own copy of the head" {
+    let (ir, rows) = dispatch_ir(200, 40, false, .Off)?
+    assert !ir.contains("switch i8")
+    assert ir.split("indirectbr ptr").len() == 42
+    assert ir.contains("dsp_39:\n") && !ir.contains("dsp_40:\n")
+    assert ir.contains("bb_3:\n  br label %dsp_0\n")
+    assert ir.contains("%r_0.d7 = load i8, ptr ")
+    assert ir.contains("%dsp_i.d7 = zext i8 %r_0.d7 to i64")
+    assert rows.contains("private unnamed_addr constant [256 x i32]")
+    // Opcodes 200..255 have no case: they go to the default block.
+    assert rows.split("%bb_43) to i64), i64").len() == 57
+}
+
+test "dispatch: small switches, few arms, step counts and shared registers keep the switch" {
+    assert dispatch_ir(63, 40, false, .Off)?.0.contains("switch i8")
+    assert dispatch_ir(200, 20, false, .Off)?.0.contains("switch i8")
+    assert dispatch_ir(200, 40, false, .Shared)?.0.contains("switch i8")
+    let (ir, _) = dispatch_ir(200, 40, true, .Off)?
+    assert ir.contains("switch i8") && !ir.contains("indirectbr")
+}
+
+test "dispatch: a copy renames the names the head defines and no others" {
+    let text: str = "  %a = add i64 %ab, %a.b\n  br i1 %c, label %x, label %y\nx:\n  %d = load %S_a, ptr %a\n"
+    let out: str = ""
+    push_dispatch_copy(mut out, text, dispatch_defs(text), ".d0")
+    assert out == "  %a.d0 = add i64 %ab, %a.b\n  br i1 %c, label %x.d0, label %y\nx.d0:\n  %d.d0 = load %S_a, ptr %a.d0\n"
+}
