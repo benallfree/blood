@@ -47,7 +47,10 @@ priv fn reg_unit(m: BirModule, c: FnCtx, reg: u32) -> bool { m.types[c.f.reg_typ
 /// Finds the dispatch loop of `c.f`. A register that is written in the head, or in a block that is
 /// jumped over, must not be read anywhere else: slots carry every value between blocks. An edge
 /// that `jt` rewrites stays as `jt` has it, and a head with such an edge is left alone.
-priv fn plan_dispatch(m: BirModule, c: FnCtx, ops: Vec<BirOp>, lifetimes: Vec<LifetimeMark>, linkage: IrLinkage, jt: JumpThreadPlan, gate: JtGate) -> DispatchPlan {
+priv fn plan_dispatch(
+    m: BirModule, c: FnCtx, ops: Vec<BirOp>, lifetimes: Vec<LifetimeMark>,
+    block_lifetime_ends: Vec<BlockLifetimeEnd>, linkage: IrLinkage, jt: JumpThreadPlan, gate: JtGate,
+) -> DispatchPlan {
     let none = DispatchPlan {}
     if gate is .Off || linkage is .AvailableExternally || target_is_wasm(c.target) { return none }
     let nb = c.f.blocks.len()
@@ -69,6 +72,7 @@ priv fn plan_dispatch(m: BirModule, c: FnCtx, ops: Vec<BirOp>, lifetimes: Vec<Li
     let def_in: Vec<u64> = Vec.filled(nr, nb)
     let local: Vec<bool> = Vec.filled(nr, true)
     let quiet: Vec<bool> = Vec.filled(nb, true)
+    for end in block_lifetime_ends { if end.block < nb { quiet[end.block] = false } }
     let yes: Vec<bool> = Vec.filled(nr, false)
     let no: Vec<bool> = Vec.filled(nr, false)
     let loc = LocalOperands { defs: Vec.new(), reads: Vec.new(), slots: Vec.new(), writes: Vec.new(), places: Vec.new() }
