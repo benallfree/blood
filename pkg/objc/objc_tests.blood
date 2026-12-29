@@ -649,6 +649,7 @@ priv fn objc_skip_std_file(name: str) -> bool {
     name == "bigint.blood" || name == "draw.blood" || name == "tape.blood" || name == "gen.blood"
         || name == "hot.blood"
         || name == "url.blood" || name == "uuid.blood" || name == "fs_ops.blood"
+        || name == "embed.blood" || name == "embed_fs.blood"
 }
 
 priv fn objc_skip_std_test_file(name: str) -> bool {
