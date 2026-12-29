@@ -218,6 +218,8 @@ priv fn order_cmp<T, O: SortOrder<T>>(ord: O, a: T, b: T, cmp: |T, T| -> Orderin
 /// paths and shares the indexed merge core with [[std.slice.sort_by]] for wider elements (zero
 /// indirect closure calls, zero heap allocations up to [[SORT_STACK_MAX]] items or on
 /// already-sorted / strictly-descending slices).
+/// Where [[std.cpu.has_large_stack]] is `false`, slices of numbers run [[sort_moved]] instead, which
+/// copies the items and is faster there.
 pub fn std.slice.sort<T: std.Ord>(mut xs: [T]) {
     let n: u64 = xs.len;
     if n < 2 { return };
@@ -231,6 +233,7 @@ pub fn std.slice.sort<T: std.Ord>(mut xs: [T]) {
         return
     };
     if finish_trivial_ord<T>(mut xs) { return };
+    if !std.cpu.has_large_stack() && sort_moved_any<T>(mut xs) { return };
     if std.mem.size_of<T>() <= 16 {
         if n <= SORT_STACK_MAX {
             sort_stack_direct_u8<T>(mut xs)
@@ -243,6 +246,134 @@ pub fn std.slice.sort<T: std.Ord>(mut xs: [T]) {
         sort_by_stack<T, UseOrd<T>>(mut xs, ord, |_a: T, _b: T| -> Ordering { Ordering.Equal })
     } else {
         sort_indexed_core<T, UseOrd<T>>(mut xs, ord, |_a: T, _b: T| -> Ordering { Ordering.Equal })
+    }
+}
+
+/// A number that [[sort_moved]] copies between a slice and its scratch space. `own` gives the same
+/// value without a borrow of the slice it came from.
+priv trait SortNumber {
+    fn zero() -> Self;
+    fn own(x: Self) -> Self from {};
+}
+
+impl SortNumber for u8 { @inline(always) fn zero() -> Self { 0u8 } @inline(always) fn own(x: Self) -> Self { x } }
+impl SortNumber for i8 { @inline(always) fn zero() -> Self { 0i8 } @inline(always) fn own(x: Self) -> Self { x } }
+impl SortNumber for u16 { @inline(always) fn zero() -> Self { 0u16 } @inline(always) fn own(x: Self) -> Self { x } }
+impl SortNumber for i16 { @inline(always) fn zero() -> Self { 0i16 } @inline(always) fn own(x: Self) -> Self { x } }
+impl SortNumber for u32 { @inline(always) fn zero() -> Self { 0u32 } @inline(always) fn own(x: Self) -> Self { x } }
+impl SortNumber for i32 { @inline(always) fn zero() -> Self { 0i32 } @inline(always) fn own(x: Self) -> Self { x } }
+impl SortNumber for f32 { @inline(always) fn zero() -> Self { 0.0f32 } @inline(always) fn own(x: Self) -> Self { x } }
+impl SortNumber for u64 { @inline(always) fn zero() -> Self { 0u64 } @inline(always) fn own(x: Self) -> Self { x } }
+impl SortNumber for i64 { @inline(always) fn zero() -> Self { 0i64 } @inline(always) fn own(x: Self) -> Self { x } }
+impl SortNumber for f64 { @inline(always) fn zero() -> Self { 0.0f64 } @inline(always) fn own(x: Self) -> Self { x } }
+
+/// Sorts `xs` with [[sort_moved]] when `T` is a number type, and answers whether it did.
+priv fn sort_moved_any<T>(mut xs: [T]) -> bool {
+    let slot: SlSliceSlot<T> = SlSliceSlot<T> { slice: xs }
+    let a: u64 = sl_slot_addr<T>(slot)
+    let ok: bool = if std.mem.same_type<T, u8>() { let s: [u8] = std.rt.rt_slice_mut_at<u8>(a); sort_moved<u8>(mut s) }
+        else if std.mem.same_type<T, i8>() { let s: [i8] = std.rt.rt_slice_mut_at<i8>(a); sort_moved<i8>(mut s) }
+        else if std.mem.same_type<T, u16>() { let s: [u16] = std.rt.rt_slice_mut_at<u16>(a); sort_moved<u16>(mut s) }
+        else if std.mem.same_type<T, i16>() { let s: [i16] = std.rt.rt_slice_mut_at<i16>(a); sort_moved<i16>(mut s) }
+        else if std.mem.same_type<T, u32>() { let s: [u32] = std.rt.rt_slice_mut_at<u32>(a); sort_moved<u32>(mut s) }
+        else if std.mem.same_type<T, i32>() { let s: [i32] = std.rt.rt_slice_mut_at<i32>(a); sort_moved<i32>(mut s) }
+        else if std.mem.same_type<T, f32>() { let s: [f32] = std.rt.rt_slice_mut_at<f32>(a); sort_moved<f32>(mut s) }
+        else if std.mem.same_type<T, u64>() { let s: [u64] = std.rt.rt_slice_mut_at<u64>(a); sort_moved<u64>(mut s) }
+        else if std.mem.same_type<T, i64>() { let s: [i64] = std.rt.rt_slice_mut_at<i64>(a); sort_moved<i64>(mut s) }
+        else if std.mem.same_type<T, f64>() { let s: [f64] = std.rt.rt_slice_mut_at<f64>(a); sort_moved<f64>(mut s) }
+        else { false }
+    let _ = slot.slice.len
+    ok
+}
+
+/// Items in each run that [[sort_moved]] sorts by insertion before it merges.
+priv const SORT_MOVED_RUN: u32 = 8
+
+/// Stable merge sort that moves the items instead of sorting indexes to them. A merge copies its
+/// left run out, so the scratch space holds the longest left run: 128 items on the stack up to
+/// [[SORT_STACK_MAX]] items, and fewer than `n` on the heap above that. Always answers `true`.
+priv fn sort_moved<T: SortNumber + std.Copy + std.Ord>(mut xs: [T]) -> bool {
+    let n: u64 = xs.len
+    if n < 2 { return true }
+    if n <= SORT_STACK_MAX {
+        let s: [T; 128] = [SortNumber.zero(); 128]
+        sort_moved_with<T>(mut xs, mut s[0..128])
+        return true
+    }
+    let left: u64 = SORT_STACK_MAX
+    while left < n - left { left = left << 1 }
+    let scratch: buf<T> = std.buf.filled<T>(left, SortNumber.zero())
+    sort_moved_with<T>(mut xs, mut scratch.slice_mut(0, left))
+    true
+}
+
+/// [[sort_moved]] for at most `std.u32.MAX` items, with `s` as the scratch space. Its counters are
+/// `u32` because the chips that take this path have 32-bit registers.
+@overflow(wrap)
+priv fn sort_moved_with<T: SortNumber + std.Copy + std.Ord>(mut xs: [T], mut s: [T]) {
+    let n: u32 = xs.len.to_u32()
+    let lo: u32 = 0
+    while lo < n {
+        let hi: u32 = if n - lo > SORT_MOVED_RUN { lo + SORT_MOVED_RUN } else { n }
+        for i in lo + 1..hi {
+            let x: T = xs[i.to_u64()]
+            let j: u32 = i
+            while j > lo {
+                let y: T = xs[(j - 1).to_u64()]
+                if !(std.Ord.cmp(x, y) is Ordering.Less) { break }
+                xs[j.to_u64()] = y
+                j -= 1
+            }
+            xs[j.to_u64()] = x
+        }
+        lo = hi
+    }
+    let size: u32 = SORT_MOVED_RUN
+    while size < n {
+        lo = 0
+        while n - lo > size {
+            let mid: u32 = lo + size
+            let hi: u32 = if n - mid > size { mid + size } else { n }
+            merge_moved<T>(mut xs, mut s, lo, mid, hi)
+            lo = hi
+        }
+        // The last pass has `size >= n / 2`, so doubling past `u32` can only happen there.
+        if size >= n - size { return }
+        size = size << 1
+    }
+}
+
+/// Merges the sorted runs `xs[lo..mid]` and `xs[mid..hi]` in place, taking the left item on ties.
+/// `s` holds the left run meanwhile.
+@overflow(wrap)
+priv fn merge_moved<T: SortNumber + std.Copy + std.Ord>(mut xs: [T], mut s: [T], lo: u32, mid: u32, hi: u32) {
+    let y: T = xs[mid.to_u64()]
+    if !(std.Ord.cmp(y, xs[(mid - 1).to_u64()]) is Ordering.Less) { return }
+    let m: u32 = mid - lo
+    for i in 0..m { s[i.to_u64()] = SortNumber.own(xs[(lo + i).to_u64()]) }
+    let i: u32 = 0
+    let j: u32 = mid
+    let k: u32 = lo
+    let x: T = SortNumber.own(s[0])
+    loop {
+        if std.Ord.cmp(y, x) is Ordering.Less {
+            xs[k.to_u64()] = y
+            k += 1
+            j += 1
+            if j == hi { break }
+            y = xs[j.to_u64()]
+        } else {
+            xs[k.to_u64()] = x
+            k += 1
+            i += 1
+            if i == m { return }
+            x = SortNumber.own(s[i.to_u64()])
+        }
+    }
+    while i < m {
+        xs[k.to_u64()] = SortNumber.own(s[i.to_u64()])
+        k += 1
+        i += 1
     }
 }
 
