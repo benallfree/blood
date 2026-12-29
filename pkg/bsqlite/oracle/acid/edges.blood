@@ -432,6 +432,10 @@ priv fn concurrency_and_aliases(ctx: EnvCtx, folder: str) needs { std.sys.Fs, st
         ensure(bytes_eq_s(run_blood(ctx, aliases[ai], "PRAGMA journal_mode; SELECT sum(bal) FROM accounts;")?, "wal\n2000000\n"),
             "post-churn alias $ai")?
     }
+    // A probe still open when the churn exits leaves `-wal` behind, and the hard link below has
+    // no `-wal` of its own. Move every commit into the main file first.
+    let _ = run_sqlite(ctx, churn_db, "PRAGMA wal_checkpoint(TRUNCATE);")?
+    ensure(!fs_exists("$churn_db-wal")?, "churn left a wal after its last close")?
     let zshm: std.bytes.Bytes = std.bytes.Bytes.zeroed(32768u64)
     fs_write_slice("$churn_db-shm", zshm.view_of())?
     let hard_db: str = "$real_dir/hard_accounts.db"
