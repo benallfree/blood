@@ -155,7 +155,7 @@ failures() {
     ' "$@" | sort -u
 }
 
-total() { sed -n "s/.*listed=[0-9]* picked=.*$2=\([0-9]*\).*/\1/p" "$1" | tail -n 1; }
+total() { sed -n "s/.*listed=[0-9]*.* $2=\([0-9]*\).*/\1/p" "$1" | tail -n 1; }
 
 command -v caffeinate >/dev/null && { caffeinate -i -w $$ & awake=$!; }
 

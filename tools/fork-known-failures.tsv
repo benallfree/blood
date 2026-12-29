@@ -1,0 +1,24 @@
+# Tests that fail on plain Blood 0.0.26 (5e39bf1df33b) on an arm64 Mac with macOS 27, run by Blood 0.0.25.
+# tools/fork-tests.sh reports these apart from new failures. Make the list again for each Blood version:
+# run `tools/fork-tests.sh alone NAMES` in a checkout of plain Blood with the tests that failed before.
+#
+# Each test ran by itself, up to 3 times.
+#   always    failed 3 times out of 3
+#   random    failed, then passed
+#   refused   can't be built here. A name that ends in * stands for all tests that start with it
+#
+# test	result	where or why
+blood.diag.telemetry: concurrent call_append_capped serializes rotation and near-cap appends	always	compiler/diag/telemetry_tests.blood:1048
+blood.drive.K2 verdicts: missing search dirs keep caching and skip reasons are recorded once; native-memo sidecars ignored	always	compiler/drive/test_run/verdicts_tests.blood:3845
+blood.drive.K2 verdicts: sibling C headers, -I flags, lib_dirs, inode retargeting and mtime changes invalidate fingerprints	always	compiler/drive/test_run/verdicts_tests.blood:487
+blood.drive.a std-store this compiler cannot read is refused by name on every verb, fresh, loaded or no project, and nothing is written	always	compiler/drive/std_sysroot/e2e_tests.blood:115
+blood.drive.blood run: standalone script cache binds build env knobs and honors cache-bypass env vars	always	compiler/drive/run_tests.blood:2627
+blood.drive.issue 467: concurrent POSIX blood test processes and --update lock path succeed without superseding	random	compiler/drive/test_run/concurrent_tests.blood:1585
+blood.drive_core.real disk disk_make_dir accepts existing dirs and rejects non-directories without changing bytes	always	compiler/drive_core/disk_tests.blood:312
+blood.emit.darwin shim: unverified driver identity never caches native objects	always	compiler/emit/darwin_shim_tests.blood:181
+blood.emit.shared ThinLTO ELF proof follows tool_content build-ID contract and BLOOD_VERIFY=1	always	compiler/emit/thinlto_partition_tests.blood:403
+bls.*	refused	the library blst is not installed
+http.h3.*	refused	Homebrew's ngtcp2 has no recv_stop_sending
+kzg.*	refused	the library blst is not installed
+quic.*	refused	Homebrew's ngtcp2 has no recv_stop_sending
+secp256k1.*	refused	the library secp256k1 is not installed
