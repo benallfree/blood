@@ -1,0 +1,121 @@
+/// The software floating point of 32-bit Arm, compiled for this machine and compared with its FPU.
+namespace compiler;
+
+/// Runs every function on random bit patterns and on pairs of edge cases, and prints the first
+/// result that differs from the hardware's. Any NaN matches any NaN: hardware keeps payloads.
+priv const SOFT_FLOAT_JUDGE: str = r#"
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+typedef uint64_t D; typedef uint32_t F;
+static double dv(D b) { double v; memcpy(&v, &b, 8); return v; }
+static float fv(F b) { float v; memcpy(&v, &b, 4); return v; }
+static D db(double v) { D b; memcpy(&b, &v, 8); return b; }
+static F fb(float v) { F b; memcpy(&b, &v, 4); return b; }
+#define D2(n) D __aeabi_##n(D, D);
+#define F2(n) F __aeabi_##n(F, F);
+D2(dadd) D2(dsub) D2(drsub) D2(dmul) D2(ddiv) F2(fadd) F2(fsub) F2(frsub) F2(fmul) F2(fdiv)
+#define C(n) int32_t __aeabi_dcmp##n(D, D); int32_t __aeabi_fcmp##n(F, F);
+C(eq) C(lt) C(le) C(gt) C(ge) C(un)
+int64_t __aeabi_d2lz(D); uint64_t __aeabi_d2ulz(D); int32_t __aeabi_d2iz(D); uint32_t __aeabi_d2uiz(D);
+D __aeabi_l2d(int64_t); D __aeabi_ul2d(uint64_t); D __aeabi_i2d(int32_t); D __aeabi_ui2d(uint32_t);
+D __aeabi_f2d(F); F __aeabi_d2f(D); int32_t __aeabi_f2iz(F); uint32_t __aeabi_f2uiz(F);
+F __aeabi_i2f(int32_t); F __aeabi_ui2f(uint32_t);
+double soft_sqrt(double), soft_floor(double), soft_ceil(double), soft_trunc(double);
+float soft_sqrtf(float), soft_floorf(float), soft_ceilf(float), soft_truncf(float);
+static uint64_t state = 88172645463325252ull;
+static uint64_t rnd(void) { state ^= state << 13; state ^= state >> 7; state ^= state << 17; return state; }
+static void bad(const char *n, uint64_t a, uint64_t b, uint64_t got, uint64_t want) {
+  printf("%s(%llx, %llx) = %llx, hardware %llx\n", n, (unsigned long long)a, (unsigned long long)b, (unsigned long long)got, (unsigned long long)want);
+  exit(1);
+}
+static void dq(const char *n, D a, D b, D got, double want) {
+  double g = dv(got); if (got != db(want) && !(isnan(g) && isnan(want))) bad(n, a, b, got, db(want));
+}
+static void fq(const char *n, F a, F b, F got, float want) {
+  float g = fv(got); if (got != fb(want) && !(isnan(g) && isnan(want))) bad(n, a, b, got, fb(want));
+}
+static void iq(const char *n, uint64_t a, uint64_t b, uint64_t got, uint64_t want) { if (got != want) bad(n, a, b, got, want); }
+static void judge_d(D a, D b) {
+  volatile double x = dv(a), y = dv(b);
+  dq("dadd", a, b, __aeabi_dadd(a, b), x + y); dq("dsub", a, b, __aeabi_dsub(a, b), x - y);
+  dq("drsub", a, b, __aeabi_drsub(a, b), y - x); dq("dmul", a, b, __aeabi_dmul(a, b), x * y);
+  dq("ddiv", a, b, __aeabi_ddiv(a, b), x / y);
+  iq("deq", a, b, __aeabi_dcmpeq(a, b), x == y); iq("dlt", a, b, __aeabi_dcmplt(a, b), x < y);
+  iq("dle", a, b, __aeabi_dcmple(a, b), x <= y); iq("dgt", a, b, __aeabi_dcmpgt(a, b), x > y);
+  iq("dge", a, b, __aeabi_dcmpge(a, b), x >= y); iq("dun", a, b, __aeabi_dcmpun(a, b), isnan(x) || isnan(y));
+  dq("sqrt", a, 0, db(soft_sqrt(x)), __builtin_sqrt(x)); dq("floor", a, 0, db(soft_floor(x)), __builtin_floor(x));
+  dq("ceil", a, 0, db(soft_ceil(x)), __builtin_ceil(x)); dq("trunc", a, 0, db(soft_trunc(x)), __builtin_trunc(x));
+  fq("d2f", 0, 0, __aeabi_d2f(a), (float)x);
+  if (x > -9.2e18 && x < 9.2e18) iq("d2lz", a, 0, __aeabi_d2lz(a), (int64_t)x);
+  if (x > -1 && x < 1.8e19) iq("d2ulz", a, 0, __aeabi_d2ulz(a), (uint64_t)x);
+  if (x > -2147483649.0 && x < 2147483648.0) iq("d2iz", a, 0, (uint32_t)__aeabi_d2iz(a), (uint32_t)(int32_t)x);
+  if (x > -1 && x < 4294967296.0) iq("d2uiz", a, 0, __aeabi_d2uiz(a), (uint32_t)x);
+  dq("l2d", a, 0, __aeabi_l2d((int64_t)a), (double)(int64_t)a); dq("ul2d", a, 0, __aeabi_ul2d(a), (double)a);
+  dq("i2d", a, 0, __aeabi_i2d((int32_t)a), (double)(int32_t)a); dq("ui2d", a, 0, __aeabi_ui2d((F)a), (double)(F)a);
+}
+static void judge_f(F a, F b) {
+  volatile float x = fv(a), y = fv(b);
+  fq("fadd", a, b, __aeabi_fadd(a, b), x + y); fq("fsub", a, b, __aeabi_fsub(a, b), x - y);
+  fq("frsub", a, b, __aeabi_frsub(a, b), y - x); fq("fmul", a, b, __aeabi_fmul(a, b), x * y);
+  fq("fdiv", a, b, __aeabi_fdiv(a, b), x / y);
+  iq("feq", a, b, __aeabi_fcmpeq(a, b), x == y); iq("flt", a, b, __aeabi_fcmplt(a, b), x < y);
+  iq("fle", a, b, __aeabi_fcmple(a, b), x <= y); iq("fgt", a, b, __aeabi_fcmpgt(a, b), x > y);
+  iq("fge", a, b, __aeabi_fcmpge(a, b), x >= y); iq("fun", a, b, __aeabi_fcmpun(a, b), isnan(x) || isnan(y));
+  fq("sqrtf", a, 0, fb(soft_sqrtf(x)), __builtin_sqrtf(x)); fq("floorf", a, 0, fb(soft_floorf(x)), __builtin_floorf(x));
+  fq("ceilf", a, 0, fb(soft_ceilf(x)), __builtin_ceilf(x)); fq("truncf", a, 0, fb(soft_truncf(x)), __builtin_truncf(x));
+  dq("f2d", a, 0, __aeabi_f2d(a), (double)x);
+  if (x >= -2147483648.0f && x < 2147483648.0f) iq("f2iz", a, 0, (uint32_t)__aeabi_f2iz(a), (uint32_t)(int32_t)x);
+  if (x > -1 && x < 4294967296.0f) iq("f2uiz", a, 0, __aeabi_f2uiz(a), (uint32_t)x);
+  fq("i2f", a, 0, __aeabi_i2f((int32_t)a), (float)(int32_t)a); fq("ui2f", a, 0, __aeabi_ui2f(a), (float)a);
+}
+/* A sign, an exponent near `near` half the time, and a significand of mostly equal bits half the time. */
+static D gen(int frac, int emax, int near) {
+  uint64_t r = rnd(), m = rnd() & ((1ull << frac) - 1); int e = (int)(rnd() % (emax + 1));
+  if (r & 1) e = near + (int)((r >> 8) % 9) - 4;
+  if (e < 0) e = 0;
+  if (e > emax) e = emax;
+  if (r & 2) m = (r & 4) ? m & (~0ull << (r >> 32) % frac) : m | ((1ull << (r >> 32) % frac) - 1);
+  return ((r >> 3 & 1) << (frac == 52 ? 63 : 31)) | (uint64_t)e << frac | m;
+}
+int main(int argc, char **argv) {
+  long turns = argc > 1 ? atol(argv[1]) : 1000;
+  D de[64]; F fe[64]; int nd = 0, nf = 0;
+  int des[] = {0, 1, 2, 1022, 1023, 1024, 1075, 1086, 2046, 2047}, fes[] = {0, 1, 2, 126, 127, 128, 150, 158, 254, 255};
+  for (int i = 0; i < 10; i++) for (int k = 0; k < 6; k++) {
+    D dm = k / 2 == 0 ? 0 : k / 2 == 1 ? 1 : (1ull << 52) - 1; F fm = k / 2 == 0 ? 0 : k / 2 == 1 ? 1 : (1u << 23) - 1;
+    de[nd++] = (D)(k & 1) << 63 | (D)des[i] << 52 | dm; fe[nf++] = (F)(k & 1) << 31 | (F)fes[i] << 23 | fm;
+  }
+  for (int i = 0; i < nd; i++) for (int j = 0; j < nd; j++) { judge_d(de[i], de[j]); judge_f(fe[i], fe[j]); }
+  for (long i = 0; i < turns; i++) {
+    D a = gen(52, 2047, 1023 + (int)(i % 70)); judge_d(a, gen(52, 2047, (int)(a >> 52 & 2047))); judge_d(rnd() >> (i & 63), rnd());
+    F f = (F)gen(23, 255, 127 + (int)(i % 36)); judge_f(f, (F)gen(23, 255, (int)(f >> 23 & 255))); judge_f((F)rnd() >> (i & 31), (F)rnd());
+  }
+  printf("agreed\n");
+  return 0;
+}
+"#
+
+test "software floating point matches this machine's FPU bit for bit" {
+    provide { std.os.Libc } {
+        let cc = ir_judge_cc()
+        if cc == "" { return }
+        let ir = ""
+        push_f16_libcalls_for(mut ir, "hidden ", F16LibcallAbi.FreestandingI32)
+        push_soft_float(mut ir, .Software)
+        // The judge calls the C library's versions, so the ones under test need their own names.
+        for name in ["sqrt", "floor", "ceil", "trunc"] {
+            ir = ir.replace("@$name(", "@soft_$name(").replace("@${name}f(", "@soft_${name}f(")
+        }
+        ir.push("\nattributes #0 = { nounwind \"no-builtins\" }\n")
+        let dir = std.os.temp_dir("/tmp", "blood-soft-float")?
+        defer { std.os.remove_all(dir) ?? () }
+        shard_test_write("$dir/soft.ll", ir)?
+        shard_test_write("$dir/judge.c", SOFT_FLOAT_JUDGE)?
+        let cmd = "$cc -Wno-override-module -O2 -ffp-contract=off \"$$1/judge.c\" \"$$1/soft.ll\" -o \"$$1/judge\" -lm && \"$$1/judge\" 100000"
+        let out = shard_test_command(["-c", cmd, "sh", dir.clone()])?
+        assert out == "agreed\n"
+    }
+}

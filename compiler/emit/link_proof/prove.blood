@@ -161,10 +161,11 @@ priv fn proof_declines_linux_clang_rt_for_host(
     blood.drive_core.link_needs_clang_rt(kind, purpose, knobs)
 }
 
-/// Whether a native link proof supports `profile` with `env`: rejects musl and Android ELF
-/// targets, and rejects COFF targets of any OS other than Windows because the linker, `LIB` and
-/// CRT probes below all read Windows conventions.
+/// Whether a native link proof supports `profile` with `env`: rejects bare-metal images, musl and
+/// Android ELF targets, and rejects COFF targets of any OS other than Windows because the linker,
+/// `LIB` and CRT probes below all read Windows conventions.
 priv fn link_proof_target_supported(profile: compiler.TargetProfile, env: compiler.ParsedEnv) -> bool {
+    if profile.obj_format is .BareElf { return false }
     if profile.obj_format is .Elf && (env is .Musl || profile.os is .Android) { return false }
     !(profile.is_coff() && !profile.is_windows())
 }
@@ -209,7 +210,7 @@ priv fn lp_preflight(
     let lib_os: NativeLibOs = match parsed_target.obj_format() {
         .MachO => .Apple
         .Coff => .Windows
-        .Elf | .Wasm => .Elf
+        .Elf | .Wasm | .BareElf => .Elf
     }
 
     let nplan_opt: Option<NativePlan> = if eff_spec.c_sources.len() > 0 {

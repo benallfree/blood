@@ -1,8 +1,55 @@
 /// What a target does at the points where the compiler asks it, as functions.
 ///
 /// A constant can't hold a function, so these are apart from [[TargetDefinition]]. Each hook writes
-/// or returns LLVM IR text for the caller to place.
+/// or returns LLVM IR text for the caller to
+/// place, or returns data the compiler turns into code.
 namespace compiler;
+
+/// One change to a register, made once after reset.
+@derive(Copy)
+pub enum RegisterChange {
+    /// Store `value`.
+    Set { to: u32, value: u32 }
+    /// Turn on `bits` and leave the others alone.
+    SetBits { to: u32, bits: u32 }
+    /// Store the `mask` bits of the word at `from`, moved right by `shift`.
+    Copy { to: u32, from: u32, mask: u32, shift: u32 }
+    /// Copy `count` words in ascending order.
+    CopyWords { to: u32, from: u32, count: u32 }
+    /// If any of `bits` is set, clear every other flag of a register whose flags clear on a 1.
+    KeepOnly { to: u32, bits: u32 }
+}
+
+/// `change`, on silicon revisions `from..=to`.
+@derive(Copy)
+pub struct StartupWrite {
+    pub change: RegisterChange
+    pub from: u32 = 0
+    pub to: u32 = 0xFFFF_FFFF
+}
+
+/// Where a chip whose factory registers were left blank has its revision instead: `mask` of the word
+/// at `at`, moved right by `shift`, when the word at `when_blank` has every bit set.
+@derive(Copy)
+pub struct BlankRevision {
+    pub when_blank: u32
+    pub at: u32
+    pub shift: u32
+    pub mask: u32
+}
+
+/// The address of the word with a chip's silicon revision.
+@derive(Copy)
+pub struct ChipRevision {
+    pub at: u32
+    pub blank: Option<BlankRevision>
+}
+
+/// What a chip needs after reset, in order.
+pub struct ChipStartup {
+    pub revision: ChipRevision
+    pub writes: Vec<StartupWrite>
+}
 
 @derive(Copy)
 pub struct TargetHooks {
@@ -12,6 +59,13 @@ pub struct TargetHooks {
     /// The whole runtime of a target without a C library, or `None` when the runtime is built on
     /// the system's. It returns a `Result` because a stored function type can't declare `fails`.
     pub freestanding_runtime: Option<fn(RtInput) -> Result<str, BodyGap>>,
+    /// The register writes a microcontroller needs before `main`, or `None` for no writes.
+    pub chip_startup: Option<fn() -> ChipStartup>,
+}
+
+/// `@__blood_futex_wake_all` for a target with one thread, where nothing waits.
+pub fn single_thread_futex_wake_all(mut out: str) {
+    out.push("define internal void @__blood_futex_wake_all(i64 %a) cold noinline #0 {\nentry:\n  ret void\n}\n\n")
 }
 
 /// `@__blood_futex_wake_all` through `SYS_futex`, number `nr`, for Linux's kernel. `decl` declares

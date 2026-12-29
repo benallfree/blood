@@ -31,3 +31,11 @@ test "only a target without a C library brings its own runtime" {
         assert ir.contains("define internal void @__blood_futex_wake_all(i64 %a)")
     }
 }
+
+test "a target has a chip exactly when it has no operating system or host" {
+    for p in TARGET_PROFILES {
+        let spec = TargetSpec.from_llvm(p.target)
+        assert spec.definition().chip.is_some() == (p.os is .BareMetal)
+        assert spec.hooks().chip_startup.is_some() == (p.os is .BareMetal)
+    }
+}

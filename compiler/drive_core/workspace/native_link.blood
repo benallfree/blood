@@ -305,6 +305,7 @@ priv fn FfiSpec.os_section(ffi: FfiSpec, os: compiler.TargetOsKind) -> Option<vi
         .Linux => .Some(ffi.linux)
         .MacOs => .Some(ffi.macos)
         .Windows => .Some(ffi.windows)
+        .BareMetal => .Some(ffi.bare_metal)
         .Ios | .IosSimulator | .MacCatalyst
         | .Tvos | .TvosSimulator
         | .VisionOs | .VisionOsSimulator

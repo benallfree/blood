@@ -26,6 +26,13 @@ pub fn TargetSpec.definition(s: TargetSpec) -> TargetDefinition {
         .Android => TARGET_ANDROID_ARM64,
         .Wasm32(.Freestanding) => TARGET_WASM32_UNKNOWN,
         .Wasm32(.WasiP1) => TARGET_WASM32_WASI,
+        .Nrf52(.Nrf52805) => TARGET_NRF52805,
+        .Nrf52(.Nrf52810) => TARGET_NRF52810,
+        .Nrf52(.Nrf52811) => TARGET_NRF52811,
+        .Nrf52(.Nrf52820) => TARGET_NRF52820,
+        .Nrf52(.Nrf52832) => TARGET_NRF52832,
+        .Nrf52(.Nrf52833) => TARGET_NRF52833,
+        .Nrf52(.Nrf52840) => TARGET_NRF52840,
     }
 }
 
@@ -43,5 +50,6 @@ pub fn TargetSpec.hooks(s: TargetSpec) -> TargetHooks {
         .Android => android_arm64_hooks(),
         .Wasm32(.Freestanding) => wasm32_unknown_hooks(),
         .Wasm32(.WasiP1) => wasm32_wasi_hooks(),
+        .Nrf52(chip) => nrf52_hooks(chip),
     }
 }

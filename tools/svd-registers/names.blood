@@ -1,0 +1,66 @@
+/// Names and numbers in Blood's style.
+namespace svd_registers
+
+/// `TASKS_TXEN` as `tasks_txen`.
+priv fn snake(name: str) -> str {
+    let out = ""
+    for i in 0..name.len() { out.push_byte(lower(name.byte(i)) & 127) }
+    out
+}
+
+/// `Ble_1Mbit` as `BLE_1MBIT`, `NoPrecharge` as `NO_PRECHARGE` and `Neg20dBm` as `NEG20DBM`.
+priv fn upper(mixed: str) -> str {
+    let name = mixed.replace("dBm", "dbm").replace("kHz", "khz")
+    let out = ""
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        let is_upper = c >= 'A' && c <= 'Z'
+        if is_upper && i > 0 {
+            let before = name.byte(i - 1)
+            if before >= 'a' && before <= 'z' { out.push("_") }
+        }
+        out.push_byte((if c >= 'a' && c <= 'z' { c - 32 } else { c }) & 127)
+    }
+    out
+}
+
+/// `CC_HOST_RGF` as `CcHostRgf`.
+priv fn pascal(name: str) -> str {
+    let out = ""
+    let first = true
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c == '_' { first = true; continue }
+        out.push_byte((if first { c } else { lower(c) }) & 127)
+        first = false
+    }
+    out
+}
+
+priv fn lower(c: u8) -> u8 { if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
+
+/// Whether `name` is a word of the language, which can't name a function.
+priv fn keyword(name: str) -> bool {
+    match name {
+        "in" | "loop" | "match" | "move" | "view" | "mut" | "is" | "if" | "else" | "for" | "while" => true,
+        "fn" | "let" | "pub" | "test" => true,
+        _ => false,
+    }
+}
+
+priv fn hex(value: u64) -> str {
+    let digits = ""
+    let left = value
+    while left != 0 || digits.len() < 3 {
+        digits = "${"0123456789ABCDEF"[left % 16..left % 16 + 1]}$digits"
+        left /= 16
+    }
+    "0x$digits"
+}
+
+/// `value` as eight hex digits in two halves.
+priv fn address(value: u64) -> str {
+    let digits = hex(value)[2..].clone()
+    while digits.len() < 8 { digits = "0$digits" }
+    "0x${digits[..4]}_${digits[4..]}"
+}

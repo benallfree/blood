@@ -176,6 +176,8 @@ test "volatile_width_ok checks every TargetArch exhaustively" {
             assert volatile_width_ok(arch, w)
         }
     }
+    // No Cortex-M4 instruction makes one 64-bit access to a device register.
+    for w in widths { assert volatile_width_ok(.Thumbv7em, w) == !(w is .U64) }
     let targets: Vec<LlvmTarget> = [.Aarch64Linux, .X86_64Linux, .Wasm32Unknown]
     for t in targets {
         for w in VolatileWidth.all() {

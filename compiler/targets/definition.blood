@@ -6,7 +6,7 @@
 /// may itself be the base of the next, so there is no fixed number of layers. The compiler reads
 /// only the finished record.
 ///
-/// `cpu/` and `system/` hold the layers, which can't be built for on their own. `builtin/` holds the
+/// `cpu/`, `system/` and `chip/` hold the layers, which can't be built for on their own. `builtin/` holds the
 /// targets, each naming the layers it uses.
 ///
 /// Definitions are constants and hold no functions. What a target does, rather than what it is,
@@ -43,6 +43,23 @@ pub struct TargetSystem {
     pub nonlazy_c_calls: bool,
 }
 
+/// The chip layer: the memory and interrupts of a microcontroller, and what its files need. The
+/// linker script, the vector table and the UF2 file are made from it.
+@derive(std.Eq, std.Show, Copy)
+pub struct TargetChip {
+    /// First flash address; the vector table goes here and the core reads it at reset.
+    pub flash_origin: u32,
+    pub flash_bytes: u32,
+    pub ram_origin: u32,
+    pub ram_bytes: u32,
+    /// Peripheral interrupt lines after the 16 core exceptions.
+    pub irq_count: u32,
+    /// Whether the core computes `f32` in hardware.
+    pub has_fpu: bool,
+    /// The id that marks UF2 files for this chip, on the chips with USB.
+    pub uf2_family: Option<u32>,
+}
+
 /// One build target. Every field is required, so a new target states each fact or takes it from the
 /// definition it is based on.
 pub struct TargetDefinition {
@@ -55,6 +72,9 @@ pub struct TargetDefinition {
     pub triple: str,
     pub cpu: TargetCpu,
     pub system: TargetSystem,
+    /// The microcontroller the image is for, or `None` when an operating system or WebAssembly host
+    /// loads it.
+    pub chip: Option<TargetChip>,
     pub c_abi: CAbi,
     pub c_narrow_int_ext: CNarrowIntExt,
     pub c_bool_ext: CBoolExt,

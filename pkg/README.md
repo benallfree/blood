@@ -132,6 +132,7 @@ Gzip, Deflate and Zstandard are in `std.compress`.
 - `log`: where `std.Log` output goes: stderr, files or memory
 - `lua` (early): sandboxed Lua 5.1 interpreter
 - `metrics` (early): Prometheus counters, gauges and histograms
+- `nrf52840` (early): nRF52840 device registers
 - `objc`: Objective-C interop
 - `otel` (early): OpenTelemetry tracing and codecs
 - `otel.grpc` (early): OTLP/gRPC export for traces, metrics and logs

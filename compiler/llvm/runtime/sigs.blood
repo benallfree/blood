@@ -328,7 +328,9 @@ priv const STACK_PROBE_APPLE_ARM64_ATTRS: str = " \"probe-stack\"=\"inline-asm\"
 ///   16-byte SP rounding on non-entry `alloca`s under `inline-asm` probing. Upstream non-Windows
 ///   AArch64 inline probing requires LLVM 18+.
 pub fn unit_stack_probe_attrs(target: LlvmTarget) -> str {
-    if target_is_wasm(target) { "" }
+    // Arm has no inline-asm stack probing; the stack sits at the bottom of RAM instead, so an
+    // overflow faults on the unmapped addresses below it.
+    if target_is_wasm(target) || target_is_bare_metal(target) { "" }
     else if target_is_coff(target) { STACK_PROBE_WIN_ATTRS }
     else if target_is_apple_arm64(target) { STACK_PROBE_APPLE_ARM64_ATTRS }
     else { STACK_PROBE_NATIVE_ATTRS }

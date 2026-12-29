@@ -34,5 +34,5 @@ priv fn apple_futex_wake_all(mut out: str) {
 }
 
 pub fn apple_hooks() -> TargetHooks {
-    TargetHooks { futex_wake_all: apple_futex_wake_all, freestanding_runtime: .None }
+    TargetHooks { futex_wake_all: apple_futex_wake_all, freestanding_runtime: .None, chip_startup: .None }
 }

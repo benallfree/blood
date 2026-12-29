@@ -7,5 +7,5 @@ pub const TARGET_WASM32_WASI: TargetDefinition = TargetDefinition {
 }
 
 pub fn wasm32_wasi_hooks() -> TargetHooks {
-    TargetHooks { futex_wake_all: wasm_futex_wake_all, freestanding_runtime: .None }
+    TargetHooks { futex_wake_all: single_thread_futex_wake_all, freestanding_runtime: .None, chip_startup: .None }
 }

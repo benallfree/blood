@@ -9,8 +9,3 @@ pub const SYSTEM_WASM_FREESTANDING: TargetSystem = TargetSystem {
 pub const SYSTEM_WASI: TargetSystem = TargetSystem {
     os: .Wasi, blame_section: .DotBloodBlame, errno: .WasiWeakLocation, ..SYSTEM_WASM_FREESTANDING
 }
-
-/// One thread runs, so there is never another to wake.
-pub fn wasm_futex_wake_all(mut out: str) {
-    out.push("define internal void @__blood_futex_wake_all(i64 %a) cold noinline #0 {\nentry:\n  ret void\n}\n\n")
-}

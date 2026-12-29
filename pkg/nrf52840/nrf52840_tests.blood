@@ -1,0 +1,23 @@
+/// These numbers were written by hand, not by the generator.
+namespace nrf52840
+
+test "registers have the right addresses" {
+    assert nrf52840.gpio.P0.outset().addr() == 0x5000_0508
+    assert nrf52840.gpio.P1.pin_cnf(15).addr() == 0x5000_0A3C
+    assert nrf52840.uarte.UARTE0.psel_txd().addr() == 0x4000_250C
+    assert nrf52840.ppi.PPI.ch_tep(19).addr() == 0x4001_F5AC
+    assert nrf52840.ficr.FICR.info_part().addr() == 0x1000_0100
+}
+
+test "fields and values have the right bits" {
+    assert nrf52840.gpio.PIN_CNF_PULL.of(nrf52840.gpio.PIN_CNF_PULL_PULLUP) == 0xC
+    assert nrf52840.gpio.PIN_CNF_SENSE.of(nrf52840.gpio.PIN_CNF_SENSE_LOW) == 0x3_0000
+    assert nrf52840.gpio.outset_pin(13).of(nrf52840.gpio.OUTSET_PIN_SET) == 0x2000
+    assert nrf52840.uarte.BAUDRATE_BAUD115200 == 0x01D6_0000
+}
+
+test "interrupts have the right numbers" {
+    assert nrf52840.rtc.RTC1_IRQ == 17
+    assert nrf52840.timer.TIMER3_IRQ == 26
+    assert nrf52840.uarte.UARTE1_IRQ == 40
+}

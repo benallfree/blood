@@ -14,5 +14,5 @@ priv fn windows_futex_wake_all(mut out: str) {
 }
 
 pub fn windows_hooks() -> TargetHooks {
-    TargetHooks { futex_wake_all: windows_futex_wake_all, freestanding_runtime: .None }
+    TargetHooks { futex_wake_all: windows_futex_wake_all, freestanding_runtime: .None, chip_startup: .None }
 }

@@ -12,6 +12,8 @@ pub struct LinkScratch {
     ver: str
     pe_stage: Option<WindowsPeStage> = Option.None
     dsym_stage: Option<str> = Option.None
+    /// Staged Intel HEX copy of a bare-metal image.
+    flash_copies: Vec<StagedSidecar> = []
     scratch_dir: Option<str> = Option.None
 }
 
@@ -104,6 +106,7 @@ pub struct PublishSidecars {
     state_stage: Option<str> = Option<str>.None
     pdb: Option<StagedSidecar> = Option<StagedSidecar>.None
     implib: Option<StagedSidecar> = Option<StagedSidecar>.None
+    flash_copies: Vec<StagedSidecar> = []
     dsym_stage: Option<str> = Option<str>.None
     header: Option<StagedSidecar> = Option<StagedSidecar>.None
     keep_syms: bool = false
@@ -423,6 +426,10 @@ priv fn link_publish_staged_wait_with(out_path: str, staged_tmp: str, sidecars: 
             let imp_err: Option<i32> = link_publish_sidecar_file(imp)
             if imp_err is .Some(code) && first_err is .None { first_err = Option.Some(code) }
         }
+        for copy in sidecars.flash_copies {
+            let copy_err: Option<i32> = link_publish_sidecar_file(copy)
+            if copy_err is .Some(code) && first_err is .None { first_err = Option.Some(code) }
+        }
         if dsym_active {
             let dsym = "${out_path}.dSYM"
             let st = std.sys.zero_stat()
@@ -502,6 +509,7 @@ priv fn link_publish_wait(plan: LinkPlan, scratch: LinkScratch, wait_ms: u64) ne
         retire_dsym,
         dsym_stage: scratch.dsym_stage.clone(),
         header: plan.header.clone(),
+        flash_copies: scratch.flash_copies.clone(),
     }
     if plan.state_abi is .Some(hash) {
         let claim = HotStateAbiV3 { schema: "blood.hot_state_abi.v3", hash: compiler.state_abi_hex(hash, 32) }

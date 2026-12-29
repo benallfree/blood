@@ -11,11 +11,21 @@ pub enum LlvmEmitMode {
     Unit
 }
 
+/// What the target's LLVM data layout aligns a 16-byte vector to. 32-bit Arm's `v128:64:128` says 8;
+/// every other target says 16.
+@derive(Eq, Copy)
+pub enum Vec16Align {
+    Sixteen
+    Eight
+}
+
 /// LLVM-only state wraps the shared layout and call cache. Direct backends
 /// neither construct a symbol table nor allocate a type-spelling cache.
 pub struct EmitMemo {
     abi: AbiMemo
     mode: LlvmEmitMode = LlvmEmitMode.Module
+    /// The target's [[compiler.Vec16Align]]; `.Eight` spells storage Blood aligns to 16 with `fp128`.
+    vec16: Vec16Align = Vec16Align.Sixteen
     /// The unit's TLS and shared-definition ledger, inline so every write lands on this memo's own
     /// list; `begin_tracking` turns it on, and `target` is read only while `on` holds.
     tracking: EmitTrackState = EmitTrackState { on: false, target: LlvmTarget.Aarch64MacOs, meta: EmitMeta { tls: Vec.new(), shared: Vec.new() } }
@@ -85,7 +95,9 @@ pub fn unit_emit_memo_at(m: BirModule, ptr: PtrWidth, move syms: EmitSyms) -> Em
 }
 
 pub fn unit_emit_memo_for(m: BirModule, target: LlvmTarget, move syms: EmitSyms) -> EmitMemo {
-    unit_emit_memo_at(m, target_ptr_width(target), move syms)
+    let memo = unit_emit_memo_at(m, target_ptr_width(target), move syms)
+    if target_profile(target).arch is TargetArch.Thumbv7em { memo.vec16 = .Eight }
+    memo
 }
 
 pub struct EmitSyms {

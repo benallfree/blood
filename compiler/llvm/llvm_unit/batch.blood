@@ -433,6 +433,11 @@ pub fn unit_spin_loop_hint_def(callees: Vec<UnitCallee>) -> Option<u32> {
     unit_callee_def(callees, { name => unit_name_is_spin_loop_hint(name) })
 }
 
+/// The local callee `def`s in `callees` that [[compiler.unit_name_is_target_probe]] names.
+pub fn unit_target_probe_defs(callees: Vec<UnitCallee>) -> Vec<u32> {
+    [c.def for c in callees if unit_name_is_target_probe(c.syms.unit_name)]
+}
+
 /// Returns the local callee `def` matching `std.rt.frame_address` in `callees`, if present.
 priv fn unit_frame_address_def(callees: Vec<UnitCallee>) -> Option<u32> {
     unit_callee_def(callees, { name => unit_name_is_frame_address(name) })

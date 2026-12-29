@@ -1,0 +1,9 @@
+/// Tests for the interrupt controller's register arithmetic; the registers exist on Cortex-M only.
+namespace std.ffi.irq;
+
+test "each interrupt has one bit in a bank of 32-bit words" {
+    assert irq_word(NVIC_ISER, 0) == 0xE000_E100 && irq_bit(0) == 1
+    assert irq_word(NVIC_ISER, 31) == 0xE000_E100 && irq_bit(31) == 0x8000_0000
+    assert irq_word(NVIC_ICPR, 32) == 0xE000_E284 && irq_bit(32) == 1
+    assert irq_word(NVIC_ISPR, 47) == 0xE000_E204 && irq_bit(47) == 0x8000
+}

@@ -1,0 +1,9 @@
+/// No operating system: the image starts from the chip's reset vector.
+namespace compiler;
+
+pub const SYSTEM_BARE_METAL: TargetSystem = TargetSystem {
+    os: .BareMetal, env: .Eabi, obj_format: .BareElf, weak_strategy: .ElfComdat,
+    blame_section: .Omitted, errno: .FreestandingStub, nonlazy_c_calls: false,
+}
+/// Functions take and return floats in floating-point registers.
+pub const SYSTEM_BARE_METAL_HARD_FLOAT: TargetSystem = TargetSystem { env: .Eabihf, ..SYSTEM_BARE_METAL }

@@ -1,0 +1,55 @@
+/// Interrupts of a bare-metal Cortex-M program, taken in order by the program itself.
+///
+/// The start-up code masks interrupts and they stay masked, so no handler ever runs in the middle
+/// of other code. An interrupt that is enabled here still wakes [[std.ffi.irq.wait]], and the
+/// program then does the work and calls [[std.ffi.irq.clear]]:
+///
+/// ```blood
+/// std.ffi.irq.enable(RTC1)
+/// while true {
+///     std.ffi.irq.wait()
+///     if std.ffi.irq.pending(RTC1) { .. }
+/// }
+/// ```
+///
+/// Clear the event in the device first and read its register back, so the write has arrived, then
+/// call `clear`; in the other order the device sets the interrupt pending again. `irq` is the
+/// number in the chip's datasheet, counted from 0 after the core's own exceptions. These functions
+/// work on Cortex-M only.
+namespace std.ffi.irq;
+
+/// The interrupt controller's set-enable, clear-enable, set-pending and clear-pending registers,
+/// one bit per interrupt.
+priv const NVIC_ISER: u64 = 0xE000_E100
+priv const NVIC_ICER: u64 = 0xE000_E180
+priv const NVIC_ISPR: u64 = 0xE000_E200
+priv const NVIC_ICPR: u64 = 0xE000_E280
+
+/// The runtime's `wfi`. A program for any other target that calls it does not link.
+priv shareable extern service std.ffi.irq.Core {
+    fn wait_for_interrupt() = "__blood_wait_for_interrupt";
+}
+
+priv fn irq_word(bank: u64, irq: u32) -> u64 { bank + (irq / 32 * 4).to_u64() }
+
+priv fn irq_bit(irq: u32) -> u32 { 1 << (irq % 32) }
+
+/// Lets `irq` wake [[std.ffi.irq.wait]].
+pub fn enable(irq: u32) needs { std.Unsafe } { std.ffi.mmio.write(irq_word(NVIC_ISER, irq), irq_bit(irq)) }
+
+/// Stops `irq` from waking [[std.ffi.irq.wait]]. It can still become pending.
+pub fn disable(irq: u32) needs { std.Unsafe } { std.ffi.mmio.write(irq_word(NVIC_ICER, irq), irq_bit(irq)) }
+
+/// Whether `irq` has fired since it was last cleared.
+pub fn pending(irq: u32) -> bool needs { std.Unsafe } {
+    std.ffi.mmio.read(irq_word(NVIC_ISPR, irq)) & irq_bit(irq) != 0
+}
+
+/// Forgets that `irq` fired.
+pub fn clear(irq: u32) needs { std.Unsafe } { std.ffi.mmio.write(irq_word(NVIC_ICPR, irq), irq_bit(irq)) }
+
+/// Sleeps until an enabled interrupt is pending, and returns at once if one already is. It can
+/// also return early, so check [[std.ffi.irq.pending]] afterwards.
+pub fn wait() needs { std.Unsafe } {
+    provide { std.ffi.irq.Core } { std.ffi.irq.Core.wait_for_interrupt() }
+}

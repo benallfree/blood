@@ -840,7 +840,8 @@ pub fn std.sort.sort_by_key<T, K: std.Ord>(mut xs: [T], key: |T| -> K from { key
         if std.Ord.cmp(k1, k0) is Ordering.Less { slice_swap_raw<T>(xs, 0, 1) }
         return
     }
-    if n <= std.u32.MAX_U64 && std.perf.steps() == 0u64 && sort_radix_key_kind<K>() != 0u8 {
+    // Past 32 items the radix passes keep up to 24 KiB of counts on the stack.
+    if n <= std.u32.MAX_U64 && (n <= 32u64 || std.cpu.has_large_stack()) && std.perf.steps() == 0u64 && sort_radix_key_kind<K>() != 0u8 {
         if n <= 32u64 { sort_small_raw<T, K>(mut xs, key)? } else { sort_big_raw<T, K>(mut xs, key)? }
         return
     }

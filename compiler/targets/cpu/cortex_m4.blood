@@ -1,0 +1,32 @@
+/// Arm's Cortex-M4, with or without its floating-point unit.
+namespace compiler;
+
+pub const CPU_CORTEX_M4: TargetCpu = TargetCpu { arch: .Thumbv7em, ptr_width: .B32, endian: .Little }
+
+/// A target for `chip`, a microcontroller with this core and no operating system. A core with the
+/// floating-point unit passes `f32` in its registers.
+pub fn cortex_m4_target(target: LlvmTarget, move name: str, move triple: str, chip: TargetChip) -> TargetDefinition {
+    TargetDefinition {
+        target, name: .Some(name), triple,
+        cpu: CPU_CORTEX_M4,
+        system: if chip.has_fpu { SYSTEM_BARE_METAL_HARD_FLOAT } else { SYSTEM_BARE_METAL },
+        chip: .Some(chip),
+        c_abi: .Aapcs32, c_narrow_int_ext: .SignZeroExt, c_bool_ext: .ZeroExt,
+        data_layout: "e-m:e-p:32:32-Fi8-i64:64-v128:64:128-a:0:32-n32-S64",
+        cpu_flag: .Some(if chip.has_fpu { "-mcpu=cortex-m4" } else { "-mcpu=cortex-m4+nofp" }),
+        crash_layout: .None,
+        setjmp: SETJMP_UNIX,
+        create_new_open_flags: .None,
+    }
+}
+
+priv fn cortex_m_freestanding_runtime(rt: RtInput) -> Result<str, BodyGap> { try cortex_m_rt_ir(rt) }
+
+/// The hooks of a Cortex-M target whose chip needs `chip_startup`.
+pub fn cortex_m_hooks(chip_startup: Option<fn() -> ChipStartup>) -> TargetHooks {
+    TargetHooks {
+        futex_wake_all: single_thread_futex_wake_all,
+        freestanding_runtime: .Some(cortex_m_freestanding_runtime),
+        chip_startup,
+    }
+}

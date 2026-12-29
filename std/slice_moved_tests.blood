@@ -1,0 +1,54 @@
+/// `sort_moved`, the sort that `std.slice.sort` runs on numbers where `std.cpu.has_large_stack()` is
+/// `false`. The machine that runs the tests takes the other path, so these call it directly. A stable
+/// sort has one right answer, so each result must match the other path bit for bit.
+namespace std
+
+priv const MOVED_SIZES: [u64; 20] = [0, 1, 2, 7, 8, 9, 16, 17, 33, 64, 129, 136, 255, 256, 257, 511, 512, 513, 1025, 3000]
+
+priv fn moved_check<T: std.Copy + std.Ord>(items: Vec<T>, bits: |T| -> u64) {
+    let want = items.clone()
+    want.sort()
+    let got = items.clone()
+    assert sort_moved_any<T>(mut got.items.slice_mut(0, got.len()))
+    assert [bits(x) for x in got] == [bits(x) for x in want]
+}
+
+test "sort_moved_any matches the stable sort bit for bit on every number type" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    for n in MOVED_SIZES {
+        // Few distinct values, many, and long runs that are already in order.
+        for spread in [3u64, 200, 0xFFFF_FFFF] {
+            let w: Vec<u64> = [t.pick(spread) * 0x1_0000_0001 + (if spread == 200 { i / 40 } else { 0 }) for i in 0..n]
+            moved_check([x.to_u8() for x in w]) { x => x.to_u64() }
+            moved_check([x.to_u8().to_i8() for x in w]) { x => x.to_u64() }
+            moved_check([x.to_u16() for x in w]) { x => x.to_u64() }
+            moved_check([x.to_u16().to_i16() for x in w]) { x => x.to_u64() }
+            moved_check([x.to_u32() for x in w]) { x => x.to_u64() }
+            moved_check([x.to_u32().to_i32() for x in w]) { x => x.to_u64() }
+            moved_check(w) { x => x }
+            moved_check([x.to_i64() - 0x7000_0000_0000 for x in w]) { x => x.to_u64() }
+        }
+        let f: Vec<f64> = [
+            match t.pick(6) {
+                0 => -0.0, 1 => 0.0, 2 => std.f64.from_bits(0x7FF8_0000_0000_0000 | i), 3 => std.f64.from_bits(0xFFF8_0000_0000_0000 | i),
+                4 => std.f64.NEG_INFINITY, _ => t.pick(5000).to_f64() - 2500.0,
+            }
+            for i in 0..n
+        ]
+        moved_check(f) { x => x.to_bits() }
+        let g: Vec<f32> = [
+            match t.pick(6) {
+                0 => -0.0f32, 1 => 0.0f32, 2 => std.f32.from_bits(0x7FC0_0000 | i.to_u32()), 3 => std.f32.from_bits(0xFFC0_0000 | i.to_u32()),
+                4 => std.f32.NEG_INFINITY, _ => t.pick(5000).to_f32() - 2500.0f32,
+            }
+            for i in 0..n
+        ]
+        moved_check(g) { x => x.to_bits().to_u64() }
+    }
+}
+
+test "sort_moved_any leaves other types to the caller" {
+    let pairs: Vec<(u32, u32)> = [(3, 1), (1, 2), (2, 3)]
+    assert !sort_moved_any<(u32, u32)>(mut pairs.items.slice_mut(0, 3))
+    assert pairs == [(3, 1), (1, 2), (2, 3)]
+}

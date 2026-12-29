@@ -7,6 +7,7 @@ pub const TARGET_LINUX_X64: TargetDefinition = TargetDefinition {
     triple: "x86_64-unknown-linux-gnu",
     cpu: CPU_X64,
     system: SYSTEM_LINUX_GNU,
+    chip: .None,
     c_abi: .SysV64, c_narrow_int_ext: .SignZeroExt, c_bool_ext: .ZeroExt,
     data_layout: "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128",
     cpu_flag: .Some("-march=x86-64-v3"),
@@ -30,5 +31,5 @@ priv fn linux_x64_futex_wake_all(mut out: str) {
 }
 
 pub fn linux_x64_hooks() -> TargetHooks {
-    TargetHooks { futex_wake_all: linux_x64_futex_wake_all, freestanding_runtime: .None }
+    TargetHooks { futex_wake_all: linux_x64_futex_wake_all, freestanding_runtime: .None, chip_startup: .None }
 }
