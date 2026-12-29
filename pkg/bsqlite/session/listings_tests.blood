@@ -142,7 +142,7 @@ test "every listed function, pragma and module is known here" {
             let op = parse_pragma("PRAGMA $name")?
             if op is .Optimize && !listed(" optimize collation_list ", name) { dbg(name); assert false }
         }
-        assert li_rows(mut db, "PRAGMA module_list")? == "fts5\njson_each\njson_tree\npragma_table_info\n"
+        assert li_rows(mut db, "PRAGMA module_list")? == "fts5\njson_each\njson_tree\npragma_table_info\npragma_table_xinfo\n"
         assert std.text.contains(li_rows(mut db, "PRAGMA main.compile_options")?, "ENABLE_FTS5\n")
         assert db.query("SELECT * FROM json_tree('[1]')")?.len() == 2
     }
