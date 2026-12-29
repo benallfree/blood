@@ -1,0 +1,44 @@
+/// The targets built into the compiler, and the one place that lists them.
+namespace compiler;
+
+/// The definition of `s`. A new target adds its file under `compiler/targets/` and a line here.
+@budget(max_heap_allocs: 0)
+pub fn TargetSpec.definition(s: TargetSpec) -> TargetDefinition {
+    match s {
+        .Darwin(.MacOs(.Aarch64)) => TARGET_MACOS_ARM64,
+        .Darwin(.MacOs(.X86_64)) => TARGET_MACOS_X64,
+        .Darwin(.App(.Ios(.Device))) => TARGET_IOS,
+        .Darwin(.App(.Ios(.Simulator))) => TARGET_IOS_SIMULATOR,
+        .Darwin(.App(.MacCatalyst)) => TARGET_MAC_CATALYST,
+        .Darwin(.App(.Tvos(.Device))) => TARGET_TVOS,
+        .Darwin(.App(.Tvos(.Simulator))) => TARGET_TVOS_SIMULATOR,
+        .Darwin(.App(.VisionOs(.Device))) => TARGET_VISIONOS,
+        .Darwin(.App(.VisionOs(.Simulator))) => TARGET_VISIONOS_SIMULATOR,
+        .Darwin(.App(.WatchOs(.Device))) => TARGET_WATCHOS,
+        .Darwin(.App(.WatchOs(.Simulator))) => TARGET_WATCHOS_SIMULATOR,
+        .Linux { arch: .X86_64, libc: .Gnu } => TARGET_LINUX_X64,
+        .Linux { arch: .Aarch64, libc: .Gnu } => TARGET_LINUX_ARM64,
+        .Linux { arch: .X86_64, libc: .Musl } => TARGET_LINUX_X64_MUSL,
+        .Linux { arch: .Aarch64, libc: .Musl } => TARGET_LINUX_ARM64_MUSL,
+        .Windows(.X86_64) => TARGET_WINDOWS_X64,
+        .Windows(.Aarch64) => TARGET_WINDOWS_ARM64,
+        .Android => TARGET_ANDROID_ARM64,
+        .Wasm32(.Freestanding) => TARGET_WASM32_UNKNOWN,
+        .Wasm32(.WasiP1) => TARGET_WASM32_WASI,
+    }
+}
+
+/// The definition `t` names. Linux is glibc's; the two C libraries share a machine layout.
+@budget(max_heap_allocs: 0)
+pub fn compiler.target_definition(t: LlvmTarget) -> TargetDefinition { TargetSpec.from_llvm(t).definition() }
+
+/// The hooks of `s`.
+pub fn TargetSpec.hooks(s: TargetSpec) -> TargetHooks {
+    match s {
+        .Darwin => apple_hooks(),
+        .Linux { arch, .. } => linux_hooks(arch),
+        .Windows => windows_hooks(),
+        .Android => android_hooks(),
+        .Wasm32(env) => wasm_hooks(env),
+    }
+}

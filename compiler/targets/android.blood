@@ -1,0 +1,35 @@
+/// Android on arm64: Linux's kernel with Bionic as the C library.
+namespace compiler;
+
+pub const SYSTEM_ANDROID: TargetSystem = TargetSystem {
+    os: .Android, env: .Android, errno: .BionicErrno, nonlazy_c_calls: false, ..SYSTEM_LINUX_GNU
+}
+
+pub const TARGET_ANDROID_ARM64: TargetDefinition = TargetDefinition {
+    target: .Aarch64Android,
+    name: .Some("android-arm64"),
+    triple: "aarch64-unknown-linux-android28",
+    system: SYSTEM_ANDROID,
+    // The NDK's `arm64-v8a` baseline.
+    cpu_flag: .None,
+    // Bionic LP64 puts `sa_flags` at 0 and `sa_handler` at 8 inside a 32-byte `struct sigaction`.
+    crash_layout: .Some(CrashTargetLayout {
+        sigbus: 7, sig_unblock: 1, sa_size: 32, sa_handler_off: 8, sa_flags_off: 0, sa_flags: LINUX_SA_FLAGS,
+        st_size_off: 16, st_flags_off: 8, si_addr_off: 16, mc_ptr_off: .None,
+        fp_off: 416, sp_off: 432, pc_off: 440, lr_off: .Some(424), ret_sub: 4, map_anon: 32,
+        ss_disable: 2,
+    }),
+    setjmp: SETJMP_UNIX,
+    ..TARGET_LINUX_ARM64
+}
+
+priv const DECL_ANDROID_SYSCALL_LINE: str = base_c_decl_line("syscall", PtrWidth.B64)
+
+/// `SYS_futex` is 98, as on every arm64 Linux kernel.
+priv fn android_futex_wake_all(mut out: str) {
+    push_futex_syscall_wake_all(mut out, DECL_ANDROID_SYSCALL_LINE, "98")
+}
+
+pub fn android_hooks() -> TargetHooks {
+    TargetHooks { futex_wake_all: android_futex_wake_all, freestanding_runtime: .None }
+}

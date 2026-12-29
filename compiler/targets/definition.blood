@@ -1,0 +1,99 @@
+/// What the compiler knows about one build target, as data.
+///
+/// A [[TargetDefinition]] is put together from layers: a [[TargetCpu]], a [[TargetSystem]] and the
+/// facts that belong to the two together, such as the C calling convention. A target that differs
+/// from another in a few facts is a record update of it (`TargetDefinition { .., ..base }`), and
+/// may itself be the base of the next, so there is no fixed number of layers. The compiler reads
+/// only the finished record.
+///
+/// Definitions are constants and hold no functions. What a target does, rather than what it is,
+/// goes in `compiler/targets/hooks.blood`.
+namespace compiler;
+
+/// The instruction set layer: what is true of a CPU on every system.
+@derive(Eq, Copy)
+pub struct TargetCpu {
+    pub arch: TargetArch,
+    pub ptr_width: PtrWidth,
+    pub endian: Endian,
+}
+
+/// The system layer: an operating system with its C library, or a WebAssembly host. It holds what
+/// is true of the system on every CPU it runs on.
+@derive(Eq, Copy)
+pub struct TargetSystem {
+    pub os: TargetOsKind,
+    pub env: ParsedEnv,
+    pub obj_format: ObjFormat,
+    pub weak_strategy: WeakStrategy,
+    pub blame_section: BlameSection,
+    pub errno: ErrnoKind,
+    /// Whether C functions are declared `nonlazybind`, which calls them without a PLT stub.
+    ///
+    /// 64-bit Linux ELF images link with `-Wl,-z,relro,-z,now` (immediate binding), so PLT stubs
+    /// only add an indirect jump. x86-64 linkers relax `R_X86_64_GOTPCRELX` back to direct calls
+    /// for non-preemptible same-image symbols, while AArch64 keeps `adrp`/`ldr`/`blr` for
+    /// default-visibility same-image calls and emits a direct `bl` only when the declaration itself
+    /// is `hidden` (or LTO sees the `hidden` definition), matching `clang -fno-plt`.
+    /// `RtLibUseGOT` is intentionally omitted because `tools/binsec` stubs LLVM-synthesized
+    /// `memcpy`, `memset`, and `memmove` via `.plt`, so synthesized libcalls remain on `.plt`.
+    pub nonlazy_c_calls: bool,
+}
+
+/// One build target. Every field is required, so a new target states each fact or takes it from the
+/// definition it is based on.
+pub struct TargetDefinition {
+    /// The key that caches and the rest of the compiler hold. Two definitions share one when they
+    /// have the same machine layout, as glibc and musl Linux do.
+    pub target: LlvmTarget,
+    /// The short name `--target` takes, or `None` for a target selected by its triple only.
+    pub name: Option<str>,
+    /// The canonical LLVM triple.
+    pub triple: str,
+    pub cpu: TargetCpu,
+    pub system: TargetSystem,
+    pub c_abi: CAbi,
+    pub c_narrow_int_ext: CNarrowIntExt,
+    pub c_bool_ext: CBoolExt,
+    /// The LLVM `target datalayout` string in every module header.
+    pub data_layout: str,
+    /// The default Clang CPU or baseline-feature flag, or `None` when the toolchain's generic
+    /// baseline applies.
+    pub cpu_flag: Option<str>,
+    /// How the crash handler reads a signal frame, or `None` for a system without POSIX signals.
+    pub crash_layout: Option<CrashTargetLayout>,
+    pub setjmp: TargetSetjmpAbi,
+    /// `O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC` for `open(2)`, or `None` for a system
+    /// without it. Stated per target because `std.os.O_CREAT` is the compiler host's value.
+    pub create_new_open_flags: Option<i32>,
+}
+
+/// The allocation-free facts of `d` that the rest of the compiler compares, hashes and stores.
+@budget(max_heap_allocs: 0)
+pub fn TargetDefinition.profile(d: TargetDefinition) -> TargetProfile {
+    TargetProfile {
+        target: d.target, arch: d.cpu.arch, os: d.system.os, ptr_width: d.cpu.ptr_width,
+        c_abi: d.c_abi, c_narrow_int_ext: d.c_narrow_int_ext, c_bool_ext: d.c_bool_ext,
+        obj_format: d.system.obj_format, weak_strategy: d.system.weak_strategy,
+        blame_section: d.system.blame_section, errno: d.system.errno, endian: d.cpu.endian,
+    }
+}
+
+pub const CPU_ARM64: TargetCpu = TargetCpu { arch: .Aarch64, ptr_width: .B64, endian: .Little }
+pub const CPU_X64: TargetCpu = TargetCpu { arch: .X86_64, ptr_width: .B64, endian: .Little }
+pub const CPU_WASM32: TargetCpu = TargetCpu { arch: .Wasm32, ptr_width: .B32, endian: .Little }
+
+/// `setjmp` on a Unix C library or WebAssembly: one argument, restored with `_longjmp`. 256 bytes
+/// cover Bionic arm64 (256), glibc x86-64 (200), Darwin arm64 (192) and x86-64 (148), and
+/// wasi-libc (164).
+pub const SETJMP_UNIX: TargetSetjmpAbi = TargetSetjmpAbi {
+    setjmp_sym: "_setjmp",
+    longjmp_sym: "_longjmp",
+    setjmp_decl: DECL_UNIX_SETJMP,
+    longjmp_decl: DECL_UNIX_LONGJMP,
+    frame_intrinsic_sym: .None,
+    frame_intrinsic_decl: .None,
+    frame_call_ir: .None,
+    jmp_buf_bytes: 256,
+    jmp_buf_align: 16,
+}

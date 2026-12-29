@@ -27,58 +27,10 @@ pub const LINUX_SA_FLAGS: i32 = -2013265916
 /// Darwin `SA_ONSTACK (0x1) | SA_SIGINFO (0x40) | SA_RESETHAND (0x4)`.
 pub const DARWIN_SA_FLAGS: i32 = 69
 
-/// Exhaustive POSIX signal frame and `sigaction`/`stack_t` layout for `target`, or `.None` for
-/// non-POSIX targets (Windows, WebAssembly). Every [[LlvmTarget]] variant is matched explicitly so
-/// adding a backend target cannot silently fall back to zeroed offsets.
+/// POSIX signal frame and `sigaction`/`stack_t` layout for `target`, or `.None` for non-POSIX
+/// targets (Windows, WebAssembly).
 priv fn posix_crash_target_layout(target: LlvmTarget) -> Option<CrashTargetLayout> {
-    match target {
-        // Every Apple arm64 destination shares Darwin's sigaction, stack_t and ucontext_t layout;
-        // the app slices differ only in SDK and deployment floor.
-        LlvmTarget.Aarch64MacOs
-        | LlvmTarget.Aarch64Ios
-        | LlvmTarget.Aarch64IosSimulator
-        | LlvmTarget.Aarch64MacCatalyst
-        | LlvmTarget.Aarch64Tvos
-        | LlvmTarget.Aarch64TvosSimulator
-        | LlvmTarget.Aarch64Xros
-        | LlvmTarget.Aarch64XrosSimulator
-        | LlvmTarget.Aarch64Watchos
-        | LlvmTarget.Aarch64WatchosSimulator => .Some(CrashTargetLayout {
-            sigbus: 10, sig_unblock: 2, sa_size: 16, sa_handler_off: 0, sa_flags_off: 12, sa_flags: DARWIN_SA_FLAGS,
-            st_size_off: 8, st_flags_off: 16, si_addr_off: 24, mc_ptr_off: .Some(48),
-            fp_off: 248, sp_off: 264, pc_off: 272, lr_off: .Some(256), ret_sub: 4, map_anon: 4096,
-            ss_disable: 4,
-        })
-        LlvmTarget.X86_64Linux => .Some(CrashTargetLayout {
-            sigbus: 7, sig_unblock: 1, sa_size: 152, sa_handler_off: 0, sa_flags_off: 136, sa_flags: LINUX_SA_FLAGS,
-            st_size_off: 16, st_flags_off: 8, si_addr_off: 16, mc_ptr_off: .None,
-            fp_off: 120, sp_off: 160, pc_off: 168, lr_off: .None, ret_sub: 1, map_anon: 32,
-            ss_disable: 2,
-        })
-        LlvmTarget.X86_64MacOs => .Some(CrashTargetLayout {
-            sigbus: 10, sig_unblock: 2, sa_size: 16, sa_handler_off: 0, sa_flags_off: 12, sa_flags: DARWIN_SA_FLAGS,
-            st_size_off: 8, st_flags_off: 16, si_addr_off: 24, mc_ptr_off: .Some(48),
-            fp_off: 64, sp_off: 72, pc_off: 144, lr_off: .None, ret_sub: 1, map_anon: 4096,
-            ss_disable: 4,
-        })
-        LlvmTarget.Aarch64Linux => .Some(CrashTargetLayout {
-            sigbus: 7, sig_unblock: 1, sa_size: 152, sa_handler_off: 0, sa_flags_off: 136, sa_flags: LINUX_SA_FLAGS,
-            st_size_off: 16, st_flags_off: 8, si_addr_off: 16, mc_ptr_off: .None,
-            fp_off: 416, sp_off: 432, pc_off: 440, lr_off: .Some(424), ret_sub: 4, map_anon: 32,
-            ss_disable: 2,
-        })
-        // Bionic LP64 puts `sa_flags` at 0 and `sa_handler` at 8 inside a 32-byte `struct sigaction`.
-        LlvmTarget.Aarch64Android => .Some(CrashTargetLayout {
-            sigbus: 7, sig_unblock: 1, sa_size: 32, sa_handler_off: 8, sa_flags_off: 0, sa_flags: LINUX_SA_FLAGS,
-            st_size_off: 16, st_flags_off: 8, si_addr_off: 16, mc_ptr_off: .None,
-            fp_off: 416, sp_off: 432, pc_off: 440, lr_off: .Some(424), ret_sub: 4, map_anon: 32,
-            ss_disable: 2,
-        })
-        LlvmTarget.X86_64Windows
-        | LlvmTarget.Aarch64Windows
-        | LlvmTarget.Wasm32Unknown
-        | LlvmTarget.Wasm32Wasi => .None
-    }
+    target_definition(target).crash_layout
 }
 
 /// Guards emitted `sigaction` (`alloca [sa_size x i8]`) and `stack_t` (`24` B) allocations

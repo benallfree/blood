@@ -1,0 +1,86 @@
+/// Linux with glibc or musl, on x86-64 and arm64.
+namespace compiler;
+
+priv const LINUX_O_CREAT: i32 = 64
+priv const LINUX_O_EXCL: i32 = 128
+priv const LINUX_O_CLOEXEC: i32 = 524288
+/// Linux's flags for creating a file that must not exist, without `O_NOFOLLOW`, whose value depends
+/// on the CPU.
+pub const LINUX_CREATE_NEW: i32 = std.os.O_WRONLY | LINUX_O_CREAT | LINUX_O_EXCL | LINUX_O_CLOEXEC
+
+pub const SYSTEM_LINUX_GNU: TargetSystem = TargetSystem {
+    os: .Linux, env: .Gnu, obj_format: .Elf, weak_strategy: .ElfComdat,
+    blame_section: .DotBloodBlame, errno: .GlibcLocation, nonlazy_c_calls: true,
+}
+pub const SYSTEM_LINUX_MUSL: TargetSystem = TargetSystem { env: .Musl, ..SYSTEM_LINUX_GNU }
+
+/// `setjmp` with declarations that skip the PLT, as every other C function on Linux has.
+priv const SETJMP_LINUX: TargetSetjmpAbi = TargetSetjmpAbi {
+    setjmp_decl: DECL_UNIX_SETJMP_NONLAZY, longjmp_decl: DECL_UNIX_LONGJMP_NONLAZY, ..SETJMP_UNIX
+}
+
+pub const TARGET_LINUX_X64: TargetDefinition = TargetDefinition {
+    target: .X86_64Linux,
+    name: .Some("linux-x64"),
+    triple: "x86_64-unknown-linux-gnu",
+    cpu: CPU_X64,
+    system: SYSTEM_LINUX_GNU,
+    c_abi: .SysV64, c_narrow_int_ext: .SignZeroExt, c_bool_ext: .ZeroExt,
+    data_layout: "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128",
+    cpu_flag: .Some("-march=x86-64-v3"),
+    crash_layout: .Some(CrashTargetLayout {
+        sigbus: 7, sig_unblock: 1, sa_size: 152, sa_handler_off: 0, sa_flags_off: 136, sa_flags: LINUX_SA_FLAGS,
+        st_size_off: 16, st_flags_off: 8, si_addr_off: 16, mc_ptr_off: .None,
+        fp_off: 120, sp_off: 160, pc_off: 168, lr_off: .None, ret_sub: 1, map_anon: 32,
+        ss_disable: 2,
+    }),
+    setjmp: SETJMP_LINUX,
+    create_new_open_flags: .Some(LINUX_CREATE_NEW | std.os.o_nofollow_for(true, .X86_64)),
+}
+
+pub const TARGET_LINUX_ARM64: TargetDefinition = TargetDefinition {
+    target: .Aarch64Linux,
+    name: .Some("linux-arm64"),
+    triple: "aarch64-unknown-linux-gnu",
+    cpu: CPU_ARM64,
+    system: SYSTEM_LINUX_GNU,
+    c_abi: .Aapcs64, c_narrow_int_ext: .None, c_bool_ext: .None,
+    data_layout: "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128",
+    cpu_flag: .Some("-march=armv8.2-a+dotprod+lse"),
+    crash_layout: .Some(CrashTargetLayout {
+        sigbus: 7, sig_unblock: 1, sa_size: 152, sa_handler_off: 0, sa_flags_off: 136, sa_flags: LINUX_SA_FLAGS,
+        st_size_off: 16, st_flags_off: 8, si_addr_off: 16, mc_ptr_off: .None,
+        fp_off: 416, sp_off: 432, pc_off: 440, lr_off: .Some(424), ret_sub: 4, map_anon: 32,
+        ss_disable: 2,
+    }),
+    // glibc's and musl's `jmp_buf` take 312 bytes on arm64.
+    setjmp: TargetSetjmpAbi { jmp_buf_bytes: 320, ..SETJMP_LINUX },
+    create_new_open_flags: .Some(LINUX_CREATE_NEW | std.os.o_nofollow_for(true, .Aarch64)),
+}
+
+pub const TARGET_LINUX_X64_MUSL: TargetDefinition = TargetDefinition {
+    name: .None, triple: "x86_64-unknown-linux-musl", system: SYSTEM_LINUX_MUSL, ..TARGET_LINUX_X64
+}
+
+pub const TARGET_LINUX_ARM64_MUSL: TargetDefinition = TargetDefinition {
+    name: .None, triple: "aarch64-unknown-linux-musl", system: SYSTEM_LINUX_MUSL, ..TARGET_LINUX_ARM64
+}
+
+priv const DECL_LINUX_SYSCALL_LINE: str = base_c_decl_line_nonlazy("syscall")
+
+/// `SYS_futex` is 202 on x86-64.
+priv fn linux_x64_futex_wake_all(mut out: str) {
+    push_futex_syscall_wake_all(mut out, DECL_LINUX_SYSCALL_LINE, "202")
+}
+
+/// `SYS_futex` is 98 in Linux's generic table, which arm64 uses.
+priv fn linux_arm64_futex_wake_all(mut out: str) {
+    push_futex_syscall_wake_all(mut out, DECL_LINUX_SYSCALL_LINE, "98")
+}
+
+pub fn linux_hooks(arch: NativeArch) -> TargetHooks {
+    match arch {
+        .X86_64 => TargetHooks { futex_wake_all: linux_x64_futex_wake_all, freestanding_runtime: .None },
+        .Aarch64 => TargetHooks { futex_wake_all: linux_arm64_futex_wake_all, freestanding_runtime: .None },
+    }
+}

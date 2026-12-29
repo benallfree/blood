@@ -1,0 +1,44 @@
+/// WebAssembly, with no host at all or with WASI preview 1.
+namespace compiler;
+
+/// A module that brings its own runtime and expects nothing from the host.
+pub const SYSTEM_WASM_FREESTANDING: TargetSystem = TargetSystem {
+    os: .Unknown, env: .Wasm, obj_format: .Wasm, weak_strategy: .WasmWeak,
+    blame_section: .Omitted, errno: .FreestandingStub, nonlazy_c_calls: false,
+}
+pub const SYSTEM_WASI: TargetSystem = TargetSystem {
+    os: .Wasi, blame_section: .DotBloodBlame, errno: .WasiWeakLocation, ..SYSTEM_WASM_FREESTANDING
+}
+
+pub const TARGET_WASM32_UNKNOWN: TargetDefinition = TargetDefinition {
+    target: .Wasm32Unknown,
+    name: .Some("wasm32-unknown"),
+    triple: "wasm32-unknown-unknown",
+    cpu: CPU_WASM32,
+    system: SYSTEM_WASM_FREESTANDING,
+    c_abi: .Wasm32, c_narrow_int_ext: .SignZeroExt, c_bool_ext: .ZeroExt,
+    data_layout: "e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-i128:128-n32:64-S128-ni:1:10:20",
+    cpu_flag: .Some("-msimd128"),
+    crash_layout: .None,
+    setjmp: SETJMP_UNIX,
+    create_new_open_flags: .None,
+}
+
+pub const TARGET_WASM32_WASI: TargetDefinition = TargetDefinition {
+    target: .Wasm32Wasi, name: .Some("wasm32-wasi"), triple: "wasm32-wasip1", system: SYSTEM_WASI,
+    ..TARGET_WASM32_UNKNOWN
+}
+
+/// One thread runs, so there is never another to wake.
+priv fn wasm_futex_wake_all(mut out: str) {
+    out.push("define internal void @__blood_futex_wake_all(i64 %a) cold noinline #0 {\nentry:\n  ret void\n}\n\n")
+}
+
+priv fn wasm_freestanding_runtime(rt: RtInput) -> Result<str, BodyGap> { try rt.emit_wasm_rt_ir() }
+
+pub fn wasm_hooks(env: WasmEnv) -> TargetHooks {
+    match env {
+        .Freestanding => TargetHooks { futex_wake_all: wasm_futex_wake_all, freestanding_runtime: .Some(wasm_freestanding_runtime) },
+        .WasiP1 => TargetHooks { futex_wake_all: wasm_futex_wake_all, freestanding_runtime: .None },
+    }
+}

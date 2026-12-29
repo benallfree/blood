@@ -1,0 +1,105 @@
+/// Apple's systems: macOS on arm64 and x86-64, and the arm64 app platforms, each device and
+/// simulator.
+namespace compiler;
+
+priv const DARWIN_O_CREAT: i32 = 512
+priv const DARWIN_O_EXCL: i32 = 2048
+priv const DARWIN_O_CLOEXEC: i32 = 16777216
+priv const DARWIN_CREATE_NEW: i32 = std.os.O_WRONLY | DARWIN_O_CREAT | DARWIN_O_EXCL | DARWIN_O_CLOEXEC
+
+pub const SYSTEM_MACOS: TargetSystem = TargetSystem {
+    os: .MacOs, env: .Darwin, obj_format: .MachO, weak_strategy: .MachOWeak,
+    blame_section: .MachOText, errno: .DarwinError, nonlazy_c_calls: false,
+}
+
+pub const TARGET_MACOS_ARM64: TargetDefinition = TargetDefinition {
+    target: .Aarch64MacOs,
+    name: .Some("macos-arm64"),
+    triple: "aarch64-apple-darwin",
+    cpu: CPU_ARM64,
+    system: SYSTEM_MACOS,
+    c_abi: .Aapcs64, c_narrow_int_ext: .SignZeroExt, c_bool_ext: .ZeroExt,
+    data_layout: "e-m:o-i64:64-i128:128-n32:64-S128",
+    cpu_flag: .Some("-mcpu=apple-m1"),
+    crash_layout: .Some(CrashTargetLayout {
+        sigbus: 10, sig_unblock: 2, sa_size: 16, sa_handler_off: 0, sa_flags_off: 12, sa_flags: DARWIN_SA_FLAGS,
+        st_size_off: 8, st_flags_off: 16, si_addr_off: 24, mc_ptr_off: .Some(48),
+        fp_off: 248, sp_off: 264, pc_off: 272, lr_off: .Some(256), ret_sub: 4, map_anon: 4096,
+        ss_disable: 4,
+    }),
+    setjmp: SETJMP_UNIX,
+    create_new_open_flags: .Some(DARWIN_CREATE_NEW | std.os.o_nofollow_for(false, .Aarch64)),
+}
+
+pub const TARGET_MACOS_X64: TargetDefinition = TargetDefinition {
+    target: .X86_64MacOs,
+    name: .Some("macos-x64"),
+    triple: "x86_64-apple-darwin",
+    cpu: CPU_X64,
+    c_abi: .SysV64,
+    data_layout: "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128",
+    cpu_flag: .Some("-march=x86-64-v3"),
+    crash_layout: .Some(CrashTargetLayout {
+        sigbus: 10, sig_unblock: 2, sa_size: 16, sa_handler_off: 0, sa_flags_off: 12, sa_flags: DARWIN_SA_FLAGS,
+        st_size_off: 8, st_flags_off: 16, si_addr_off: 24, mc_ptr_off: .Some(48),
+        fp_off: 64, sp_off: 72, pc_off: 144, lr_off: .None, ret_sub: 1, map_anon: 4096,
+        ss_disable: 4,
+    }),
+    create_new_open_flags: .Some(DARWIN_CREATE_NEW | std.os.o_nofollow_for(false, .X86_64)),
+    ..TARGET_MACOS_ARM64
+}
+
+/// What every app platform shares: macOS on arm64, except that a device build takes the
+/// toolchain's generic CPU. Simulators and Mac Catalyst run on the Mac and take its CPU flag.
+priv const APP_DEVICE: TargetDefinition = TargetDefinition { cpu_flag: .None, ..TARGET_MACOS_ARM64 }
+
+pub const TARGET_IOS: TargetDefinition = TargetDefinition {
+    target: .Aarch64Ios, name: .Some("ios-arm64"), triple: "arm64-apple-ios17.4",
+    system: TargetSystem { os: .Ios, ..SYSTEM_MACOS }, ..APP_DEVICE
+}
+pub const TARGET_IOS_SIMULATOR: TargetDefinition = TargetDefinition {
+    target: .Aarch64IosSimulator, name: .Some("ios-sim-arm64"), triple: "arm64-apple-ios17.4-simulator",
+    system: TargetSystem { os: .IosSimulator, ..SYSTEM_MACOS }, ..TARGET_MACOS_ARM64
+}
+pub const TARGET_MAC_CATALYST: TargetDefinition = TargetDefinition {
+    target: .Aarch64MacCatalyst, name: .Some("maccatalyst-arm64"), triple: "arm64-apple-ios17.4-macabi",
+    system: TargetSystem { os: .MacCatalyst, ..SYSTEM_MACOS }, ..TARGET_MACOS_ARM64
+}
+pub const TARGET_TVOS: TargetDefinition = TargetDefinition {
+    target: .Aarch64Tvos, name: .Some("tvos-arm64"), triple: "arm64-apple-tvos17.4",
+    system: TargetSystem { os: .Tvos, ..SYSTEM_MACOS }, ..APP_DEVICE
+}
+pub const TARGET_TVOS_SIMULATOR: TargetDefinition = TargetDefinition {
+    target: .Aarch64TvosSimulator, name: .Some("tvos-sim-arm64"), triple: "arm64-apple-tvos17.4-simulator",
+    system: TargetSystem { os: .TvosSimulator, ..SYSTEM_MACOS }, ..TARGET_MACOS_ARM64
+}
+pub const TARGET_VISIONOS: TargetDefinition = TargetDefinition {
+    target: .Aarch64Xros, name: .Some("visionos-arm64"), triple: "arm64-apple-xros1.1",
+    system: TargetSystem { os: .VisionOs, ..SYSTEM_MACOS }, ..APP_DEVICE
+}
+pub const TARGET_VISIONOS_SIMULATOR: TargetDefinition = TargetDefinition {
+    target: .Aarch64XrosSimulator, name: .Some("visionos-sim-arm64"), triple: "arm64-apple-xros1.1-simulator",
+    system: TargetSystem { os: .VisionOsSimulator, ..SYSTEM_MACOS }, ..TARGET_MACOS_ARM64
+}
+pub const TARGET_WATCHOS: TargetDefinition = TargetDefinition {
+    target: .Aarch64Watchos, name: .Some("watchos-arm64"), triple: "arm64-apple-watchos26.0",
+    system: TargetSystem { os: .WatchOs, ..SYSTEM_MACOS }, ..APP_DEVICE
+}
+pub const TARGET_WATCHOS_SIMULATOR: TargetDefinition = TargetDefinition {
+    target: .Aarch64WatchosSimulator, name: .Some("watchos-sim-arm64"), triple: "arm64-apple-watchos10.4-simulator",
+    system: TargetSystem { os: .WatchOsSimulator, ..SYSTEM_MACOS }, ..TARGET_MACOS_ARM64
+}
+
+priv const DECL_OS_SYNC_WAKE_ALL_LINE: str = base_c_decl_line("os_sync_wake_by_address_all", PtrWidth.B64)
+
+priv fn apple_futex_wake_all(mut out: str) {
+    out.push(DECL_OS_SYNC_WAKE_ALL_LINE)
+    out.push("\ndefine internal void @__blood_futex_wake_all(i64 %a) cold noinline #0 {\n")
+    out.push("entry:\n  %p = inttoptr i64 %a to ptr\n")
+    out.push("  %r = call i32 @os_sync_wake_by_address_all(ptr %p, i64 4, i32 0)\n")
+    out.push("  ret void\n}\n\n")
+}
+
+pub fn apple_hooks() -> TargetHooks {
+    TargetHooks { futex_wake_all: apple_futex_wake_all, freestanding_runtime: .None }
+}

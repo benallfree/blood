@@ -1,0 +1,33 @@
+namespace compiler;
+
+test "every built-in target is found by the names its definition gives" {
+    for p in TARGET_PROFILES {
+        let d = target_definition(p.target)
+        assert d.target == p.target
+        assert d.profile() == p
+        assert d.name is .Some(name) && target_from_name_or_triple(name) == .Some(TargetSpec.from_llvm(p.target))
+        assert target_from_name_or_triple(d.triple) == .Some(TargetSpec.from_llvm(p.target))
+    }
+}
+
+test "musl Linux differs from glibc only in its triple, name and C library" {
+    let arches: [NativeArch; 2] = [.X86_64, .Aarch64]
+    for arch in arches {
+        let gnu = TargetSpec.linux(arch).definition()
+        let musl = TargetSpec.linux(arch, .Musl).definition()
+        assert musl.name is .None && musl.triple != gnu.triple
+        assert musl.system == TargetSystem { env: .Musl, ..gnu.system }
+        assert musl.profile() == gnu.profile()
+        assert musl.data_layout == gnu.data_layout && musl.setjmp.jmp_buf_bytes == gnu.setjmp.jmp_buf_bytes
+    }
+}
+
+test "only a target without a C library brings its own runtime" {
+    for p in TARGET_PROFILES {
+        let hooks = TargetSpec.from_llvm(p.target).hooks()
+        assert hooks.freestanding_runtime.is_some() == p.is_freestanding()
+        let ir: str = ""
+        (hooks.futex_wake_all)(mut ir)
+        assert ir.contains("define internal void @__blood_futex_wake_all(i64 %a)")
+    }
+}

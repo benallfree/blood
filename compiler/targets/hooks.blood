@@ -1,0 +1,22 @@
+/// What a target does at the points where the compiler asks it, as functions.
+///
+/// A constant can't hold a function, so these are apart from [[TargetDefinition]]. Each hook writes
+/// or returns LLVM IR text for the caller to place.
+namespace compiler;
+
+@derive(Copy)
+pub struct TargetHooks {
+    /// Writes `@__blood_futex_wake_all(i64)`, which wakes every thread parked on an address, after
+    /// the C declaration it calls.
+    pub futex_wake_all: fn(mut str) -> (),
+    /// The whole runtime of a target without a C library, or `None` when the runtime is built on
+    /// the system's. It returns a `Result` because a stored function type can't declare `fails`.
+    pub freestanding_runtime: Option<fn(RtInput) -> Result<str, BodyGap>>,
+}
+
+/// `@__blood_futex_wake_all` through `SYS_futex`, number `nr`, for Linux's kernel. `decl` declares
+/// `syscall`.
+pub fn push_futex_syscall_wake_all(mut out: str, decl: str, nr: str) {
+    out.push(decl)
+    out.push("\ndefine internal void @__blood_futex_wake_all(i64 %a) cold noinline #0 {\nentry:\n  %r = call i64 (i64, ...) @syscall(i64 $nr, i64 %a, i32 129, i32 2147483647, i64 0, i64 0, i32 0)\n  ret void\n}\n\n")
+}
