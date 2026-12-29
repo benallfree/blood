@@ -126,6 +126,15 @@ priv fn with_end(b: [u8], toks: [Token]) -> Option<(u64, Vec<str>)> {
     }
 }
 
+/// Whether a statement changes rows: INSERT, REPLACE, UPDATE or DELETE, with or without a WITH list in front.
+priv fn changes_rows(b: [u8], t: Token) -> bool {
+    if !tok_is(b, t, "WITH") { return is_dml(b, t) }
+    let text = b[t.off..b.len]
+    let .Some(toks) = (try change_tokens(text)).ok() else { return false }
+    let .Some((from, _)) = with_end(text, toks.view_of()) else { return false }
+    is_dml(text, toks[from])
+}
+
 priv fn bare_name(b: [u8], t: Token) -> str {
     let raw: [u8] = b[t.off..tok_after(t)]
     let quoted = raw.len >= 2 && (raw[0] == '"' || raw[0] == '`' || raw[0] == '[')

@@ -1,0 +1,35 @@
+/// The rows of `PRAGMA function_list`, `module_list`, `pragma_list` and `compile_options`.
+namespace bsqlite
+
+/// SQLite's functions that this engine has, as `name:arguments` in groups that share a type and flags.
+/// A negative count takes any number of arguments, as in SQLite's own list.
+priv const LISTED_FUNCTIONS: [(str, i64, str); 5] = [
+    ("s", 2099200, "->:2 ->>:2 abs:1 acos:1 acosh:1 asin:1 asinh:1 atan:1 atan2:2 atanh:1 ceil:1 ceiling:1 char:-1 coalesce:-4 concat:-3 concat_ws:-4 cos:1 cosh:1 date:-1 datetime:-1 degrees:1 exp:1 floor:1 format:-1 glob:2 hex:1 if:-4 ifnull:2 iif:-4 instr:2 json:1 json_array_length:1 json_array_length:2 json_error_position:1 json_extract:-1 json_patch:2 json_remove:-1 json_type:1 json_type:2 json_valid:1 json_valid:2 julianday:-1 length:1 like:2 like:3 likelihood:2 likely:1 ln:1 log:1 log:2 log10:1 log2:1 lower:1 ltrim:1 ltrim:2 max:-3 min:-3 mod:2 nullif:2 octet_length:1 pi:0 pow:2 power:2 printf:-1 quote:1 radians:1 replace:3 round:1 round:2 rtrim:1 rtrim:2 sign:1 sin:1 sinh:1 sqrt:1 strftime:-1 substr:2 substr:3 substring:2 substring:3 tan:1 tanh:1 time:-1 timediff:2 trim:1 trim:2 trunc:1 typeof:1 unhex:1 unhex:2 unicode:1 unixepoch:-1 unlikely:1 upper:1 zeroblob:1"),
+    ("s", 3147776, "json_array:-1 json_insert:-1 json_object:-1 json_quote:1 json_replace:-1 json_set:-1"),
+    ("s", 2097152, "changes:0 current_date:0 current_time:0 current_timestamp:0 last_insert_rowid:0 random:0 randomblob:1 sqlite_version:0 total_changes:0"),
+    ("w", 2097152, "avg:1 count:0 count:1 cume_dist:0 dense_rank:0 first_value:1 group_concat:1 group_concat:2 lag:1 lag:2 lag:3 last_value:1 lead:1 lead:2 lead:3 max:1 min:1 nth_value:2 ntile:1 percent_rank:0 rank:0 row_number:0 string_agg:2 sum:1 total:1"),
+    ("w", 3147776, "json_group_array:1 json_group_object:2"),
+]
+
+/// Every pragma that does something here or answers its value.
+priv const LISTED_PRAGMAS: str = "analysis_limit application_id auto_vacuum automatic_index bsqlite_fast_paths busy_timeout cache_size cache_spill cell_size_check checkpoint_fullfsync collation_list compile_options count_changes data_version database_list defer_foreign_keys empty_result_callbacks encoding foreign_key_check foreign_key_list foreign_keys freelist_count full_column_names fullfsync function_list hard_heap_limit ignore_check_constraints index_info index_list index_xinfo integrity_check journal_mode journal_size_limit legacy_alter_table locking_mode max_page_count mmap_size module_list optimize page_count page_size pragma_list query_only quick_check read_uncommitted recursive_triggers reverse_unordered_selects schema_version secure_delete short_column_names soft_heap_limit synchronous table_info table_list table_xinfo temp_store threads trusted_schema user_version wal_autocheckpoint wal_checkpoint writable_schema"
+
+priv const LISTED_MODULES: str = "fts5 json_each json_tree pragma_table_info"
+
+/// SQLite's build options that describe this engine.
+priv const LISTED_OPTIONS: str = "ENABLE_FTS5 ENABLE_MATH_FUNCTIONS MAX_MMAP_SIZE=0 MAX_WORKER_THREADS=0 OMIT_ANALYZE OMIT_ATTACH OMIT_AUTOVACUUM OMIT_EXPLAIN OMIT_LOAD_EXTENSION OMIT_TEMPDB OMIT_UTF16"
+
+priv fn library_listing(op: PragmaOp, mut r: Relation) fails { Error } {
+    if op is .FunctionList {
+        for (kind, flags, names) in LISTED_FUNCTIONS {
+            for entry in std.text.split(names, " ") {
+                let cut = std.text.find(entry, ":") catch { _ => fail Error.Corrupt }
+                let narg = (try std.num.parse_i64(entry[cut + 1..entry.len()])).ok() ?? 0
+                report_row(mut r, [ss_text(entry[0..cut]), .Int(1), ss_text(kind), ss_text("utf8"), .Int(narg), .Int(flags)])?
+            }
+        }
+        return
+    }
+    let words = if op is .ModuleList { LISTED_MODULES } else if op is .PragmaList { LISTED_PRAGMAS } else { LISTED_OPTIONS }
+    for word in std.text.split(words, " ") { report_row(mut r, [ss_text(word)])? }
+}

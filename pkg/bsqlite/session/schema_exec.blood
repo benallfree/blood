@@ -863,7 +863,7 @@ priv fn ss_execute(
     if t.kind == TK_END { return ss_state(s.pager) }
     let access = active_access(s)
     if !(access is .Idle) {
-        if is_dml(b, t) {
+        if changes_rows(b, t) {
             if access is .Writer { s.pager.err_primary = ABI_BUSY; fail Error.Busy }
         } else if !is_read(b, t) {
             if tok_is(b, t, "CREATE") || tok_is(b, t, "DROP") || tok_is(b, t, "ALTER") {
@@ -960,7 +960,7 @@ priv fn control_needs_exclusive_start(op: Control) -> bool {
 }
 
 priv fn ss_needs_exclusive_start(sql: str, b: [u8], t: Token) -> bool {
-    if is_dml(b, t) || tok_is(b, t, "ALTER") { return true }
+    if changes_rows(b, t) || tok_is(b, t, "ALTER") { return true }
     if tok_is(b, t, "CREATE") || tok_is(b, t, "DROP") { return !ddl_is_optional(sql) }
     if tok_is(b, t, "VACUUM") || tok_is(b, t, "REINDEX") ||
         tok_is(b, t, "BEGIN") || tok_is(b, t, "PRAGMA") {
@@ -980,7 +980,7 @@ priv fn ss_reads_pages(op: Control, b: [u8], t: Token) -> bool {
             .SetUserVersion | .ApplicationId | .SetApplicationId | .WalCheckpoint |
             .ForeignKeyCheck | .ForeignKeyCheckTable | .ForeignKeyList |
             .TableInfo(_) | .TableXInfo(_) | .IndexList(_) | .IndexInfo(_) | .IndexXInfo(_) |
-            .IntegrityCheck | .QuickCheck | .TableList(_),
+            .IntegrityCheck | .QuickCheck | .TableList(_) | .DataVersion,
         .Begin(mode) => mode is .Immediate || mode is .Exclusive,
         .Vacuum | .VacuumInto(_) => true,
         .Reindex(_) => true,
@@ -1029,6 +1029,7 @@ priv fn script_access(sql: str) -> ScriptAccess {
         if tok_punct(b, t, ';') { at = tok_after(t); continue }
         seen = true
         let .Some((end, _)) = (try next_sql(b, t.off)).ok() else { return .Read }
+        if changes_rows(b, t) { return .Write }
         if !is_read(b, t) {
             if tok_is(b, t, "PRAGMA") {
                 let .Some(op) = (try parse_pragma(sql[t.off..end])).ok() else { return .Read }

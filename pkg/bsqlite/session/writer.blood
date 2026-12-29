@@ -518,6 +518,28 @@ priv fn pragma_control(mut s: Session, op: PragmaOp, labels: bool, mut out: Outp
         .QueryOnly => pragma_output(op, [.Int(if s.rules.query_only { 1 } else { 0 })], labels, mut out)?,
         .SetQueryOnly(on) => s.rules.query_only = on,
         .Reported(_, value) => pragma_output(op, [.Int(value)], labels, mut out)?,
+        .DataVersion => pragma_output(op, [.Int(s.data_version)], labels, mut out)?,
+        // Like SQLite, a database that has pages keeps its encoding and its auto-vacuum mode.
+        .SetEncoding(name) => {
+            let kind = text_encoding(name)
+            if kind is .None { set_err_text(mut s.pager, "unsupported encoding: $name"); fail Error.Unsupported }
+            if kind is .Some(.Utf16) && ss_pages(s.pager) == 0 {
+                set_err_text(mut s.pager, "a new database can only use UTF-8")
+                fail Error.Unsupported
+            }
+        }
+        .SetAutoVacuum(on) => {
+            if on && ss_pages(s.pager) == 0 {
+                set_err_text(mut s.pager, "auto_vacuum is not supported")
+                fail Error.Unsupported
+            }
+        }
+        .SetCaseSensitiveLike(on) => {
+            if on {
+                set_err_text(mut s.pager, "case_sensitive_like is not supported")
+                fail Error.Unsupported
+            }
+        }
         .SetRecursiveTriggers(on) => {
             if on != s.rules.recursive {
                 tick_semantics(mut s)?
@@ -560,7 +582,8 @@ priv fn pragma_control(mut s: Session, op: PragmaOp, labels: bool, mut out: Outp
             pragma_output(op, [.Int(if s.pager.fast_paths { 1 } else { 0 })], labels, mut out)?
         }
         .TableInfo(_) | .TableXInfo(_) | .IndexList(_) | .IndexInfo(_) | .IndexXInfo(_) |
-            .DatabaseList | .TableList | .IntegrityCheck | .QuickCheck => introspection_report(mut s, op, labels, mut out)?,
+            .DatabaseList | .TableList | .IntegrityCheck | .QuickCheck |
+            .FunctionList | .ModuleList | .PragmaList | .CompileOptions => introspection_report(mut s, op, labels, mut out)?,
         .SetUserVersion(_) | .SetApplicationId(_) => {
             require_writer(mut s)?
             let boundary = open_write_boundary(mut s)?

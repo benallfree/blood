@@ -484,6 +484,8 @@ priv fn main_file_path(p: Pager) -> str {
     p.files.path.clone()
 }
 
+priv fn is_schema_name(name: str) -> bool { name_eq(name, "sqlite_schema") || name_eq(name, "sqlite_master") }
+
 priv fn introspection_report(mut s: Session, op: PragmaOp, labels: bool, mut out: Output) needs { std.sys.Fs } fails { Error } {
     fresh_catalog(mut s)?
     let .Some(cat) = s.catalog else { fail Error.Corrupt }
@@ -511,12 +513,19 @@ priv fn introspection_report(mut s: Session, op: PragmaOp, labels: bool, mut out
         .DatabaseList => {
             report_row(mut r, [.Int(0), ss_text("main"), ss_text(main_file_path(s.pager))])?
         }
-        .IntegrityCheck | .QuickCheck => {
+        .FunctionList | .ModuleList | .PragmaList | .CompileOptions => library_listing(op, mut r)?,
+        .IntegrityCheck(scope) | .QuickCheck(scope) => {
+            let master = scope.table is .Some(n) && is_schema_name(n)
+            if scope.table is .Some(n) && !master && cat.schema.table_index(n) is .None &&
+                cat.schema.view_index(n) is .None && cat.schema.fts_index(n) is .None {
+                set_err_text(mut s.pager, "no such table: $n")
+                fail Error.NotFound
+            }
             let tw = tree_work()
             let clean = true
             let a = Admission { claims: Claims { count: 0 } }
             let run = try {
-                if !(current_head(s.pager).extent is .Virtual) && page_count(s.pager) > 0 &&
+                if (scope.table is .None || master) && !(current_head(s.pager).extent is .Virtual) && page_count(s.pager) > 0 &&
                     proof_walk_live(mut s.pager, mut a, schema_tree())? is .None {
                     clean = false
                     report_row(mut r, [ss_text("corruption in table sqlite_schema")])?
@@ -524,6 +533,8 @@ priv fn introspection_report(mut s: Session, op: PragmaOp, labels: bool, mut out
                 for ti in 0..cat.schema.tables.len() {
                     let tid = TableId { raw: ti.to_u32() }
                     let t = cat.schema.tables[ti]
+                    if r.rows.len() >= scope.limit { break }
+                    if scope.table is .Some(n) && !name_eq(n, t.name) { continue }
                     if t.without_rowid {
                         let .Some(cluster) = t.cluster else { fail Error.Unsupported }
                         if !cluster.ordered || cluster.terms.len() == 0 { fail Error.Unsupported }
@@ -536,6 +547,7 @@ priv fn introspection_report(mut s: Session, op: PragmaOp, labels: bool, mut out
                         continue
                     }
                     for tree in cat.tables[ti].secondaries {
+                        if r.rows.len() >= scope.limit { break }
                         let spec = cat.trees[tree.raw]
                         let .Secondary(ix) = spec.kind else { fail Error.Corrupt }
                         let ix_def = cat.schema.indexes[ix.raw]

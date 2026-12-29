@@ -35,7 +35,12 @@ enum PragmaOp {
     IndexXInfo(Option<str>),
     DatabaseList, TableList(Option<str>),
     BusyTimeout, SetBusyTimeout(i64),
-    IntegrityCheck, QuickCheck,
+    IntegrityCheck(CheckScope), QuickCheck(CheckScope),
+    DataVersion,
+    SetEncoding(str),
+    SetAutoVacuum(bool),
+    SetCaseSensitiveLike(bool),
+    FunctionList, ModuleList, PragmaList, CompileOptions,
     LockingMode, SetLockingMode(bool),
     Fullfsync, SetFullfsync(bool),
     TempStore, SetTempStore(u8),
@@ -45,6 +50,29 @@ enum PragmaOp {
     JournalSizeLimit, SetJournalSizeLimit(i64),
     TrustedSchema, SetTrustedSchema(bool),
     BsqliteFastPaths, SetBsqliteFastPaths(bool),
+}
+
+/// What `integrity_check` and `quick_check` read: one table or all, and how many problems they report.
+priv struct CheckScope {
+    priv table: Option<str> = .None,
+    priv limit: u64 = 100,
+}
+
+/// `integrity_check(N)` stops after N problems, `integrity_check(name)` reads one table.
+priv fn check_scope(text: str, negative: bool) -> CheckScope {
+    if text.len() == 0 || !is_digit(text.byte(0)) { return CheckScope { table: .Some(text.clone()) } }
+    let n = (try pragma_number(text, negative, 0)).ok() ?? 0
+    if n > 0 { CheckScope { limit: n.to_u64() } } else { CheckScope {} }
+}
+
+@derive(Copy, Eq)
+priv enum TextEncoding { Utf8, Utf16 }
+
+/// The encodings SQLite knows by name.
+priv fn text_encoding(name: str) -> Option<TextEncoding> {
+    for known in ["UTF8", "UTF-8"] { if name_eq(name, known) { return .Some(.Utf8) } }
+    for known in ["UTF16", "UTF-16", "UTF16le", "UTF-16le", "UTF16be", "UTF-16be"] { if name_eq(name, known) { return .Some(.Utf16) } }
+    .None
 }
 
 fn PragmaOp.writes(op: PragmaOp) -> bool {
@@ -101,7 +129,7 @@ priv fn parse_pragma_inner(sql: [u8]) -> PragmaOp fails { Error } {
         if name_eq(name, "database_list") { return .DatabaseList }
         if name_eq(name, "table_list") { return .TableList(.None) }
         if name_eq(name, "busy_timeout") { return .BusyTimeout }
-        if name_eq(name, "integrity_check") { return .IntegrityCheck }
+        if name_eq(name, "integrity_check") { return .IntegrityCheck(CheckScope {}) }
         if name_eq(name, "locking_mode") { return .LockingMode }
         if name_eq(name, "fullfsync") { return .Fullfsync }
         if name_eq(name, "temp_store") { return .TempStore }
@@ -112,8 +140,10 @@ priv fn parse_pragma_inner(sql: [u8]) -> PragmaOp fails { Error } {
         if name_eq(name, "trusted_schema") { return .TrustedSchema }
         if name_eq(name, "bsqlite_fast_paths") { return .BsqliteFastPaths }
         if name_eq(name, "query_only") { return .QueryOnly }
-        if name_eq(name, "quick_check") { return .QuickCheck }
-        return fixed_setting(name)
+        if name_eq(name, "quick_check") { return .QuickCheck(CheckScope {}) }
+        if name_eq(name, "data_version") { return .DataVersion }
+        if listing(name) is .Some(op) { return op }
+        return fixed_setting(name, false)
     }
     p.pos += 1
     let negative = p.punct('-')
@@ -143,6 +173,15 @@ priv fn parse_pragma_inner(sql: [u8]) -> PragmaOp fails { Error } {
         if name_eq(name, "recursive_triggers") { return .SetRecursiveTriggers(on) }
         return .SetDeferForeignKeys(on)
     }
+    if name_eq(name, "integrity_check") { return .IntegrityCheck(check_scope(text, negative)) }
+    if name_eq(name, "quick_check") { return .QuickCheck(check_scope(text, negative)) }
+    if name_eq(name, "data_version") { return .DataVersion }
+    if name_eq(name, "encoding") { return .SetEncoding(text) }
+    if name_eq(name, "case_sensitive_like") { return .SetCaseSensitiveLike(!negative && pragma_bool(text)) }
+    if name_eq(name, "auto_vacuum") {
+        return .SetAutoVacuum(!negative && (name_eq(text, "full") || name_eq(text, "incremental") || text == "1" || text == "2"))
+    }
+    if listing(name) is .Some(op) { return op }
     if !signed && name_eq(name, "foreign_key_check") { return .ForeignKeyCheckTable(text) }
     if !signed && name_eq(name, "foreign_key_list") { return .ForeignKeyList(.Some(text)) }
     if !signed && name_eq(name, "table_info") { return .TableInfo(.Some(text)) }
@@ -214,7 +253,7 @@ priv fn parse_pragma_inner(sql: [u8]) -> PragmaOp fails { Error } {
         if name_eq(name, "user_version") { return .SetUserVersion(word) }
         return .SetApplicationId(word)
     } else {
-        return fixed_setting(name)
+        return fixed_setting(name, true)
     }
     // SQLite answers the current mode for a word it doesn't know.
     if name_eq(name, "journal_mode") { .JournalMode } else { .Optimize }
@@ -287,17 +326,29 @@ priv fn pragma_number(text: str, negative: bool, at: u64) -> i64 fails { Error }
     if n < -2_147_483_648 || n > 2_147_483_647 { 0 } else { n }
 }
 
+/// Pragmas that list what the library offers. Like SQLite, they ignore an argument.
+priv fn listing(name: str) -> Option<PragmaOp> {
+    if name_eq(name, "function_list") { return .Some(.FunctionList) }
+    if name_eq(name, "module_list") { return .Some(.ModuleList) }
+    if name_eq(name, "pragma_list") { return .Some(.PragmaList) }
+    if name_eq(name, "compile_options") { return .Some(.CompileOptions) }
+    .None
+}
+
 /// Settings with one possible value here. SQLite ignores a pragma it doesn't know.
-priv fn fixed_setting(name: str) -> PragmaOp {
-    let values: [(str, i64); 20] = [
+/// Setting a limit answers the value in effect, and setting anything else answers nothing.
+priv fn fixed_setting(name: str, setting: bool) -> PragmaOp {
+    let values: [(str, i64); 19] = [
         ("auto_vacuum", 0), ("automatic_index", 1), ("secure_delete", 0), ("cell_size_check", 0), ("checkpoint_fullfsync", 0),
         ("count_changes", 0), ("empty_result_callbacks", 0), ("full_column_names", 0), ("ignore_check_constraints", 0),
         ("legacy_alter_table", 0), ("max_page_count", 4294967294), ("read_uncommitted", 0), ("reverse_unordered_selects", 0),
         ("short_column_names", 1), ("writable_schema", 0), ("analysis_limit", 0), ("hard_heap_limit", 0), ("soft_heap_limit", 0),
-        ("data_version", 1), ("cache_spill", 483),
+        ("cache_spill", 483),
     ]
     for (known, value) in values {
-        if name_eq(name, known) { return .Reported(known.clone(), value) }
+        if !name_eq(name, known) { continue }
+        if setting && !listed(" max_page_count secure_delete analysis_limit hard_heap_limit soft_heap_limit ", known) { return .Optimize }
+        return .Reported(known.clone(), value)
     }
     .Optimize
 }
@@ -329,6 +380,11 @@ priv fn pragma_labels(op: PragmaOp) -> Vec<str> {
         .QueryOnly => ["query_only"],
         .Reported(name, _) => [name.clone()],
         .QuickCheck => ["quick_check"],
+        .DataVersion => ["data_version"],
+        .FunctionList => ["name", "builtin", "type", "enc", "narg", "flags"],
+        .ModuleList | .PragmaList => ["name"],
+        .CompileOptions => ["compile_options"],
+        .SetEncoding | .SetAutoVacuum | .SetCaseSensitiveLike => [],
         .SetForeignKeys | .SetDeferForeignKeys | .SetRecursiveTriggers | .SetQueryOnly => [],
         .ForeignKeyCheck | .ForeignKeyCheckTable => ["table", "rowid", "parent", "fkid"],
         .ForeignKeyList => ["id", "seq", "table", "from", "to", "on_update", "on_delete", "match"],

@@ -225,6 +225,7 @@ priv fn refresh_session_state(mut s: Session, access: Access, changed: bool) nee
     let is_writer = writer_access(access)
     let need_admit = s.pager.proof is .Needed &&
         (access is .SharedWriter || (is_writer && !is_virtual(s.pager) && page_count(s.pager) != 0))
+    if changed { s.data_version += 1 }
     if !changed && !need_admit { return }
     if is_writer && (access is .SharedWriter || s.pager.proof is .Needed) {
         s.facts = empty_evidence_for(s.trusted)
@@ -357,6 +358,8 @@ priv fn is_read_only_pragma(op: PragmaOp) -> bool {
         .ForeignKeyList | .CacheSize | .TableInfo | .TableXInfo |
         .IndexList | .IndexInfo | .IndexXInfo | .DatabaseList | .TableList |
         .BusyTimeout | .IntegrityCheck | .LockingMode | .Fullfsync |
+        .DataVersion | .SetEncoding | .SetAutoVacuum | .SetCaseSensitiveLike |
+        .FunctionList | .ModuleList | .PragmaList | .CompileOptions |
         .TempStore | .MmapSize | .Threads | .Optimize | .JournalSizeLimit | .TrustedSchema | .BsqliteFastPaths
 }
 

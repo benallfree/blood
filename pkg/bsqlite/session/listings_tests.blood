@@ -1,0 +1,149 @@
+/// PRAGMAs that report settings, checks and what the library offers, and scripts whose only write starts with WITH.
+namespace bsqlite
+
+priv fn li_rows(mut db: Database, sql: str) -> str needs { std.sys.Fs } fails { Error } {
+    let out = Output.memory()
+    defer out.release()
+    let _ = execute_one(mut db.session, sql, false, mut out)?
+    std.text.from_utf8_slice(out.buf.view_of()) ?? "<bad>"
+}
+
+test "a script whose only write starts with WITH opens the file for writing" {
+    provide { std.sys.MemFs } {
+        assert write_test_script("CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT)")? == ""
+        assert write_test_script("WITH s(x, y) AS (VALUES (1, 'one'), (2, 'two')) INSERT INTO t SELECT x, y FROM s")? == ""
+        assert write_test_script("WITH RECURSIVE n(i) AS (SELECT 3 UNION ALL SELECT i + 1 FROM n WHERE i < 5), m AS (SELECT i FROM n) REPLACE INTO t SELECT i, 'many' FROM m")? == ""
+        assert write_test_script("SELECT count(*) FROM t; WITH s AS MATERIALIZED (SELECT 2 AS k) UPDATE t SET b = 'TWO' WHERE a IN (SELECT k FROM s)")? == "5\n"
+        assert write_test_script("/* c */ with s AS (SELECT 1 AS k) DELETE FROM t WHERE a IN (SELECT k FROM s) RETURNING b")? == "one\n"
+        assert write_test_script("SELECT a, b FROM t ORDER BY a")? == "2\tTWO\n3\tmany\n4\tmany\n5\tmany\n"
+        assert script_access("WITH s AS (SELECT 'INSERT' AS x) SELECT x FROM s") is .Read
+        assert script_access("WITH \"insert\"(x) AS (SELECT 1) SELECT x FROM \"insert\"") is .Read
+        assert script_access("WITH s AS (SELECT 1) DELETE FROM t") is .Write
+        assert script_access("WITH s AS (SELECT 1") is .Read
+    }
+}
+
+test "integrity_check and quick_check take a table or a limit" {
+    provide { std.sys.MemFs } {
+        let path = "/ic-scope.db"
+        {
+            let db = Database.open_writer(path, "/")?
+            defer Database.close(move db)
+            let _ = db.exec("PRAGMA page_size=512; CREATE TABLE a(x); CREATE TABLE b(x); CREATE TABLE c(x); CREATE VIEW v AS SELECT 1; INSERT INTO a VALUES(1); INSERT INTO b VALUES(1); INSERT INTO c VALUES(1)")?
+            for sql in ["PRAGMA integrity_check(a)", "PRAGMA integrity_check('B')", "PRAGMA integrity_check=5", "PRAGMA integrity_check(0)", "PRAGMA integrity_check(-3)",
+                "PRAGMA quick_check(a)", "PRAGMA quick_check(1)", "PRAGMA integrity_check(sqlite_schema)", "PRAGMA integrity_check(v)"] {
+                assert li_rows(mut db, sql)? == "ok\n"
+            }
+            assert (try db.exec("PRAGMA integrity_check(nosuch)")) is .Err(.NotFound)
+            assert db.session.pager.err_text == "no such table: nosuch"
+        }
+        // Break the pages of b and c.
+        let bytes = try { std.sys.Fs.read(path)? } catch { _ => fail Error.Io }
+        bytes[2 * 512 + 7] = 5
+        bytes[3 * 512 + 7] = 5
+        try { std.sys.Fs.write(path, bytes)? } catch { _ => fail Error.Io }
+        let ro = Database.open(path)?
+        defer Database.close(move ro)
+        assert li_rows(mut ro, "PRAGMA integrity_check")? == "corruption in table b\ncorruption in table c\n"
+        assert li_rows(mut ro, "PRAGMA integrity_check(1)")? == "corruption in table b\n"
+        assert li_rows(mut ro, "PRAGMA integrity_check(c)")? == "corruption in table c\n"
+        assert li_rows(mut ro, "PRAGMA integrity_check(a)")? == "ok\n"
+    }
+}
+
+test "PRAGMAs that ask for something missing fail instead of being ignored" {
+    provide { std.sys.MemFs } {
+        let db = Database.open_writer("/new.db", "/")?
+        defer Database.close(move db)
+        for sql in ["PRAGMA encoding='UTF-16'", "PRAGMA encoding=\"UTF-16le\"", "PRAGMA encoding='utf16be'", "PRAGMA encoding='latin1'",
+            "PRAGMA auto_vacuum=1", "PRAGMA auto_vacuum=FULL", "PRAGMA auto_vacuum(incremental)", "PRAGMA case_sensitive_like=ON"] {
+            assert (try db.exec(sql)) is .Err(.Unsupported)
+        }
+        for sql in ["PRAGMA encoding='UTF-8'", "PRAGMA encoding=utf8", "PRAGMA auto_vacuum=NONE", "PRAGMA auto_vacuum=0",
+            "PRAGMA case_sensitive_like=OFF", "PRAGMA case_sensitive_like"] {
+            assert li_rows(mut db, sql)? == ""
+        }
+        let _ = db.exec("CREATE TABLE t(x)")?
+        // SQLite keeps both settings of a database that has pages, and says nothing.
+        assert li_rows(mut db, "PRAGMA encoding='UTF-16le'")? == "" && li_rows(mut db, "PRAGMA encoding")? == "UTF-8\n"
+        assert li_rows(mut db, "PRAGMA auto_vacuum=2")? == "" && li_rows(mut db, "PRAGMA auto_vacuum")? == "0\n"
+        assert (try db.exec("PRAGMA encoding='latin1'")) is .Err(.Unsupported)
+        assert db.session.pager.err_text == "unsupported encoding: latin1"
+    }
+}
+
+test "setting a fixed PRAGMA answers a row only where SQLite does" {
+    provide { std.sys.MemFs } {
+        let db = Database.open_memory_rw()?
+        defer Database.close(move db)
+        for name in ["legacy_alter_table", "read_uncommitted", "writable_schema", "ignore_check_constraints", "automatic_index", "cache_spill"] {
+            assert li_rows(mut db, "PRAGMA $name=1")? == ""
+            assert li_rows(mut db, "PRAGMA $name")? != ""
+        }
+        assert li_rows(mut db, "PRAGMA secure_delete=1")? == "0\n"
+        assert li_rows(mut db, "PRAGMA max_page_count=10")? == "4294967294\n"
+    }
+}
+
+test "data_version changes when another connection commits" {
+    provide { std.sys.MemFs } {
+        for mode in ["WAL", "DELETE"] {
+            let path = "/dv-$mode.db"
+            let a = Database.open_writer(path, "/")?
+            defer Database.close(move a)
+            let _ = a.exec("PRAGMA journal_mode=$mode; CREATE TABLE t(x)")?
+            let first = li_rows(mut a, "PRAGMA data_version")?
+            let _ = a.exec("INSERT INTO t VALUES(1); INSERT INTO t VALUES(2)")?
+            assert li_rows(mut a, "PRAGMA data_version")? == first
+            let b = Database.open_writer(path, "/")?
+            defer Database.close(move b)
+            let _ = b.exec("INSERT INTO t VALUES(3)")?
+            let second = li_rows(mut a, "PRAGMA data_version")?
+            assert second != first
+            assert li_rows(mut a, "PRAGMA data_version")? == second
+        }
+    }
+}
+
+test "every listed function, pragma and module is known here" {
+    provide { std.sys.MemFs } {
+        let db = Database.open_memory_rw()?
+        defer Database.close(move db)
+        let _ = db.exec("CREATE TABLE t(x); INSERT INTO t VALUES(1)")?
+        let special = " -> ->> current_date current_time current_timestamp json_extract json_object json_group_object likelihood json_array_length json_type json_patch json_insert json_replace json_set "
+        let fns = db.query("PRAGMA function_list")?
+        assert fns.len() > 120 && qp_col_names(fns) == ["name", "builtin", "type", "enc", "narg", "flags"]
+        for i in 0..fns.len() {
+            let .Some(c0) = fns.cell(i, 0) else { fail Error.Corrupt }
+            let .Some(c2) = fns.cell(i, 2) else { fail Error.Corrupt }
+            let .Some(c4) = fns.cell(i, 4) else { fail Error.Corrupt }
+            let name = (c0.as_str() ?? "").clone()
+            if listed(special, name) { continue }
+            let narg = c4.as_i64() ?? 0
+            let count = if narg < 0 { 0 - narg } else { narg }
+            let args = ""
+            for k in 0..count { args.push(if k == 0 { "1" } else { ", 1" }) }
+            let over = if c2.as_str() == .Some("w") { " OVER ()" } else { "" }
+            let sql = "SELECT $name($args)$over FROM t"
+            let ran = try db.query(sql)
+            if ran is .Err(_) { dbg(sql) }
+            assert ran is .Ok(_)
+        }
+        for sql in ["SELECT '[1]' -> 0, '[1]' ->> 0, current_date, current_time, current_timestamp", "SELECT json_extract('[1]', '$[0]'), json_object('a', 1), likelihood(1, 0.5)",
+            "SELECT json_array_length('[1]', '$'), json_type('[1]', '$'), json_patch('{}', '{}')", "SELECT json_insert('{}', '$.a', 1), json_replace('{}', '$.a', 1), json_set('{}', '$.a', 1)",
+            "SELECT json_group_object('a', x) FROM t"] {
+            let _ = db.query(sql)?
+        }
+        let pragmas = db.query("PRAGMA pragma_list")?
+        assert pragmas.len() > 50
+        for i in 0..pragmas.len() {
+            let .Some(c) = pragmas.cell(i, 0) else { fail Error.Corrupt }
+            let name = (c.as_str() ?? "").clone()
+            let op = parse_pragma("PRAGMA $name")?
+            if op is .Optimize && !listed(" optimize collation_list ", name) { dbg(name); assert false }
+        }
+        assert li_rows(mut db, "PRAGMA module_list")? == "fts5\njson_each\njson_tree\npragma_table_info\n"
+        assert std.text.contains(li_rows(mut db, "PRAGMA main.compile_options")?, "ENABLE_FTS5\n")
+        assert db.query("SELECT * FROM json_tree('[1]')")?.len() == 2
+    }
+}
