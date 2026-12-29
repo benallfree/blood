@@ -1,0 +1,4 @@
+/// Opt-in workspace: keeps this generator outside the compiler's bootstrap workspace.
+/// Build from a disposable workspace containing `std`, `pkg/xml` and `tools/svd-registers`
+/// (see `tools/svd-registers/README.md`).
+Workspace { members: ["."] }

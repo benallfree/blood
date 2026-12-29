@@ -2,5 +2,6 @@
 Package {
     name: "blink"
     entry: "blink.main"
+    deps: [Dep { name: "nrf52840" }]
     ffi: Ffi {}
 }
