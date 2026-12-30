@@ -84,11 +84,20 @@ jobs:
           compression-level: 0
           if-no-files-found: error
 
+  # The build script calls its arm64 archive a cross build, because Blood makes it on x86-64. It works the same on
+  # an arm64 runner, where qemu-user runs its checks. Training for PGO isn't supported there, as in Blood's archive.
   linux:
+    name: linux (${{ matrix.target }})
     needs: plan
-    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        include:
+          - { target: linux-x86_64, arch: x86_64, runner: ubuntu-24.04, packages: "" }
+          - { target: linux-arm64, arch: aarch64, runner: ubuntu-24.04-arm, packages: libc6-dev qemu-user libc6-arm64-cross }
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 300
     env:
+      TARGET: ${{ matrix.target }}
       BUILDER_IMAGE: ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
       OLDEST_IMAGE: almalinux:8@sha256:768bedc30fe0a536adb0a65d2eddb7caad364e514fbddd0ae9e026975f590342
     steps:
@@ -102,32 +111,41 @@ jobs:
           set -euo pipefail
           scratch="$RUNNER_TEMP/scratch"
           mkdir -p "$scratch/tmp"
-          RUNNER_TEMP="$scratch" BLOOD_RELEASE_REPO="$UPSTREAM" .github/release/seed.sh linux-x86_64
+          RUNNER_TEMP="$scratch" BLOOD_RELEASE_REPO="$UPSTREAM" .github/release/seed.sh "$TARGET"
           sh tools/stage-compiler-share.sh --fetch-prev --tag "${{ needs.plan.outputs.prev_tag }}" \
             --repo "$GITHUB_WORKSPACE" --gh-repo "$UPSTREAM" --out "$scratch/prev-sigs" --allow-missing
-          tools/prepare-almalinux8-sysroot.sh "$scratch/sysroot-al8"
+          tools/prepare-almalinux8-sysroot.sh --arch "${{ matrix.arch }}" "$scratch/sysroot-al8"
       - name: Build, package and check
         run: |
           set -euo pipefail
-          docker run --rm -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
+          docker run --rm -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -e TARGET -e PACKAGES="${{ matrix.packages }}" \
             -v "$GITHUB_WORKSPACE:/workspace:ro" -v "$RUNNER_TEMP/scratch:/scratch" \
             "$BUILDER_IMAGE" sh -eu -c '
               trap "chown -R $HOST_UID:$HOST_GID /scratch" EXIT
               export DEBIAN_FRONTEND=noninteractive
               apt-get update -qq
-              apt-get install -yqq --no-install-recommends clang lld llvm libclang-rt-dev binutils file gzip tar coreutils ca-certificates
+              apt-get install -yqq --no-install-recommends clang lld llvm libclang-rt-dev binutils file gzip tar coreutils ca-certificates $PACKAGES
               export TMPDIR=/scratch/tmp BLOOD_JOBS=2 BLOOD_RELEASE_LTO=thin BLOOD_RELEASE_PGO=1 BLOOD_PREV_SIGS_DIR=/scratch/prev-sigs
-              sh /workspace/tools/build-linux-compiler-release.sh /scratch/seed/blood /scratch/sysroot-al8 /scratch/dist
+              compiler=/scratch/seed/blood
+              if [ "$TARGET" = linux-arm64 ]; then
+                # The script wants a compiler of this version that runs here.
+                export BLOOD_RELEASE_PGO=0 BLOOD_HOST_BLOOD=/scratch/host/blood
+                mkdir /scratch/host
+                sh /workspace/tools/stage-bootstrap-ws.sh /scratch/host/ws /workspace
+                (cd /scratch/host/ws && BLOOD_STD_STORE=0 BLOOD_OBJ_CACHE=0 BLOOD_CC=clang "$compiler" --db /scratch/host/db build blood.drive.main -o "$BLOOD_HOST_BLOOD")
+                compiler=$BLOOD_HOST_BLOOD
+              fi
+              sh /workspace/tools/build-linux-compiler-release.sh --target "$TARGET" "$compiler" /scratch/sysroot-al8 /scratch/dist
             '
       - name: Run the archive on the oldest supported glibc
         run: |
           set -euo pipefail
-          archive=$(basename "$RUNNER_TEMP"/scratch/dist/plasma-*-linux-x86_64.tar.gz)
+          archive=$(basename "$RUNNER_TEMP"/scratch/dist/plasma-*-"$TARGET".tar.gz)
           docker run --rm --network none -v "$RUNNER_TEMP/scratch/dist:/dist:ro" -v "$GITHUB_WORKSPACE:/workspace:ro" \
             "$OLDEST_IMAGE" sh /workspace/tools/smoke-linux-compiler-release.sh "/dist/$archive" "${{ needs.plan.outputs.version }}"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: archive-linux
+          name: archive-${{ matrix.target }}
           path: ${{ runner.temp }}/scratch/dist/plasma-*.tar.gz
           compression-level: 0
           if-no-files-found: error

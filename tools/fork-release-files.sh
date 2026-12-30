@@ -24,6 +24,7 @@ sha() {
 }
 mac=$(sha macos-arm64.tar.gz)
 linux=$(sha linux-x86_64.tar.gz)
+linux_arm=$(sha linux-arm64.tar.gz)
 windows=$(sha windows-x86_64.zip)
 base="https://github.com/$repo/releases/download/v$version"
 mkdir -p "$out"
@@ -46,11 +47,14 @@ class Plasma < Formula
   end
 
   on_linux do
-    depends_on arch: :x86_64
-
     on_intel do
       url "$base/plasma-$version-linux-x86_64.tar.gz"
       sha256 "$linux"
+    end
+
+    on_arm do
+      url "$base/plasma-$version-linux-arm64.tar.gz"
+      sha256 "$linux_arm"
     end
   end
 
@@ -119,6 +123,7 @@ cat > "$out/stable.json" <<EOF
     "targets": {
       "macos-arm64": { "sha256": "$mac" },
       "linux-x64": { "sha256": "$linux" },
+      "linux-arm64": { "sha256": "$linux_arm" },
       "windows-x64": { "sha256": "$windows" }
     }
   }
