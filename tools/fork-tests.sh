@@ -13,7 +13,8 @@
 #   cd PLAIN-CHECKOUT && FORK/tools/fork-tests.sh alone FORK/target/fork-tests/DIR/new-failures.txt
 #
 # Logs and results are in target/fork-tests/. A second run at the same commit skips finished parts.
-# Failures listed in tools/fork-known-failures.tsv are reported apart from new ones.
+# Failures listed in tools/fork-known-failures.tsv, or fork-known-failures-linux.tsv on Linux, are reported apart
+# from new ones.
 #
 # Environment: BLOOD (the binary, default `blood`), BLOOD_JOBS (default 8), FORK_TESTS_PART (test
 # files in one part, default 80).
@@ -26,6 +27,7 @@ export LC_ALL
 
 tools=$(cd "$(dirname "$0")" && pwd -P)
 known=$tools/fork-known-failures.tsv
+[ "$(uname)" != Linux ] || known=$tools/fork-known-failures-linux.tsv
 usage() { awk 'NR == 1 { next } !/^#/ { exit } { sub(/^# ?/, ""); print }' "$0"; }
 die() { printf 'fork-tests: %s\n' "$*" >&2; exit 2; }
 say() { printf '%s %s\n' "$(date +%T)" "$*"; }
