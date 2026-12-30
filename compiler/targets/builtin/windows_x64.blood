@@ -10,6 +10,7 @@ pub const TARGET_WINDOWS_X64: TargetDefinition = TargetDefinition {
     chip: .None,
     c_abi: .Win64, c_narrow_int_ext: .None, c_bool_ext: .ZeroExt,
     c_callers_extend: true, stack_probe_attrs: STACK_PROBE_WIN_ATTRS,
+    clang_triple: .None, std_archive: false,
     crypto_probe: .Cpuid, probes_avx512: true, variadic_floats_in_gprs: false, objc_stret: false, inode64_symbols: false,
     data_layout: "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128",
     cpu_flag: .Some("-march=x86-64-v3"),

@@ -10,7 +10,9 @@ pub const SYSTEM_WASM_FREESTANDING: TargetSystem = TargetSystem {
     wasi_calls: false, compact_traps: true, long_is_pointer_wide: true, nfds_bits: 32, off_bits: 64,
     dso_local_data: false, small_memory: false,
     tls_by_accessor: false, initial_exec_tls: false, export_mark: .WasmName, runs_test_batches: false,
+    std_os: .Wasm, freestanding: true, apple_sdk: .None, macho_platform: 0, runs_on_mac: false,
+    ndk: false, jni_entry_points: false, library_soname: false, max_page_bytes: 0,
 }
 pub const SYSTEM_WASI: TargetSystem = TargetSystem {
-    os: .Wasi, blame_section: .DotBloodBlame, errno: .WasiWeakLocation, wasi_calls: true, compact_traps: false, ..SYSTEM_WASM_FREESTANDING
+    os: .Wasi, blame_section: .DotBloodBlame, errno: .WasiWeakLocation, wasi_calls: true, freestanding: false, compact_traps: false, ..SYSTEM_WASM_FREESTANDING
 }

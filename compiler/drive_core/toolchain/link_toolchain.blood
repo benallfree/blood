@@ -302,7 +302,7 @@ pub fn cc_program() -> str needs { std.os.Libc } {
 /// WebAssembly targets, delegates to [[cc_wasm_windows_for]]; otherwise `cc_program()`.
 pub fn cc_program_for(target: Target) -> str needs { std.os.Libc } {
     if cc_override_program() is .Some(value) { return value }
-    if target.is_android() {
+    if target.system().ndk {
         if android_ndk_clang() is Option.Some(p) { return p }
     }
     if target.obj_format() is compiler.ObjFormat.Wasm {
@@ -575,7 +575,7 @@ pub fn cc_resolve_for_target(cc_path: str, target: Target) -> str needs { std.os
         return cc_path.clone()
     }
     let is_wasm = target.obj_format() is compiler.ObjFormat.Wasm
-    if !is_wasm && !target.is_android() { return cc_path.clone() }
+    if !is_wasm && !target.system().ndk { return cc_path.clone() }
     if cc_is_bare_default(cc_path) { return cc_program_for(target) }
     cc_path.clone()
 }
@@ -1163,7 +1163,7 @@ priv fn cc_prereq_hint_for(
 ) -> Option<str> {
     match failure {
         CcFailure.Spawn { target } => {
-            if target is .Some(t) && t.is_android() {
+            if target is .Some(t) && t.system().ndk {
                 return .Some("hint: `$cc_prog` was not found while building for Android (`${t.triple()}`). Install the Android NDK (API 28+) and set `ANDROID_NDK_HOME` or `ANDROID_HOME`, or point `BLOOD_CC` at the NDK `clang`.")
             }
             if ascii_lower(cc_prog).contains("wasm-ld") {
@@ -1189,7 +1189,7 @@ priv fn cc_prereq_hint_for(
             .None
         }
         CcFailure.Exit { stderr, clang_major, lld_major, target, resolved_cc, cc_is_apple } => {
-            if target is .Some(t) && t.is_android() {
+            if target is .Some(t) && t.system().ndk {
                 if clang_major is .Some(major) && major < MIN_CLANG_MAJOR {
                     return .Some("hint: found Clang $major (`$cc_prog`), but Blood requires Clang $MIN_CLANG_MAJOR+. Install a current Android NDK (API 28+) and set `ANDROID_NDK_HOME` or `ANDROID_HOME`, or set `BLOOD_CC=/path/to/ndk/clang`.")
                 }
@@ -1256,7 +1256,6 @@ priv fn cc_prereq_hint_for(
                 return .Some("hint: Blood requires Clang $MIN_CLANG_MAJOR+ (emitted LLVM IR uses opaque `ptr` and `memory(...)`). $action $how, or set `BLOOD_CC=$env_ex`. $VM_TEST_HINT")
             }
             if target is .Some(t)
-                && t.os() is compiler.TargetOsKind.Linux
                 && t.env() is compiler.ParsedEnv.Gnu
                 && !is_wasm_ld_invocation(cc_prog, target)
                 && stderr_is_linux_glibc_cross_sysroot(stderr, t, os, host_arch)

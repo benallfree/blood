@@ -197,7 +197,6 @@ priv fn glibc_version_packs_relr(version: str) -> bool {
 priv fn relr_target_matches_host(target: Target, host_target: Target) -> bool {
     target == host_target
         && target.obj_format() is compiler.ObjFormat.Elf
-        && target.os() is compiler.TargetOsKind.Linux
         && target.env() is compiler.ParsedEnv.Gnu
 }
 
@@ -1642,7 +1641,7 @@ pub fn cdylib_elf_version_script() -> str {
 pub fn cdylib_elf_version_script_prefixed(exports: Option<Vec<str>>, pfx: str, target: Target) -> str {
     let .Some(list) = exports else { return cdylib_elf_version_script() }
     let all = list.clone()
-    if target.is_android() {
+    if target.system().jni_entry_points {
         for sym in ANDROID_CDYLIB_ENTRYPOINTS { all.push(sym.clone()) }
     }
     let out: str = "{\n  global:\n"
@@ -1708,7 +1707,7 @@ priv fn link_platform_args(target: Target, kind: LinkKind, purpose: EmitPurpose,
             // Skips the entire Windows lld-link block (`-fms-runtime-lib=dll`, `-fuse-ld=lld`,
             // `/Brepro`, `/NODEFAULTLIB:libcmt`, `/STACK:*`, `/OPT:*`, `/INCREMENTAL:NO`,
             // `/DEBUG*` and PDB flags), not just UCRT, stack reserve and PDB policy.
-            if !target.is_windows() { return out }
+            if !target.system().win32 { return out }
             out.push("-fms-runtime-lib=dll")
             out.push("-fuse-ld=lld")
             out.push("-Wl,/Brepro")
@@ -1736,7 +1735,7 @@ priv fn link_platform_args(target: Target, kind: LinkKind, purpose: EmitPurpose,
             if !release { out.push("-Wl,-no_deduplicate") }
             // Only a macOS image may search the host's desktop frameworks. An app slice gets its
             // frameworks from its own SDK or the linking Xcode project, never from macOS AppKit.
-            if target.os() is compiler.TargetOsKind.MacOs {
+            if target.uses_macos_sdk() {
                 for d in DARWIN_FRAMEWORK_DIRS { out.push("-F$d") }
             }
             let keep = keep_syms || !link_release_strips(kind)
@@ -1758,25 +1757,21 @@ priv fn link_platform_args(target: Target, kind: LinkKind, purpose: EmitPurpose,
             // same flag for both PIE and shared images, regardless of clang's defaults.
             if link_is_image(kind) {
                 out.push("-Wl,-z,relro,-z,now")
-                // Android 15+ requires 16 KiB PT_LOAD alignment; NDK r27 defaults to 4096.
-                if target.is_android() { out.push("-Wl,-z,max-page-size=16384") }
+                let page = target.system().max_page_bytes
+                if page != 0 { out.push("-Wl,-z,max-page-size=$page") }
             }
             // Scope as-needed to our implicit base libraries. Package libraries may run
             // constructors without exporting any referenced symbol, and the caller owns their
             // policy. Linux GNU adds -ldl and -lpthread so glibc < 2.34 resolves dl* and
             // pthread_* symbols; glibc 2.34+ folds both into libc and drops the empty stubs.
-            if target.os() is compiler.TargetOsKind.Linux | compiler.TargetOsKind.Android {
-                out.push("-Wl,--push-state")
-                out.push("-Wl,--as-needed")
-                out.push("-lm")
-                if target.os() is compiler.TargetOsKind.Linux && target.env() is compiler.ParsedEnv.Gnu {
-                    out.push("-ldl")
-                    out.push("-lpthread")
-                }
-                out.push("-Wl,--pop-state")
-            } else {
-                out.push("-lm")
+            out.push("-Wl,--push-state")
+            out.push("-Wl,--as-needed")
+            out.push("-lm")
+            if target.env() is compiler.ParsedEnv.Gnu {
+                out.push("-ldl")
+                out.push("-lpthread")
             }
+            out.push("-Wl,--pop-state")
             let flavor: LinkFlavor = if lld is LinkLld.Absent { LinkFlavor.Elf } else { LinkFlavor.ElfIcf }
             let keep = keep_syms || !link_release_strips(kind)
             for a in link_flags_target(target, purpose, flavor) {
@@ -1801,7 +1796,7 @@ priv fn link_release_strips(kind: LinkKind) -> bool {
 /// for `target`, derived from `link_platform_args` and `WINDOWS_SYSTEM_LIBS` so `blood build --emit-ir`'s
 /// `bootstrap.ps1` shares one source of truth with `link_argv`.
 pub fn link_win_bootstrap_args(target: Target) -> (Vec<str>, Vec<str>) {
-    let win_target: Target = if target.is_windows() {
+    let win_target: Target = if target.system().win32 {
         target
     } else if target.arch() is compiler.TargetArch.Aarch64 {
         WINDOWS_ARM64
@@ -2132,8 +2127,8 @@ pub fn link_argv_with_ver(plan: LinkPlan, inputs: LinkInputs, rsp: str, tmp: str
                 out.push("-shared")
                 out.push("-Wl,--no-undefined")
                 out.push("-Wl,--exclude-libs,ALL")
-                if !(lld is LinkLld.Absent) || target.is_android() { out.push("-Wl,--undefined-version") }
-                if target.is_android() {
+                if !(lld is LinkLld.Absent) || target.system().jni_entry_points { out.push("-Wl,--undefined-version") }
+                if target.system().library_soname {
                     let base = path_basename(plan.out_path)
                     if base != "" {
                         out.push("-Xlinker")
@@ -2150,7 +2145,7 @@ pub fn link_argv_with_ver(plan: LinkPlan, inputs: LinkInputs, rsp: str, tmp: str
         for a in rt_prefix_link_args(target, plan.rt_prefix) { out.push(a.clone()) }
     }
     for a in link_plan_args(inputs) { out.push(a.clone()) }
-    if target.is_windows() {
+    if target.system().win32 {
         // `lld-link` and `link.exe` reference `__delayLoadHelper2` for `/DELAYLOAD:` imports;
         // append `delayimp` after user objects and libs so a custom helper definition still wins.
         if win_ld_flags_has_delayload(inputs.ld_flags) && !out.contains(WINDOWS_DELAYIMP_LIB_FLAG) {
@@ -2187,7 +2182,7 @@ priv const WASM_DEFAULT_LTO_FEATURES: str = "+simd128,+bulk-memory,+mutable-glob
 /// and drops the name section, unless keeping symbols.
 pub fn link_wasm_args(target: Target, kind: LinkKind, purpose: EmitPurpose, keep_syms: bool, opt: Option<OptLevel>) -> Vec<str> {
     let out: Vec<str> = ["--gc-sections", "--stack-first", "-z", WASM_STACK_SIZE_ARG]
-    let wasi = target.os() is compiler.TargetOsKind.Wasi
+    let wasi = target.system().wasi_calls
     if !(wasi && kind is LinkKind.Executable) { out.push("--no-entry") }
     out.push("--export-if-defined=__wasm_call_ctors")
     if kind is LinkKind.Executable && !wasi { out.push("--export-if-defined=main") }

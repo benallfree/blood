@@ -1289,7 +1289,7 @@ priv fn cli_build_explicit_out(out: str, kind: blood.drive_core.LinkKind, target
     let .Some(parsed) = (try blood.drive_core.Target.parse_or_host(target)).ok() else {
         return out.clone()
     }
-    if !parsed.is_windows() { return out.clone() }
+    if !parsed.system().win32 { return out.clone() }
     if out.len() == 0 || blood.drive_core.path_is_sep(out.byte(out.len() - 1)) {
         return out.clone()
     }

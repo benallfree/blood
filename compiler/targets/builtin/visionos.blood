@@ -5,10 +5,10 @@ namespace compiler;
 
 pub const TARGET_VISIONOS: TargetDefinition = TargetDefinition {
     target: .Aarch64Xros, name: .Some("visionos-arm64"), triple: "arm64-apple-xros1.1",
-    system: SYSTEM_VISIONOS, cpu_flag: .None, ..TARGET_MACOS_ARM64
+    system: SYSTEM_VISIONOS, cpu_flag: .None, clang_triple: .None, std_archive: false, ..TARGET_MACOS_ARM64
 }
 
 pub const TARGET_VISIONOS_SIMULATOR: TargetDefinition = TargetDefinition {
     target: .Aarch64XrosSimulator, name: .Some("visionos-sim-arm64"), triple: "arm64-apple-xros1.1-simulator",
-    system: SYSTEM_VISIONOS_SIMULATOR, ..TARGET_MACOS_ARM64
+    system: SYSTEM_VISIONOS_SIMULATOR, clang_triple: .None, std_archive: false, ..TARGET_MACOS_ARM64
 }

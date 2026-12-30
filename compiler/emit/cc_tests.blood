@@ -921,7 +921,7 @@ test "cc_identity_flags pins Darwin and passes --target= for ELF cross-targets a
         .Some(pt) => {
             let extra = target_forward_flags(pt.profile()).len()
             if pt.is_elf() { (extra + 1, true) }
-            else { (extra, !(blood.drive_core.link_apple_os(pt) is .Some(_))) }
+            else { (extra, !pt.is_apple()) }
         }
         .None => (0, true)
     }
@@ -1034,12 +1034,6 @@ test "cc_target_flags_for_kind gives every Apple app destination its own SDK sys
     provide { std.os.Libc } {
         let dir = blood.drive_core.scratch_work_dir("cc-apple-sdks")?
         defer { std.os.remove_all(dir) ?? () }
-        let dests: [compiler.TargetOsKind; 9] = [
-            compiler.TargetOsKind.Ios, compiler.TargetOsKind.IosSimulator, compiler.TargetOsKind.MacCatalyst,
-            compiler.TargetOsKind.Tvos, compiler.TargetOsKind.TvosSimulator,
-            compiler.TargetOsKind.VisionOs, compiler.TargetOsKind.VisionOsSimulator,
-            compiler.TargetOsKind.WatchOs, compiler.TargetOsKind.WatchOsSimulator,
-        ]
         let triples: [str; 9] = [
             "arm64-apple-ios17.4", "arm64-apple-ios17.4-simulator", "arm64-apple-ios17.4-macabi",
             "arm64-apple-tvos17.4", "arm64-apple-tvos17.4-simulator",
@@ -1048,7 +1042,8 @@ test "cc_target_flags_for_kind gives every Apple app destination its own SDK sys
         ]
         let saved: Vec<(str, str)> = []
         for i: u64 in 0..9 {
-            let sdk = compiler.apple_sdk(dests[i]) ?? compiler.AppleSdk.MacOsx
+            let .Some(on) = compiler.target_from_triple(triples[i]) else { assert false; return }
+            let sdk = compiler.target_system(on).apple_sdk ?? compiler.AppleSdk.MacOsx
             let env_name = sdk.env_override()
             saved.push((env_name.clone(), provide { std.sys.SystemEnv } { std.sys.Env.var(env_name) } ?? ""))
             let sdk_dir = "${dir}/${i}-${sdk.name()}.sdk"
@@ -1972,7 +1967,7 @@ test "native clang compile emits address-significance section via -faddrsig" {
         let cc = probe_cc(cc_path, blood.drive_core.EmitPurpose.Release)?
         // Apple Mach-O targets omit -faddrsig (only ELF ld.lld consumes it via --icf=safe).
         let want_addrsig = match cc_target_resolved(cc.target) {
-            Option.Some { value: pt } => !(blood.drive_core.link_apple_os(pt) is Option.Some)
+            Option.Some { value: pt } => !pt.is_apple()
             Option.None => true
         }
         assert cc.flags.contains("-faddrsig") == want_addrsig

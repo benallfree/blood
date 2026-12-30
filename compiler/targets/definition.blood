@@ -105,6 +105,24 @@ pub struct TargetSystem {
     pub export_mark: ExportMark,
     /// Whether the test runner starts a test image and reads its results from a file.
     pub runs_test_batches: bool,
+    /// What `std.os.target()` answers, and the system `@target(os = ...)` compares with.
+    pub std_os: std.os.Os,
+    /// Whether an image brings a runtime of its own instead of a C library.
+    pub freestanding: bool,
+    /// The SDK an Apple system builds against.
+    pub apple_sdk: Option<AppleSdk>,
+    /// The number Mach-O files have for the system (`PLATFORM_*` in `<mach-o/loader.h>`), or 0.
+    pub macho_platform: u32,
+    /// Whether an Apple system runs on an Apple Silicon Mac, so its code may need that CPU.
+    pub runs_on_mac: bool,
+    /// Whether C code compiles and links through Android's NDK.
+    pub ndk: bool,
+    /// Whether a shared library keeps the functions Java calls when it loads one.
+    pub jni_entry_points: bool,
+    /// Whether a shared library carries its own file name.
+    pub library_soname: bool,
+    /// The largest page an ELF image has to load on, or 0 for the linker's default.
+    pub max_page_bytes: u64,
 }
 
 /// The C functions that only one kernel and its C library have.
@@ -184,6 +202,10 @@ pub struct TargetDefinition {
     pub c_callers_extend: bool,
     /// How a program finds out which cryptography instructions the CPU has.
     pub crypto_probe: CryptoProbe,
+    /// The triple clang takes, where it differs from `triple`: macOS names its oldest version there.
+    pub clang_triple: Option<str>,
+    /// Whether a build can link `std` from an archive made once.
+    pub std_archive: bool,
     /// Whether a program may ask `cpuid` for AVX-512. Darwin turns it on lazily, so the answer there
     /// would be a false no.
     pub probes_avx512: bool,

@@ -9,7 +9,7 @@
 /// The ten Apple arm64 destinations (macOS, iOS, Mac Catalyst, tvOS, visionOS and watchOS, each
 /// device and simulator) are rows of the same table. They keep the existing `CAbi.Aapcs64` Darwin
 /// profile, 64-bit pointers and Mach-O layout; only their `TargetOsKind`, canonical triple and SDK
-/// differ. `AppleSdk` states each xcrun SDK once, and `apple_os_runs_on_mac` separates the device
+/// differ. `AppleSdk` states each xcrun SDK once, and [[TargetSystem.runs_on_mac]] separates the device
 /// slices from the ones that run on an Apple Silicon Mac.
 namespace compiler;
 
@@ -50,53 +50,11 @@ pub fn AppleSdk.name(s: AppleSdk) -> str { apple_sdk_info(s).0 }
 /// The environment variable that overrides `s`'s SDK path (`BLOOD_IOS_SDK`, ...).
 pub fn AppleSdk.env_override(s: AppleSdk) -> str { apple_sdk_info(s).1 }
 
-/// The SDK `os` builds against, or `None` for Linux, Android, Windows, WebAssembly and bare metal.
-@budget(max_heap_allocs: 0)
-pub fn compiler.apple_sdk(os: TargetOsKind) -> Option<AppleSdk> {
-    match os {
-        TargetOsKind.MacOs => .Some(AppleSdk.MacOsx),
-        TargetOsKind.Ios => .Some(AppleSdk.IphoneOs),
-        TargetOsKind.IosSimulator => .Some(AppleSdk.IphoneSimulator),
-        TargetOsKind.MacCatalyst => .Some(AppleSdk.MacCatalyst),
-        TargetOsKind.Tvos => .Some(AppleSdk.AppleTvOs),
-        TargetOsKind.TvosSimulator => .Some(AppleSdk.AppleTvSimulator),
-        TargetOsKind.VisionOs => .Some(AppleSdk.Xros),
-        TargetOsKind.VisionOsSimulator => .Some(AppleSdk.XrSimulator),
-        TargetOsKind.WatchOs => .Some(AppleSdk.WatchOs),
-        TargetOsKind.WatchOsSimulator => .Some(AppleSdk.WatchSimulator),
-        TargetOsKind.Linux | TargetOsKind.Android | TargetOsKind.Windows | TargetOsKind.Wasi | TargetOsKind.Unknown
-        | .BareMetal => .None,
-    }
-}
-
-/// Whether `os` is an Apple app destination: every Apple OS except macOS. Those build a static
-/// archive the app links and signs, never an executable, dylib or hot-reload image.
-@budget(max_heap_allocs: 0)
-pub fn compiler.apple_os_is_app(os: TargetOsKind) -> bool {
-    apple_sdk(os) is .Some && !(os is TargetOsKind.MacOs)
-}
-
-/// Whether `os` runs on an Apple Silicon Mac (macOS, Mac Catalyst or a simulator) rather than an
-/// Apple device, so its objects may take the host's CPU floor.
-@budget(max_heap_allocs: 0)
-pub fn compiler.apple_os_runs_on_mac(os: TargetOsKind) -> bool {
-    match os {
-        TargetOsKind.MacOs | TargetOsKind.MacCatalyst | TargetOsKind.IosSimulator
-        | TargetOsKind.TvosSimulator | TargetOsKind.VisionOsSimulator | TargetOsKind.WatchOsSimulator => true,
-        TargetOsKind.Ios | TargetOsKind.Tvos | TargetOsKind.VisionOs | TargetOsKind.WatchOs
-        | TargetOsKind.Linux | TargetOsKind.Android | TargetOsKind.Windows | TargetOsKind.Wasi | TargetOsKind.Unknown
-        | .BareMetal => false,
-    }
-}
-
 /// The Darwin triple a clang `--target=` takes: macOS pins `macosx` and its 15.0 floor; every
 /// other Darwin destination spells its canonical triple, so no driver default chooses a slice.
 pub fn compiler.apple_link_triple(t: LlvmTarget) -> str {
-    match t {
-        LlvmTarget.Aarch64MacOs => "arm64-apple-macosx15.0",
-        LlvmTarget.X86_64MacOs => "x86_64-apple-macosx15.0",
-        _ => target_profile(t).triple(),
-    }
+    let on = target_definition(t)
+    on.clang_triple ?? on.triple
 }
 
 /// Minimum Darwin kernel major version matching macOS 15.0 (`llvm::Triple::getMacOSXVersion`:
@@ -417,17 +375,14 @@ pub fn TargetProfile.test_bin_ext(p: TargetProfile) -> str {
 /// (macOS and every Apple app destination), `2` Windows, `3` WASM. Android shares the Linux tag
 /// (matching Apple's app platforms sharing the Darwin tag), so no new `Os` variant or mask bit is
 /// introduced. Bare metal shares the WASM tag: both are single-threaded with no OS calls.
-/// The match names every `TargetOsKind`, so a new OS states its tag instead of
-/// inheriting Darwin's.
+/// Each system states its own in [[TargetSystem.std_os]].
 @budget(max_heap_allocs: 0)
 pub fn TargetProfile.os_tag(p: TargetProfile) -> u8 {
-    match p.os {
-        .Linux | .Android => 0,
-        .MacOs | .Ios | .IosSimulator | .MacCatalyst
-        | .Tvos | .TvosSimulator | .VisionOs | .VisionOsSimulator
-        | .WatchOs | .WatchOsSimulator => 1,
-        .Windows => 2,
-        .Wasi | .Unknown | .BareMetal => 3,
+    match target_system(p.target).std_os {
+        .Linux => 0
+        .MacOs => 1
+        .Windows => 2
+        .Wasm => 3
     }
 }
 
@@ -438,7 +393,7 @@ pub fn TargetProfile.is_darwin(p: TargetProfile) -> bool { p.os_tag() == 1u8 }
 /// Whether this target runs on Windows: Win32 and UCRT symbols, MSVC driver flags and system
 /// libraries. The container format is [[TargetProfile.is_coff]]'s question.
 @budget(max_heap_allocs: 0)
-pub fn TargetProfile.is_windows(p: TargetProfile) -> bool { p.os is TargetOsKind.Windows }
+pub fn TargetProfile.is_windows(p: TargetProfile) -> bool { target_system(p.target).win32 }
 
 /// Whether this target emits COFF objects and PE images, whatever OS loads them: COMDAT,
 /// `/alternatename` linkage and `lld-link` syntax. Never implies Win32.
@@ -451,20 +406,14 @@ pub fn TargetProfile.is_wasm(p: TargetProfile) -> bool { p.obj_format is ObjForm
 /// Whether this target is freestanding (no host OS libc; emits the freestanding runtime unit).
 @budget(max_heap_allocs: 0)
 pub fn TargetProfile.is_freestanding(p: TargetProfile) -> bool {
-    match p.os {
-        TargetOsKind.Unknown | .BareMetal => true,
-        TargetOsKind.MacOs | TargetOsKind.Linux | TargetOsKind.Windows | TargetOsKind.Wasi
-        | TargetOsKind.Ios | TargetOsKind.IosSimulator | TargetOsKind.MacCatalyst
-        | TargetOsKind.Tvos | TargetOsKind.TvosSimulator
-        | TargetOsKind.VisionOs | TargetOsKind.VisionOsSimulator
-        | TargetOsKind.WatchOs | TargetOsKind.WatchOsSimulator
-        | TargetOsKind.Android => false,
-    }
+    target_system(p.target).freestanding
 }
 
 /// Whether this target is an Apple app destination (everything Apple except macOS).
 @budget(max_heap_allocs: 0)
-pub fn TargetProfile.is_apple_app(p: TargetProfile) -> bool { apple_os_is_app(p.os) }
+pub fn TargetProfile.is_apple_app(p: TargetProfile) -> bool {
+    target_system(p.target).apple_sdk is .Some(sdk) && !(sdk is .MacOsx)
+}
 
 /// Whether this target is one of the ten Apple arm64 slices the archive writer supports.
 @budget(max_heap_allocs: 0)
@@ -776,7 +725,7 @@ priv fn triple_os_named(part: str) -> Option<TargetOsKind> {
 
 /// Whether `os` is one of Apple's ten arm64 destinations.
 priv fn triple_os_is_apple(os: TargetOsKind) -> bool {
-    os is TargetOsKind.MacOs || apple_os_is_app(os)
+    triple_default_env(os) is .Darwin
 }
 
 /// The simulator variant of a device OS token, or `None` for a token that has no simulator.
@@ -973,7 +922,7 @@ priv fn parse_triple_checked(name: str) -> Result<TargetSpec, AppleTripleRejecti
         os = TargetOsKind.Android
     }
     if vendor is ParsedVendor.Apple && !triple_os_is_apple(os) { return .Err(.Unrecognized) }
-    if apple_os_is_app(os) && !(vendor is ParsedVendor.Apple) { return .Err(.Unrecognized) }
+    if triple_os_is_apple(os) && !(os is .MacOs) && !(vendor is ParsedVendor.Apple) { return .Err(.Unrecognized) }
     if vendor is ParsedVendor.Pc && !(os is TargetOsKind.Windows || os is TargetOsKind.Linux) {
         return .Err(.Unrecognized)
     }

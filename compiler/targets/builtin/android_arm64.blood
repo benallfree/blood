@@ -16,7 +16,7 @@ pub const TARGET_ANDROID_ARM64: TargetDefinition = TargetDefinition {
         ss_disable: 2,
     }),
     setjmp: SETJMP_UNIX,
-    ..TARGET_LINUX_ARM64
+    clang_triple: .None, std_archive: false, ..TARGET_LINUX_ARM64
 }
 
 priv const DECL_ANDROID_SYSCALL_LINE: str = base_c_decl_line("syscall", PtrWidth.B64)

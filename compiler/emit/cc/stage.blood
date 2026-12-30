@@ -355,7 +355,7 @@ priv fn emit_llvm_options_at(cc: CcIdentity, forced: Option<i32>) -> ObjOptions 
     // Mac Catalyst and macOS run on the Mac's Apple Silicon floor.
     let default_cpu: str = match spec_opt {
         .Some(s) if s.arch() is .X86_64 => "x86-64",
-        .Some(s) if compiler.apple_os_runs_on_mac(s.profile().os) => "apple-m1",
+        .Some(s) if compiler.target_system(s.llvm_target()).runs_on_mac => "apple-m1",
         _ => "generic",
     }
     let cpu: str = default_cpu.clone()

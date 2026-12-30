@@ -21,6 +21,7 @@ pub fn cortex_m4_core(target: LlvmTarget, move triple: str, fpu: bool) -> Target
         chip: .None,
         c_abi: .Aapcs32, c_narrow_int_ext: .SignZeroExt, c_bool_ext: .ZeroExt,
         c_callers_extend: true, stack_probe_attrs: "",
+        clang_triple: .None, std_archive: false,
         crypto_probe: .None, probes_avx512: false, variadic_floats_in_gprs: false, objc_stret: false, inode64_symbols: false,
         data_layout: "e-m:e-p:32:32-Fi8-i64:64-v128:64:128-a:0:32-n32-S64",
         cpu_flag: .Some(if fpu { "-mcpu=cortex-m4" } else { "-mcpu=cortex-m4+nofp" }),

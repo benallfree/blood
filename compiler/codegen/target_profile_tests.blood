@@ -51,7 +51,7 @@ test "TargetSpec covers all 27 distinct targets with zero-alloc projections and 
             .Thumbv7em => .Some("-mcpu=cortex-m4"),
             .Aarch64 if p.os is .Linux => .Some("-march=armv8.2-a+dotprod+lse"),
             .Aarch64 if p.os is .Windows => .Some("-march=armv8-a+lse+crypto"),
-            .Aarch64 if apple_os_runs_on_mac(p.os) => .Some("-mcpu=apple-m1"),
+            .Aarch64 if target_system(p.target).runs_on_mac => .Some("-mcpu=apple-m1"),
             .Aarch64 => .None,
         }
         assert cpu_flag == want_cpu

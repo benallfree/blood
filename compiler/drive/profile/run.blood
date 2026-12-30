@@ -529,7 +529,7 @@ pub fn profile_bin_standalone(req: ProfileRequest, emit_hash: str, fmt: blood.di
 /// neither `BLOOD_CC` nor an installed Android NDK `clang`. Non-Android targets return `None` so
 /// the caller falls back to `cc_program_for`.
 priv fn profile_resolve_android_cc(target: blood.drive_core.Target, blood_cc: str, ndk_clang: Option<str>) -> Result<Option<str>, str> {
-    if !target.is_android() {
+    if !target.system().ndk {
         return .Ok(Option<str>.None)
     }
     if blood_cc != "" {
@@ -632,7 +632,7 @@ fn exec_profile_v2(inv: CliInvocation, root: str, mut lib: QueryStd, identity: b
         .Some(pt) => pt
         .None => return prof_k2_error("build_failed", blood.drive_core.unrecognized_target_message(target_triple), fmt)
     }
-    let android_cc: Option<str> = if parsed_target.is_android() {
+    let android_cc: Option<str> = if parsed_target.system().ndk {
         let blood_cc = blood.drive_core.env_text("BLOOD_CC")
         let ndk = if blood_cc == "" { blood.drive_core.android_ndk_clang() } else { Option<str>.None }
         match profile_resolve_android_cc(parsed_target, blood_cc, ndk) {
@@ -724,7 +724,7 @@ fn exec_profile_v2(inv: CliInvocation, root: str, mut lib: QueryStd, identity: b
         }
         let sdir = blood.drive_core.scratch_work_dir("blood-profile-samply")?
         defer { let _ = try { std.os.remove_all(sdir)?; true } catch { std.os.Errno { .. } => false } }
-        let bin = if parsed_target.is_windows() { "$sdir/bin.exe" } else { "$sdir/bin" }
+        let bin = if parsed_target.system().win32 { "$sdir/bin.exe" } else { "$sdir/bin" }
         let plan = blood.drive_core.LinkPlan { objects: scan.result.objects.clone(), out_path: bin.clone(), purpose: blood.drive_core.EmitPurpose.Release, target: parsed_target, keep_syms: true }
         if prof_k2_link(plan, root2.native, scan_dir, cc_path, scan.cc, mut disk, req.entry, fmt) is .Some(err) {
             return err
@@ -831,7 +831,7 @@ fn exec_profile_v2(inv: CliInvocation, root: str, mut lib: QueryStd, identity: b
         cc_ver = rel_cc.version.clone()
         let rdir = blood.drive_core.scratch_work_dir("blood-profile-run")?
         defer { let _ = try { std.os.remove_all(rdir)?; true } catch { std.os.Errno { .. } => false } }
-        let bin = if parsed_target.is_windows() { "$rdir/bin.exe" } else { "$rdir/bin" }
+        let bin = if parsed_target.system().win32 { "$rdir/bin.exe" } else { "$rdir/bin" }
         let plan = blood.drive_core.LinkPlan { objects: rel_objs, out_path: bin.clone(), purpose: blood.drive_core.EmitPurpose.Release, target: parsed_target, keep_syms: true }
         if prof_k2_link(plan, root2.native, rel_dir, cc_path, rel_cc, mut disk, req.entry, fmt) is .Some(err) {
             return err

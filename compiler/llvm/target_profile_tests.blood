@@ -109,7 +109,7 @@ test "all 25 TARGET_PROFILES rows agree on lookup, triple parsing, CAbi, ObjForm
     assert an.os_tag() == 0u8 && !an.is_darwin() && !an.is_apple_app() && !an.is_apple_arm64()
     assert !an.is_windows() && !an.is_wasm() && target_is_arm64(LlvmTarget.Aarch64Android)
     assert an.blame_section == BlameSection.DotBloodBlame && an.blame_section_name() == ".blood_blame"
-    assert apple_sdk(TargetOsKind.Android) is Option.None && !apple_os_runs_on_mac(TargetOsKind.Android)
+    assert SYSTEM_ANDROID.apple_sdk is .None && !SYSTEM_ANDROID.runs_on_mac
     assert aapcs_align_for(LlvmTarget.Aarch64Android) is AapcsAlign.Unadjusted
     assert shard_layout(LlvmTarget.Aarch64Android) == shard_layout(LlvmTarget.Aarch64Linux)
     assert c_target_int_bits(LlvmTarget.Aarch64Android, CTargetIntKind.Long) == 64u64
@@ -225,43 +225,43 @@ test "the ten Apple arm64 rows share Darwin facts and state SDK, triple and floo
         assert target_from_triple(triples[i]) == Option.Some(targets[i])
         assert shard_layout(targets[i]) == shard_layout(LlvmTarget.Aarch64MacOs)
         assert apple_link_triple(targets[i]) == (if i == 0u64 { "arm64-apple-macosx15.0" } else { triples[i] })
-        assert apple_sdk(p.os) is Option.Some(sdk) && sdk.name().len > 0u64
-        assert apple_os_is_app(p.os) == (i != 0u64)
+        assert target_system(p.target).apple_sdk is Option.Some(sdk) && sdk.name().len > 0u64
+        assert p.is_apple_app() == (i != 0u64)
         // macOS, Mac Catalyst and every simulator slice run on an Apple Silicon Mac.
-        assert apple_os_runs_on_mac(p.os) == (i == 0u64 || i == 2u64 || i == 3u64 || i == 5u64 || i == 7u64 || i == 9u64)
+        assert target_system(p.target).runs_on_mac == (i == 0u64 || i == 2u64 || i == 3u64 || i == 5u64 || i == 7u64 || i == 9u64)
         for j in (i + 1)..10 {
             let q = target_profile(targets[j])
             assert p.os != q.os && p.spelling() != q.spelling() && p.triple() != q.triple()
-            assert apple_sdk(p.os) != apple_sdk(q.os)
+            assert target_system(p.target).apple_sdk != target_system(q.target).apple_sdk
         }
     }
 
     let mac = target_profile(LlvmTarget.Aarch64MacOs)
     assert apple_link_triple(LlvmTarget.Aarch64MacOs) == "arm64-apple-macosx15.0"
-    assert (apple_sdk(mac.os) ?? AppleSdk.WatchSimulator) is AppleSdk.MacOsx
-    assert (apple_sdk(TargetOsKind.MacOs) ?? AppleSdk.WatchSimulator).name() == "macosx"
+    assert (target_system(mac.target).apple_sdk ?? AppleSdk.WatchSimulator) is AppleSdk.MacOsx
+    assert (SYSTEM_MACOS.apple_sdk ?? AppleSdk.WatchSimulator).name() == "macosx"
     assert apple_link_triple(LlvmTarget.X86_64MacOs) == "x86_64-apple-macosx15.0"
 
     let ios = target_profile(LlvmTarget.Aarch64Ios)
-    assert (apple_sdk(ios.os) ?? AppleSdk.MacOsx) is AppleSdk.IphoneOs
-    assert (apple_sdk(ios.os) ?? AppleSdk.MacOsx).name() == "iphoneos"
-    assert (apple_sdk(ios.os) ?? AppleSdk.MacOsx).env_override() == "BLOOD_IOS_SDK"
+    assert (target_system(ios.target).apple_sdk ?? AppleSdk.MacOsx) is AppleSdk.IphoneOs
+    assert (target_system(ios.target).apple_sdk ?? AppleSdk.MacOsx).name() == "iphoneos"
+    assert (target_system(ios.target).apple_sdk ?? AppleSdk.MacOsx).env_override() == "BLOOD_IOS_SDK"
 
     let catalyst = target_profile(LlvmTarget.Aarch64MacCatalyst)
-    assert (apple_sdk(catalyst.os) ?? AppleSdk.MacOsx) is AppleSdk.MacCatalyst
-    assert (apple_sdk(catalyst.os) ?? AppleSdk.MacOsx).name() == "macosx"
-    assert (apple_sdk(catalyst.os) ?? AppleSdk.MacOsx).env_override() == "BLOOD_MACCATALYST_SDK"
+    assert (target_system(catalyst.target).apple_sdk ?? AppleSdk.MacOsx) is AppleSdk.MacCatalyst
+    assert (target_system(catalyst.target).apple_sdk ?? AppleSdk.MacOsx).name() == "macosx"
+    assert (target_system(catalyst.target).apple_sdk ?? AppleSdk.MacOsx).env_override() == "BLOOD_MACCATALYST_SDK"
 
     let watch = target_profile(LlvmTarget.Aarch64Watchos)
     let watch_sim = target_profile(LlvmTarget.Aarch64WatchosSimulator)
-    assert (apple_sdk(watch.os) ?? AppleSdk.MacOsx) is AppleSdk.WatchOs
-    assert (apple_sdk(watch.os) ?? AppleSdk.MacOsx).name() == "watchos"
-    assert (apple_sdk(watch_sim.os) ?? AppleSdk.MacOsx) is AppleSdk.WatchSimulator
-    assert (apple_sdk(watch_sim.os) ?? AppleSdk.MacOsx).name() == "watchsimulator"
-    assert watch.triple() == "arm64-apple-watchos26.0" && !apple_os_runs_on_mac(watch.os)
+    assert (target_system(watch.target).apple_sdk ?? AppleSdk.MacOsx) is AppleSdk.WatchOs
+    assert (target_system(watch.target).apple_sdk ?? AppleSdk.MacOsx).name() == "watchos"
+    assert (target_system(watch_sim.target).apple_sdk ?? AppleSdk.MacOsx) is AppleSdk.WatchSimulator
+    assert (target_system(watch_sim.target).apple_sdk ?? AppleSdk.MacOsx).name() == "watchsimulator"
+    assert watch.triple() == "arm64-apple-watchos26.0" && !target_system(watch.target).runs_on_mac
     assert watch_sim.triple() == "arm64-apple-watchos10.4-simulator"
-    assert apple_os_runs_on_mac(watch_sim.os)
-    assert apple_sdk(TargetOsKind.Linux) is Option.None
+    assert target_system(watch_sim.target).runs_on_mac
+    assert SYSTEM_LINUX_GNU.apple_sdk is Option.None
 }
 
 test "an Apple triple below its destination floor is refused, never raised" {

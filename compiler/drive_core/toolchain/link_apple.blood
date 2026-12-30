@@ -2,17 +2,6 @@
 /// and ad-hoc signing under the final image name.
 namespace blood.drive_core;
 
-/// The Darwin OS a `Target` names, or `None` for a non-Apple target. Every Apple slice check
-/// projects from this one answer, so the SDK, triple, static-archive and image-mode rules cannot
-/// disagree about a destination.
-pub fn link_apple_os(target: Target) -> Option<compiler.TargetOsKind> {
-    if target.obj_format() is compiler.ObjFormat.MachO {
-        Option.Some(target.os())
-    } else {
-        Option.None
-    }
-}
-
 /// Whether `target` is an Apple app destination: every Apple slice except macOS. Those build a
 /// static archive the host app links and signs, never an executable, dylib or hot-reload image.
 pub fn link_is_apple_app(target: Target) -> bool {
@@ -28,22 +17,14 @@ pub fn link_is_apple_arm64(target: Target) -> bool {
 /// The SDK name xcrun needs for an Apple app target, or None for macOS (the selected host SDK)
 /// and every non-Apple target.
 pub fn apple_sdk_name(target: Target) -> Option<str> {
-    let Option.Some(os) = link_apple_os(target) else { return Option<str>.None }
-    if os is compiler.TargetOsKind.MacOs { return Option<str>.None }
-    match compiler.apple_sdk(os) {
-        Option.Some(sdk) => Option<str>.Some(sdk.name()),
-        Option.None => Option<str>.None,
-    }
+    let .Some(sdk) = target.system().apple_sdk else { return .None }
+    if sdk is .MacOsx { .None } else { .Some(sdk.name()) }
 }
 
 /// The environment variable that overrides an Apple app target's SDK path.
 pub fn apple_sdk_env(target: Target) -> Option<str> {
-    let Option.Some(os) = link_apple_os(target) else { return Option<str>.None }
-    if os is compiler.TargetOsKind.MacOs { return Option<str>.None }
-    match compiler.apple_sdk(os) {
-        Option.Some(sdk) => Option<str>.Some(sdk.env_override()),
-        Option.None => Option<str>.None,
-    }
+    let .Some(sdk) = target.system().apple_sdk else { return .None }
+    if sdk is .MacOsx { .None } else { .Some(sdk.env_override()) }
 }
 
 /// The SDK path for an Apple app target: the destination's override variable when set, else the
@@ -210,13 +191,8 @@ pub fn macos_link_sdk_for(cc_prog: str) -> Option<str> needs { std.os.Libc } {
 /// The refusal an Apple app target with no installed SDK gets, naming the SDK and the one
 /// environment variable that can point at it.
 pub fn apple_sdk_missing_message(target: Target) -> str {
-    match link_apple_os(target) {
-        Option.Some(os) => match compiler.apple_sdk(os) {
-            Option.Some(sdk) => "no ${sdk.name()} SDK found; install Xcode or set ${sdk.env_override()}",
-            Option.None => "no Apple SDK found; install Xcode",
-        },
-        Option.None => "no Apple SDK found; install Xcode",
-    }
+    let .Some(sdk) = target.system().apple_sdk else { return "no Apple SDK found; install Xcode" }
+    "no ${sdk.name()} SDK found; install Xcode or set ${sdk.env_override()}"
 }
 
 /// The `-isysroot<path>` an Apple app target passes, so every header and libSystem comes from
@@ -276,7 +252,7 @@ pub fn apple_target_refusal(target: str) -> Option<str> {
         }
         .OutOfRangeVersion { target: lt } => {
             let link = compiler.apple_link_triple(lt)
-            let label = if compiler.target_profile(lt).os is .MacOs { "macOS" } else { "Apple" }
+            let label = if compiler.target_system(lt).apple_sdk is .Some(sdk) && sdk is .MacOsx { "macOS" } else { "Apple" }
             let msg = "$label target '$t' has an out-of-range OS version "
             msg.push("(use '$link' or omit the version)")
             return .Some(msg)
@@ -569,27 +545,11 @@ priv const MH_SUBSECTIONS_VIA_SYMBOLS: u32 = 0x2000
 priv const MACHO_SEGMENT64_CMD_LEN: u32 = 72
 priv const MACHO_BUILD_VERSION_CMD_LEN: u32 = 24
 
-/// Mach-O `LC_BUILD_VERSION` `PLATFORM_*` identifier (`<mach-o/loader.h>`) for `os`.
-priv fn apple_macho_platform(os: compiler.TargetOsKind) -> Option<u32> {
-    match os {
-        .MacOs => .Some(binfmt.PLATFORM_MACOS)
-        .Ios => .Some(2)
-        .Tvos => .Some(3)
-        .WatchOs => .Some(4)
-        .MacCatalyst => .Some(6)
-        .IosSimulator => .Some(binfmt.PLATFORM_IOSSIMULATOR)
-        .TvosSimulator => .Some(8)
-        .WatchOsSimulator => .Some(9)
-        .VisionOs => .Some(11)
-        .VisionOsSimulator => .Some(12)
-        .Linux | .Windows | .Wasi | .Unknown | .Android | .BareMetal => .None
-    }
-}
-
 /// Packed `LC_BUILD_VERSION` `(platform, minos)` for `plan`'s Apple LTO prelink anchor.
 priv fn apple_lto_anchor_version(plan: view LinkPlan) -> Option<(u32, u32)> {
-    let .Some(platform) = apple_macho_platform(plan.target.os()) else { return .None }
-    if plan.target.os() is .MacOs && plan.macos_minos is .Some(minos) {
+    let platform = plan.target.system().macho_platform
+    if platform == 0 { return .None }
+    if plan.target.uses_macos_sdk() && plan.macos_minos is .Some(minos) {
         return .Some((platform, minos))
     }
     let .Some(floor) = compiler.apple_triple_floor(plan.target.llvm_target()) else { return .None }

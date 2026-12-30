@@ -9,6 +9,8 @@ pub const SYSTEM_WINDOWS: TargetSystem = TargetSystem {
     wasi_calls: false, compact_traps: false, long_is_pointer_wide: false, nfds_bits: 32, off_bits: 32,
     dso_local_data: true, small_memory: false,
     tls_by_accessor: false, initial_exec_tls: false, export_mark: .DllExport, runs_test_batches: true,
+    std_os: .Windows, freestanding: false, apple_sdk: .None, macho_platform: 0, runs_on_mac: false,
+    ndk: false, jni_entry_points: false, library_soname: false, max_page_bytes: 0,
 }
 
 priv const DECL_WAKE_BY_ADDRESS_ALL_LINE: str = base_c_decl_line("WakeByAddressAll", PtrWidth.B64)

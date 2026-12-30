@@ -83,6 +83,12 @@ pub fn Target.os(t: Target) -> compiler.TargetOsKind {
     t.profile().os
 }
 
+/// What `t`'s operating system, or its absence, offers a program and expects of a build.
+pub fn Target.system(t: Target) -> compiler.TargetSystem { compiler.target_system(t.llvm_target()) }
+
+/// Whether `t` builds against the macOS SDK, whose frameworks and oldest version a build can choose.
+pub fn Target.uses_macos_sdk(t: Target) -> bool { t.system().apple_sdk is .Some(sdk) && sdk is .MacOsx }
+
 /// The object and executable container format `t` emits.
 @budget(max_heap_allocs: 0)
 pub fn Target.obj_format(t: Target) -> compiler.ObjFormat {
@@ -158,13 +164,8 @@ pub fn Target.is_musl(t: Target) -> bool {
 /// Whether `t` targets Linux (GNU or musl, excluding Android).
 @budget(max_heap_allocs: 0)
 pub fn Target.is_linux(t: Target) -> bool {
-    t.os() is compiler.TargetOsKind.Linux
-}
-
-/// Whether `t` targets Android (Bionic libc).
-@budget(max_heap_allocs: 0)
-pub fn Target.is_android(t: Target) -> bool {
-    t.os() is compiler.TargetOsKind.Android
+    let on = t.system()
+    on.std_os is .Linux && !on.ndk
 }
 
 /// The target `text` names: one of the twenty-five short names (`macos-arm64`, `wasm32-wasi`,

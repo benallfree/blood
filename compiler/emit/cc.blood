@@ -167,11 +167,10 @@ priv const MACOS_VERSION_PATCH_MAX: u16 = 99u16
 priv struct MacOsVersion { priv major: u16, priv minor: u8, priv patch: u8 }
 
 priv fn cc_macos_triple_prefix(target: blood.drive_core.Target) -> Option<str> {
-    match target.llvm_target() {
-        compiler.LlvmTarget.Aarch64MacOs => Option.Some { value: "--target=arm64-apple-macosx" }
-        compiler.LlvmTarget.X86_64MacOs => Option.Some { value: "--target=x86_64-apple-macosx" }
-        _ => Option<str>.None
-    }
+    if !target.uses_macos_sdk() { return .None }
+    let triple = compiler.apple_link_triple(target.llvm_target())
+    let at = try { triple.find("macosx")? } catch { NotFound => return .None }
+    .Some("--target=${triple[0..at + "macosx".len()]}")
 }
 
 /// `link_effective_target_flag(target)` with `macos_deployment_target` applied to macOS targets

@@ -148,7 +148,7 @@ test "every target's short name and canonical triple parse back to the same targ
     }
     assert ANDROID_ARM64.triple() == "aarch64-unknown-linux-android28"
     assert ANDROID_ARM64.is_elf() && !ANDROID_ARM64.is_apple() && !ANDROID_ARM64.is_windows() && !ANDROID_ARM64.is_wasm() && !ANDROID_ARM64.is_musl()
-    assert ANDROID_ARM64.is_android() && !LINUX_ARM64.is_android()
+    assert ANDROID_ARM64.system().ndk && !LINUX_ARM64.system().ndk
 }
 
 @budget(max_heap_allocs: 0)
