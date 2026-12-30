@@ -4147,7 +4147,11 @@ test "lane_def_at checks block id and emit_lane_swizzle handles sub-16-byte widt
     fe.frame = ValueFrame { slots: [], regs: ["%r_0", "%r_1", "%r_2"], next: 0 }
     let out = ""
     let parts = LaneEmit { lane_text: "i8", width: 8u32, float: false, scalar: BirScalar.U8, align: 8u64 }
-    emit_lane_swizzle(mut out, mut fe, f, SimdIsa.X86Avx2, parts, 2u32, 0u32, 1u32)
+    let m = fs_module()
+    let memo = emit_memo(m)
+    let c = FnCtx { f: f.clone(), target: .X86_64Linux, abi: for_function(m, mut memo.abi, f), ownership: FnOwnership { slots: [], regs: [], blocks: [] }, strings: static_strings(), simd_isa: .X86Avx2 }
+    let ctx = LaneOpCtx { kind: .Swizzle, c, m, parts, t: "i8", vt: "<8 x i8>", bounds: .Checked, w: 8, al: 8, eb: 1 }
+    emit_lane_swizzle(mut out, mut fe, ctx, 2u32, 0u32, 1u32)
     assert out.contains("<8 x i8>")
 }
 

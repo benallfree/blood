@@ -187,6 +187,25 @@ pub struct ClmulCopies {
     pub write: fn(mut str, mut FnEmitter, str, str, str) -> ()
 }
 
+/// One vector operation and the vector it works on.
+@derive(Copy)
+pub struct LaneShape {
+    pub kind: LaneOpKind
+    pub scalar: BirScalar
+    /// The number of lanes in the result. [[LaneOpKind.Movemask]] has the lanes of its operand.
+    pub width: u64
+}
+
+/// A CPU's own code for a vector operation.
+@derive(Copy)
+pub struct LaneCode {
+    /// Adds the declarations of the LLVM functions that the code calls.
+    pub declare: fn(CpuBuild, LaneShape, mut Vec<EmitRow>) -> ()
+    /// Writes the code and returns the name of the result. It gets the register of the result, a number
+    /// for the names it makes, and the operands.
+    pub write: fn(mut str, mut FnEmitter, LaneOpCtx, u32, u64, [str]) -> str
+}
+
 /// What the code of one CPU does its own way. An operation is `None` when the build's CPU settings
 /// leave only the software version.
 pub struct CpuHooks {
@@ -199,6 +218,7 @@ pub struct CpuHooks {
     pub aes_ctr: fn(CpuBuild) -> Option<CpuRoutine>
     pub ghash: fn(CpuBuild) -> Option<GhashRoutine>
     pub clmul: fn(CpuBuild) -> Option<ClmulInstructions>
+    pub lane_op: fn(CpuBuild, LaneShape) -> Option<LaneCode>
 }
 
 pub struct TargetHooks {
@@ -294,6 +314,7 @@ pub fn software_cpu_hooks() -> CpuHooks {
     CpuHooks {
         spin_hint: no_spin_hint, sha1: no_routine, sha256: no_routine, sha512: no_routine,
         crc32: no_routine, aes_ctr: no_routine, ghash: no_ghash_routine, clmul: no_clmul_instructions,
+        lane_op: no_lane_code,
     }
 }
 
@@ -302,6 +323,8 @@ pub fn no_routine(cpu: CpuBuild) -> Option<CpuRoutine> { .None }
 priv fn no_ghash_routine(cpu: CpuBuild) -> Option<GhashRoutine> { .None }
 
 priv fn no_clmul_instructions(cpu: CpuBuild) -> Option<ClmulInstructions> { .None }
+
+priv fn no_lane_code(cpu: CpuBuild, shape: LaneShape) -> Option<LaneCode> { .None }
 
 /// For a [[CpuRoutine]] that shares no declarations.
 pub fn no_declarations(cpu: CpuBuild, mut set: Vec<EmitRow>) {}

@@ -1,0 +1,180 @@
+/// arm64's instructions for vector operations.
+namespace compiler;
+
+pub fn arm64_lane_op(cpu: CpuBuild, shape: LaneShape) -> Option<LaneCode> {
+    let neon = cpu.isa is .Neon | .NeonCrypto
+    match shape.kind {
+        .Swizzle => if neon && shape.width >= 16 { .Some(LaneCode { declare: declare_arm64_table, write: write_arm64_swizzle }) } else { .None }
+        .UDot | .SDot => if target_has_dotprod(cpu.target, cpu.attrs) { .Some(LaneCode { declare: declare_arm64_dot, write: write_arm64_dot }) } else { .None }
+        .Compress => if neon && shape.scalar is .U8 { .Some(LaneCode { declare: declare_arm64_compress, write: write_arm64_compress }) } else { .None }
+        .Fma => if shape.scalar is .F16 && target_has_f16_fma(cpu.target, cpu.attrs, shape.width * 2) { .Some(native_fma()) } else { .None }
+        .Movemask => if neon && (shape.width == 16 || shape.width == 32 || shape.width == 64) { .Some(LaneCode { declare: declare_neon_mask, write: write_neon_mask }) } else { .None }
+        _ => .None
+    }
+}
+
+priv const ARM64_TABLE: str = "llvm.aarch64.neon.tbl1.v16i8"
+
+priv fn declare_arm64_table(cpu: CpuBuild, shape: LaneShape, mut set: Vec<EmitRow>) { push_swizzle128_decl(mut set, ARM64_TABLE) }
+
+priv fn write_arm64_swizzle(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, d: u32, n: u64, v: [str]) -> str {
+    swizzle_in_chunks(mut out, mut fe, ctx, v, 16, write_arm64_table)
+}
+
+priv fn write_arm64_table(mut out: str, mut fe: FnEmitter, w: u64, table: str, indexes: str) -> str {
+    let n = fresh_tmp(mut fe)
+    emit_ir3(mut out, fe, "  %sw_r_~n = call <16 x i8> @~0(<16 x i8> ~1, <16 x i8> ~2)\n", n, ARM64_TABLE, table, indexes)
+    "%sw_r_$n"
+}
+
+priv fn declare_arm64_dot(cpu: CpuBuild, shape: LaneShape, mut set: Vec<EmitRow>) {
+    let name = arm64_dot_name(shape.kind)
+    set.push(c_decl(name, "declare <4 x i32> @$name(<4 x i32>, <16 x i8>, <16 x i8>) nounwind readnone"))
+}
+
+priv fn arm64_dot_name(kind: LaneOpKind) -> str {
+    if kind is .UDot { "llvm.aarch64.neon.udot.v4i32.v16i8" } else { "llvm.aarch64.neon.sdot.v4i32.v16i8" }
+}
+
+priv fn write_arm64_dot(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, d: u32, n: u64, v: [str]) -> str {
+    emit_ir4(mut out, fe, "  %ldot_r_~n = call <4 x i32> @~0(<4 x i32> ~1, <16 x i8> ~2, <16 x i8> ~3)\n", n, arm64_dot_name(ctx.kind), v[0], v[1], v[2])
+    "%ldot_r_$n"
+}
+
+priv fn declare_arm64_compress(cpu: CpuBuild, shape: LaneShape, mut set: Vec<EmitRow>) { declare_compress_by_table(mut set, ARM64_TABLE) }
+
+priv fn write_arm64_compress(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, d: u32, n: u64, v: [str]) -> str {
+    compress_by_table(mut out, mut fe, ctx, d, n, v, ARM64_TABLE)
+}
+
+/// The bit each byte of a compare's mask contributes: lane `i` moves to bit `i % 8` of its byte,
+/// the weight the `addp` byte fold adds up. A fused `cmeq` gives a true lane `0xFF`, so the mask
+/// is one `and` with this literal per 16 lanes — a per-lane shift needs an extra `and #1` first,
+/// because the `zext` of the compare is `0`/`1` in the IR and `0`/`0xFF` after that fold
+/// (measured: 17 vector ops for a 64-lane mask against 13, see the W3-A handoff).
+priv const NEON_MOVEMASK_WEIGHTS: str = "<i8 1, i8 2, i8 4, i8 8, i8 16, i8 32, i8 64, i8 -128, i8 1, i8 2, i8 4, i8 8, i8 16, i8 32, i8 64, i8 -128>"
+
+priv const NEON_SHRN4_SHIFT: str = "<i16 4, i16 4, i16 4, i16 4, i16 4, i16 4, i16 4, i16 4>"
+
+priv fn declare_neon_mask(cpu: CpuBuild, shape: LaneShape, mut set: Vec<EmitRow>) {
+    set.push(c_decl("llvm.aarch64.neon.addp.v16i8", "declare <16 x i8> @llvm.aarch64.neon.addp.v16i8(<16 x i8>, <16 x i8>) nounwind readnone"))
+    if shape.width == 16 {
+        push_unary_intrinsic(mut set, .U64, .TrailingZeros)
+        push_unary_intrinsic(mut set, .U64, .LeadingZeros)
+        push_unary_intrinsic(mut set, .U64, .PopCount)
+    }
+}
+
+/// Writes a mask of 16, 32 or 64 lanes. Where the program only tests the mask or counts in it, `shrn`
+/// makes a number with 4 bits per lane. Otherwise `addp` makes the exact mask.
+priv fn write_neon_mask(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, dst: u32, n: u64, v: [str]) -> str {
+    let c = ctx.c
+    let w = ctx.w
+    let mv = v[0].clone()
+    let vt = "<$w x i8>"
+    let bt = "<$w x i1>"
+    let dreg = reg_ssa(fe, dst)
+    let no_debug = fe.debug is DebugInfo.Off
+    let scope = if !no_debug { MovemaskScope.Tests } else if w == 16 { MovemaskScope.Nibble } else { MovemaskScope.Slots }
+    match movemask_analyze(mut fe, c.f, dst, w, scope) {
+        MovemaskLower.ZeroTest => {
+            emit_neon_pred_movemask(mut out, fe, n, w, vt, mv, false, dreg)
+            return dreg
+        }
+        MovemaskLower.AllOnesTest => {
+            emit_neon_pred_movemask(mut out, fe, n, w, vt, mv, true, dreg)
+            return dreg
+        }
+        MovemaskLower.Nibble { regs, has_zero, has_all } => {
+            let all_ssa = for i in 0..regs.len() {
+                if !reg_ssa(fe, regs[i]).starts_with("%") { break false }
+            } else { true }
+            if all_ssa {
+                let _ = emit_neon_nibble_i64(mut out, fe, n, mv)
+                // Populate `dreg` with a predicate-preserving representative so scalar `icmp eq/ne`
+                // against `0` or `65535` (emitted inline in `llvm_body.blood`) stays exact without
+                // diverting `simple_binary`; SROA + InstCombine fold it directly into `%lmm_nib_~n`.
+                if has_zero && has_all {
+                    emit_ir1(mut out, fe, "  %lmm_nz_~n = icmp ne i64 %lmm_nib_~n, 0\n  %lmm_all_~n = icmp eq i64 %lmm_nib_~n, -1\n  %lmm_z_~n = zext i1 %lmm_nz_~n to i32\n  ~0 = select i1 %lmm_all_~n, i32 65535, i32 %lmm_z_~n\n", n, dreg)
+                } else if has_zero {
+                    emit_ir1(mut out, fe, "  %lmm_nz_~n = icmp ne i64 %lmm_nib_~n, 0\n  ~0 = zext i1 %lmm_nz_~n to i32\n", n, dreg)
+                } else if has_all {
+                    emit_ir1(mut out, fe, "  %lmm_all_~n = icmp eq i64 %lmm_nib_~n, -1\n  ~0 = select i1 %lmm_all_~n, i32 65535, i32 0\n", n, dreg)
+                } else {
+                    emit_ir1(mut out, fe, "  ~0 = add i32 0, 0\n", n, dreg)
+                }
+                for i in 0..regs.len() {
+                    let key = reg_ssa(fe, regs[i])
+                    fe.nibble_masks.insert(move key, n)
+                }
+                return dreg
+            }
+        }
+        .Full | .ScanOnly => ()
+    }
+    emit_ir3(mut out, fe, "  %lmm_b_~n = trunc ~0 ~1 to ~2\n  %lmm_s_~n = sext ~2 %lmm_b_~n to ~0\n", n, vt, mv, bt)
+    if w == 16 {
+        // A 16-lane mask is 16 bits and the extraction reads a whole `<4 x i32>` lane, so the fold
+        // needs its duplicate halves to stay zero: `addp(a0, a0)` puts a second copy of the mask in
+        // bytes 2-3 (measured on Apple Silicon: `0x01000100` for the mask `0x0100`), which is why
+        // this is the one fold with a zero vector beside it.
+        emit_ir1(mut out, fe, "  %lmm_a0_~n = and <16 x i8> %lmm_s_~n, ~0\n  %lmm_p0_~n = call <16 x i8> @llvm.aarch64.neon.addp.v16i8(<16 x i8> %lmm_a0_~n, <16 x i8> zeroinitializer)\n", n, NEON_MOVEMASK_WEIGHTS)
+    } else {
+        let chunks = w / 16
+        for ci in 0..chunks {
+            let mask = lane_range_mask(ci * 16, 16)
+            emit_ir2(mut out, fe, "  %lmm_c~0_~n = shufflevector ~1 %lmm_s_~n, ~1 poison, <16 x i32> ", n, "$ci", vt)
+            out.push(mask); push_inst_end(mut out, fe)
+            emit_ir2(mut out, fe, "  %lmm_a~0_~n = and <16 x i8> %lmm_c~0_~n, ~1\n", n, "$ci", NEON_MOVEMASK_WEIGHTS)
+        }
+        emit_ir0(mut out, fe, "  %lmm_p0_~n = call <16 x i8> @llvm.aarch64.neon.addp.v16i8(<16 x i8> %lmm_a0_~n, <16 x i8> %lmm_a1_~n)\n", n)
+        if w == 64 {
+            emit_ir0(mut out, fe, "  %lmm_p1_~n = call <16 x i8> @llvm.aarch64.neon.addp.v16i8(<16 x i8> %lmm_a2_~n, <16 x i8> %lmm_a3_~n)\n", n)
+        }
+    }
+    let q_rhs = if w == 64 { "%lmm_p1_$n" } else { "%lmm_p0_$n" }
+    let out_vt = if w == 64 { "<2 x i64>" } else { "<4 x i32>" }
+    emit_ir3(mut out, fe, "  %lmm_q_~n = call <16 x i8> @llvm.aarch64.neon.addp.v16i8(<16 x i8> %lmm_p0_~n, <16 x i8> ~0)\n  %lmm_r_~n = call <16 x i8> @llvm.aarch64.neon.addp.v16i8(<16 x i8> %lmm_q_~n, <16 x i8> %lmm_q_~n)\n  %lmm_v_~n = bitcast <16 x i8> %lmm_r_~n to ~1\n  ~2 = extractelement ~1 %lmm_v_~n, i32 0\n", n, q_rhs, out_vt, dreg)
+    dreg
+}
+
+/// Lowers a 16-lane `<16 x i8>` boolean vector into an `i64` nibble-mask `%lmm_nib_<n>` where lane
+/// `i` occupies bits `[4*i .. 4*i + 3]` as `0xF` (true) or `0x0` (false). `trunc` + `sext` isolates
+/// bit 0 (folding cleanly into `cmeq.16b` when fed by a compare), and `lshr 4` + `trunc` lowers to
+/// a single `shrn.8b` + `fmov` with no constant-pool load on little-endian ARM64.
+priv fn emit_neon_nibble_i64(mut out: str, fe: FnEmitter, n: u64, acc: str) -> str {
+    emit_ir2(mut out, fe, "  %lmm_b_~n = trunc <16 x i8> ~0 to <16 x i1>\n  %lmm_s_~n = sext <16 x i1> %lmm_b_~n to <16 x i8>\n  %lmm_w_~n = bitcast <16 x i8> %lmm_s_~n to <8 x i16>\n  %lmm_sh_~n = lshr <8 x i16> %lmm_w_~n, ~1\n  %lmm_tr_~n = trunc <8 x i16> %lmm_sh_~n to <8 x i8>\n  %lmm_nib_~n = bitcast <8 x i8> %lmm_tr_~n to i64\n", n, acc, NEON_SHRN4_SHIFT)
+    "%lmm_nib_$n"
+}
+
+/// Folds a `Movemask` whose result is only compared against `0` (`ZeroTest`) or all-ones
+/// (`AllOnesTest`) to one `shrn.8b` + `fmov` reduction via [[emit_neon_nibble_i64]] (no `movi #1`
+/// mask and no `umaxv`/`uminv` horizontal reduction). `or` (`any`) or `and` (`all`) folds 32/64-lane
+/// inputs into one 16-byte chunk first (bit 0 commutes with `or`/`and`).
+priv fn emit_neon_pred_movemask(mut out: str, fe: FnEmitter, n: u64, w: u64, vt: str, mv: str, all_set: bool, dreg: str) {
+    let fold = if all_set { "and" } else { "or" }
+    let chunks = w / 16
+    let acc = mv.clone()
+    if chunks > 1 {
+        for ci in 0..chunks {
+            let mask = lane_range_mask(ci * 16, 16)
+            emit_ir3(mut out, fe, "  %lmm_c~0_~n = shufflevector ~1 ~2, ~1 poison, <16 x i32> ", n, "$ci", vt, mv)
+            out.push(mask); push_inst_end(mut out, fe)
+        }
+        emit_ir1(mut out, fe, "  %lmm_f0_~n = ~0 <16 x i8> %lmm_c0_~n, %lmm_c1_~n\n", n, fold)
+        acc = "%lmm_f0_$n"
+        if chunks == 4 {
+            emit_ir1(mut out, fe, "  %lmm_f1_~n = ~0 <16 x i8> %lmm_c2_~n, %lmm_c3_~n\n  %lmm_f2_~n = ~0 <16 x i8> %lmm_f0_~n, %lmm_f1_~n\n", n, fold)
+            acc = "%lmm_f2_$n"
+        }
+    }
+    let nib = emit_neon_nibble_i64(mut out, fe, n, acc)
+    let dty = if w == 64 { "i64" } else { "i32" }
+    if all_set {
+        let ones = if w == 64 { "i64 -1" } else if w == 32 { "i32 -1" } else { "i32 65535" }
+        let zero = if w == 64 { "i64 0" } else { "i32 0" }
+        emit_ir4(mut out, fe, "  %lmm_k_~n = icmp eq i64 ~0, -1\n  ~1 = select i1 %lmm_k_~n, ~2, ~3\n", n, nib, dreg, ones, zero)
+    } else {
+        emit_ir3(mut out, fe, "  %lmm_k_~n = icmp ne i64 ~0, 0\n  ~1 = zext i1 %lmm_k_~n to ~2\n", n, nib, dreg, dty)
+    }
+}

@@ -7,4 +7,4 @@ pub const CPU_WASM32: TargetCpu = TargetCpu {
     volatile_u64: true, vec16: .Sixteen, widens_f16: true, shares_loop_divisors: false,
 }
 
-pub fn wasm32_cpu_hooks() -> CpuHooks { CpuHooks { sha256: wasm32_sha256, ..software_cpu_hooks() } }
+pub fn wasm32_cpu_hooks() -> CpuHooks { CpuHooks { sha256: wasm32_sha256, lane_op: wasm32_lane_op, ..software_cpu_hooks() } }

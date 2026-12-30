@@ -1,8 +1,9 @@
-/// `BirOp.LaneOp` IR emission dispatcher and per-ISA intrinsic declarations.
+/// `BirOp.LaneOp` IR emission dispatcher and the portable versions of its operations.
 /// Lowers memory, movemask, swizzle, reduction, dot-product, widen, and math lane ops.
 namespace compiler;
 
-priv struct LaneOpCtx {
+pub struct LaneOpCtx {
+    kind: LaneOpKind
     c: view FnCtx
     m: view BirModule
     parts: view LaneEmit
@@ -12,6 +13,23 @@ priv struct LaneOpCtx {
     w: u64
     al: u64
     eb: u64
+}
+
+/// The CPU's own code for `ctx`, or `None` for the portable version.
+priv fn cpu_lane_code(ctx: LaneOpCtx) -> Option<LaneCode> {
+    lane_code_for(ctx.c.cpu(), ctx.kind, ctx.parts)
+}
+
+priv fn lane_code_for(cpu: CpuBuild, kind: LaneOpKind, parts: LaneEmit) -> Option<LaneCode> {
+    if parts.bool_lane && !(kind is .Movemask) { return .None }
+    let lane_op = target_hooks(cpu.target).cpu.lane_op
+    lane_op(cpu, LaneShape { kind, scalar: parts.scalar, width: parts.width.to_u64() })
+}
+
+/// Writes `code` and returns the name of the result.
+pub fn write_lane_code(mut out: str, mut fe: FnEmitter, code: LaneCode, ctx: LaneOpCtx, d: u32, n: u64, v: [str]) -> str {
+    let write = code.write
+    write(mut out, mut fe, ctx, d, n, v).clone()
 }
 
 priv fn lane_align(align: u64) -> u64 { if align > 0 { align } else { 1 } }
@@ -103,17 +121,6 @@ priv fn emit_lane_select(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, dst: O
     bind_lane_vec(mut out, fe, d, ctx.vt, "%lsel_v_$n", ctx.al)
 }
 
-/// Returns the 16-byte `pshufb` intrinsic when variable-shift `Alignr` can stay in registers
-/// (`u8x16` on x86 SSSE3+). Only `pshufb` ignores index bits 4..6 and zeroes on bit 7, which the
-/// `0x70 + i + k` / `0xF0 + i + k` masks rely on; NEON and Wasm keep the stack window.
-priv fn alignr_pshufb_intr(isa: SimdIsa, parts: LaneEmit) -> Option<str> {
-    if parts.width != 16 || !(parts.scalar is .U8) || parts.bool_lane { return .None }
-    match isa {
-        .X86Ssse3 | .X86Avx2 | .X86Avx512Bw => compress_swizzle_intr(isa)
-        .Generic | .Neon | .NeonCrypto | .WasmSimd128 => .None
-    }
-}
-
 priv fn emit_lane_alignr(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, dst: Option<u32>, args: Vec<u32>) fails { BodyGap } {
     let Option.Some(d) = dst else { fail BodyGap { reason: "lane alignr missing dst" } }
     let const_k = match lane_const_u64_cached(ctx.c.f, mut fe.lane_defs, fe.at, args[2]) {
@@ -139,16 +146,9 @@ priv fn emit_lane_alignr(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, dst: O
             }
             let pv = load_lane_value(mut out, mut fe, ctx.c.f, args[0], ctx.vt, ctx.al)
             let cv = load_lane_value(mut out, mut fe, ctx.c.f, args[1], ctx.vt, ctx.al)
-            if alignr_pshufb_intr(fn_simd_isa(ctx.c.simd_isa, ctx.c.simd_features), ctx.parts) is .Some(intr) {
-                // Stay in registers to avoid the store-to-load forwarding stall of an unaligned
-                // 16-byte reload straddling two 16-byte stack stores. For j = i + k in 0..=31,
-                // wrapping add with 0x70 maps 0..16 to 0x70..0x80 (low nibble j, bit 7 clear) and
-                // 16..32 to 0x80..0x90 (zeroed); adding -16 (0xF0) maps 0..16 to 0xF0..=0xFF
-                // (zeroed) and 16..32 to 0..16 (j - 16).
-                emit_ir1(mut out, fe, "  %lar_k_~n = trunc i32 ~0 to i8\n  %lar_k0_~n = insertelement <16 x i8> poison, i8 %lar_k_~n, i32 0\n  %lar_kv_~n = shufflevector <16 x i8> %lar_k0_~n, <16 x i8> poison, <16 x i32> zeroinitializer\n", n, kr)
-                emit_ir0(mut out, fe, "  %lar_ip_~n = add <16 x i8> %lar_kv_~n, <i8 112, i8 113, i8 114, i8 115, i8 116, i8 117, i8 118, i8 119, i8 120, i8 121, i8 122, i8 123, i8 124, i8 125, i8 126, i8 127>\n  %lar_ic_~n = add <16 x i8> %lar_kv_~n, <i8 -16, i8 -15, i8 -14, i8 -13, i8 -12, i8 -11, i8 -10, i8 -9, i8 -8, i8 -7, i8 -6, i8 -5, i8 -4, i8 -3, i8 -2, i8 -1>\n", n)
-                emit_ir3(mut out, fe, "  %lar_rp_~n = call <16 x i8> @~0(<16 x i8> ~1, <16 x i8> %lar_ip_~n)\n  %lar_rc_~n = call <16 x i8> @~0(<16 x i8> ~2, <16 x i8> %lar_ic_~n)\n  %lar_r_~n = or <16 x i8> %lar_rp_~n, %lar_rc_~n\n", n, intr, pv, cv)
-                bind_lane_vec(mut out, fe, d, ctx.vt, "%lar_r_$n", ctx.al)
+            if cpu_lane_code(ctx) is .Some(code) {
+                let r = write_lane_code(mut out, mut fe, code, ctx, d, n, [kr, pv, cv])
+                bind_lane_vec(mut out, fe, d, ctx.vt, r, ctx.al)
                 return
             }
             let bytes = ctx.w * 2u64
@@ -267,7 +267,7 @@ priv fn emit_lane_fma(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, dst: Opti
         let av = load_lane_value(mut out, mut fe, ctx.c.f, args[0], ctx.vt, ctx.al)
         let bv = load_lane_value(mut out, mut fe, ctx.c.f, args[1], ctx.vt, ctx.al)
         let cv = load_lane_value(mut out, mut fe, ctx.c.f, args[2], ctx.vt, ctx.al)
-        if ctx.parts.scalar is .F16 && !target_has_f16_fma(ctx.c.target, ctx.c.target_attrs, ctx.w * 2u64) {
+        if ctx.parts.scalar is .F16 && cpu_lane_code(ctx).is_none() {
             // Widen binary16 to f64 (lossless) and round once back to f16: without hardware FP16
             // FMA, LLVM 18-21 promotes @llvm.fma.vNf16 through f32 (double-rounding, e.g.
             // 0x3c01 * 0x3e00 + 0x8001 -> 0x3e02 instead of 0x3e01), and LLVM 22+ AArch64
@@ -291,15 +291,28 @@ priv fn emit_lane_fma(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, dst: Opti
             emit_ir1(mut out, fe, "  %lfma_sd_~n = fadd ~0 %lfma_pd_~n, %lfma_cd_~n\n", n, vtd)
             emit_ir2(mut out, fe, "  %lfma_~n = fptrunc ~0 %lfma_sd_~n to ~1\n", n, vtd, ctx.vt)
         } else {
-            // Emit @llvm.fma on f32/f64 (including wasm32, where llvm_wasm_rt supplies exact
-            // fma/fmaf) and on f16 targets with hardware FP16 FMA; declared by push_lane_op_decls.
-            let suf = "v${ctx.w}${scalar_spelling(ctx.parts.scalar)}"
-            emit_ir3(mut out, fe, "  %lfma_~n = call ~0 @llvm.fma.~1(~0 ~2", n, ctx.vt, suf, av)
-            emit_ir3(mut out, fe, ", ~0 ~1, ~0 ~2)\n", n, ctx.vt, bv, cv)
+            let _ = write_lane_fma(mut out, mut fe, ctx, d, n, [av, bv, cv])
         }
     }
     let res = if fe.monotonic_contracts && ctx.parts.float { emit_canon_nan_vec(mut out, mut fe, ctx.parts.scalar, ctx.parts.width, "%lfma_$n") } else { "%lfma_$n" }
     bind_lane_vec(mut out, fe, d, ctx.vt, res, ctx.al)
+}
+
+/// The code of a CPU that rounds a half-precision multiply-add once.
+pub fn native_fma() -> LaneCode { LaneCode { declare: declare_lane_fma, write: write_lane_fma } }
+
+priv fn declare_lane_fma(cpu: CpuBuild, shape: LaneShape, mut set: Vec<EmitRow>) {
+    let vt = lane_ty_text("<", ">", llvm_scalar(shape.scalar), shape.width.to_u32())
+    let suf = "v${shape.width}${scalar_spelling(shape.scalar)}"
+    set.push(c_decl("llvm.fma.$suf", "declare $vt @llvm.fma.$suf($vt, $vt, $vt) nounwind readnone"))
+}
+
+/// Also writes `f32` and `f64`, where wasm32's own runtime has an exact `fma` and `fmaf`.
+priv fn write_lane_fma(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, d: u32, n: u64, v: [str]) -> str {
+    let suf = "v${ctx.w}${scalar_spelling(ctx.parts.scalar)}"
+    emit_ir3(mut out, fe, "  %lfma_~n = call ~0 @llvm.fma.~1(~0 ~2", n, ctx.vt, suf, v[0])
+    emit_ir3(mut out, fe, ", ~0 ~1, ~0 ~2)\n", n, ctx.vt, v[1], v[2])
+    "%lfma_$n"
 }
 
 priv fn emit_lane_sat(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, kind: LaneOpKind, dst: Option<u32>, args: Vec<u32>) fails { BodyGap } {
@@ -357,10 +370,9 @@ priv fn emit_lane_popcount(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, dst:
     bind_lane_vec(mut out, fe, d, ctx.vt, "%lpc_$n", ctx.al)
 }
 
-priv fn emit_lane_dot(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, kind: LaneOpKind, dst: Option<u32>, args: Vec<u32>) fails { BodyGap } {
+priv fn emit_lane_dot(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, dst: Option<u32>, args: Vec<u32>) fails { BodyGap } {
     let Option.Some(d) = dst else { fail BodyGap { reason: "lane dot missing dst" } }
     if args.len() != 3 { fail BodyGap { reason: "lane dot args" } }
-    let udot = kind is LaneOpKind.UDot
     let Option.Some(ap) = lane_emit_parts(ctx.m, body_reg_ty(ctx.c, args[1])) else { fail BodyGap { reason: "lane dot operand type" } }
     let Option.Some(bp) = lane_emit_parts(ctx.m, body_reg_ty(ctx.c, args[2])) else { fail BodyGap { reason: "lane dot operand type" } }
     let Option.Some(accp) = lane_emit_parts(ctx.m, body_reg_ty(ctx.c, args[0])) else { fail BodyGap { reason: "lane dot accumulator type" } }
@@ -376,32 +388,27 @@ priv fn emit_lane_dot(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, kind: Lan
     let av = load_lane_value(mut out, mut fe, ctx.c.f, args[1], a_vt, lane_align(ap.align))
     let bv = load_lane_value(mut out, mut fe, ctx.c.f, args[2], b_vt, lane_align(bp.align))
     let n = fresh_tmp(mut fe)
-    if target_has_dotprod(ctx.c.target, ctx.c.target_attrs) {
-        let op_ch = if udot { "u" } else { "s" }
-        emit_ir4(mut out, fe, "  %ldot_r_~n = call <4 x i32> @llvm.aarch64.neon.~0dot.v4i32.v16i8(<4 x i32> ~1, <16 x i8> ~2, <16 x i8> ~3)\n", n, op_ch, accv, av, bv)
-    } else {
-        let sign: DotSign = if udot { .Unsigned } else { .Signed }
-        emit_lane_dot_widen(mut out, fe, ctx, n, sign, accv, (av, bv))
-    }
-    bind_lane_vec(mut out, fe, d, ctx.vt, "%ldot_r_$n", ctx.al)
+    let r = emit_lane_dot_code(mut out, mut fe, ctx, d, n, [accv, av, bv])
+    bind_lane_vec(mut out, fe, d, ctx.vt, r, ctx.al)
 }
 
-@derive(Copy)
-priv enum DotSign { Unsigned, Signed, UnsignedSigned }
+priv fn emit_lane_dot_code(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, d: u32, n: u64, v: [str]) -> str {
+    let .Some(code) = cpu_lane_code(ctx) else { return lane_dot_by_widening(mut out, fe, ctx, n, v, .None) }
+    write_lane_code(mut out, mut fe, code, ctx, d, n, v)
+}
 
-/// Shared exact widening 4-byte dot-product fallback for `UDot`, `SDot`, and non-VNNI `UsDot`.
-/// Writes `%ldot_r_<n>` (or `%lusd_r_<n>` for `UnsignedSigned`). On x86 SIMD ISAs, `zext u8` in
-/// `[0, 255]` and `sext i8` in `[-128, 127]` both fit as exact signed `i16`, so `pmaddwd` computes
-/// each pairwise sum in `[-65280, 130050]` without overflow or an extra `vpmullw`. Other ISAs keep
-/// the `i16` multiply (products fit in `[0, 65025]` or `[-32640, 32385]`), since widening straight
-/// to `i32` before `mul` hurts AArch64 and wasm32 `UsDot`. The final `add` wraps modulo 2^32.
-priv fn emit_lane_dot_widen(
-    mut out: str, fe: FnEmitter, ctx: LaneOpCtx, n: u64, sign: DotSign, accv: str, ab: (str, str),
-) {
-    let (tag, ext_a, ext_b, ext_p) = match sign {
-        .Unsigned => ("ldot", "zext", "zext", "zext")
-        .Signed => ("ldot", "sext", "sext", "sext")
-        .UnsignedSigned => ("lusd", "zext", "sext", "sext")
+/// A dot product of 4 bytes per lane that first widens the bytes to 16 bits. Every step is exact, and
+/// the last `add` wraps. `pairs` is the CPU's instruction that multiplies `i16` lanes and adds
+/// neighbors, with the number of `i32` lanes it returns. A widened `u8` or `i8` fits a signed `i16`, so
+/// it can't overflow. Without it the products stay in `i16`, where they fit too, because widening
+/// straight to `i32` is slower on AArch64 and wasm32.
+pub fn lane_dot_by_widening(
+    mut out: str, fe: FnEmitter, ctx: LaneOpCtx, n: u64, v: [str], pairs: Option<(str, u64)>,
+) -> str {
+    let (tag, ext_a, ext_b, ext_p) = match ctx.kind {
+        .UDot => ("ldot", "zext", "zext", "zext")
+        .UsDot => ("lusd", "zext", "sext", "sext")
+        _ => ("ldot", "sext", "sext", "sext")
     }
     let w = ctx.w
     let n_bytes = w * 4
@@ -411,10 +418,10 @@ priv fn emit_lane_dot_widen(
     let wh = "<${half} x i32>"
     let a16 = "%${tag}_a_${n}"
     let b16 = "%${tag}_b_${n}"
-    emit_ir4(mut out, fe, "  ~0 = ~1 ~2 ~3 to ${w16}\n", n, a16, ext_a, in_vt, ab.0)
-    emit_ir4(mut out, fe, "  ~0 = ~1 ~2 ~3 to ${w16}\n", n, b16, ext_b, in_vt, ab.1)
-    let sh: str = if x86_pmadd_intr(fn_simd_isa(ctx.c.simd_isa, ctx.c.simd_features), half) is .Some(intr) {
-        emit_lane_madd_chunks(mut out, fe, n, "${tag}p", intr, half, (a16, b16))
+    emit_ir4(mut out, fe, "  ~0 = ~1 ~2 ~3 to ${w16}\n", n, a16, ext_a, in_vt, v[1])
+    emit_ir4(mut out, fe, "  ~0 = ~1 ~2 ~3 to ${w16}\n", n, b16, ext_b, in_vt, v[2])
+    let sh: str = if pairs is .Some(intr) {
+        emit_lane_madd_chunks(mut out, fe, n, "${tag}p", intr, half, a16, b16)
         "%${tag}p_r_${n}"
     } else {
         let w32 = "<${n_bytes} x i32>"
@@ -428,43 +435,19 @@ priv fn emit_lane_dot_widen(
     emit_ir4(mut out, fe, "  %${tag}_eq_~n = shufflevector ~0 ~1, ~0 poison, ~2 ~3\n", n, wh, sh, ctx.vt, lane_stride_mask(0, 2, w))
     emit_ir4(mut out, fe, "  %${tag}_oq_~n = shufflevector ~0 ~1, ~0 poison, ~2 ~3\n", n, wh, sh, ctx.vt, lane_stride_mask(1, 2, w))
     emit_ir1(mut out, fe, "  %${tag}_sq_~n = add ~0 %${tag}_eq_~n, %${tag}_oq_~n\n", n, ctx.vt)
-    emit_ir2(mut out, fe, "  %${tag}_r_~n = add ~0 %${tag}_sq_~n, ~1\n", n, ctx.vt, accv)
-}
-
-/// Widest x86 `pmaddwd` intrinsic and native `i32` output lane count for `out_w` pairwise `i16`
-/// multiply-adds (`out_w` in `{4, 8, 16, 32}`). `X86Avx512Bw` implies `avx512bw` and 512-bit EVEX,
-/// and `pmaddw.d.512` does not require `avx512vl`.
-priv fn x86_pmadd_intr(isa: SimdIsa, out_w: u64) -> Option<(str, u64)> {
-    if !(out_w == 4 || out_w == 8 || out_w == 16 || out_w == 32) { return .None }
-    match isa {
-        .X86Ssse3 => .Some(("llvm.x86.sse2.pmadd.wd", 4))
-        .X86Avx2 => if out_w >= 8 { .Some(("llvm.x86.avx2.pmadd.wd", 8)) } else { .Some(("llvm.x86.sse2.pmadd.wd", 4)) }
-        .X86Avx512Bw => if out_w >= 16 { .Some(("llvm.x86.avx512.pmaddw.d.512", 16)) }
-            else if out_w >= 8 { .Some(("llvm.x86.avx2.pmadd.wd", 8)) }
-            else { .Some(("llvm.x86.sse2.pmadd.wd", 4)) }
-        .Generic | .Neon | .NeonCrypto | .WasmSimd128 => .None
-    }
-}
-
-/// Target intrinsic and native `i32` output lane count for `LaneOpKind.Madd` (`i16` pairwise
-/// multiply-add into wrapping `i32`). Emitting `pmadd.wd` directly on x86 keeps `vpmaddwd` when
-/// callers demand only a subset of output lanes, where LLVM otherwise breaks the
-/// `sext`/`mul`/`shufflevector`/`add` pattern match.
-priv fn lane_madd_intr(isa: SimdIsa, w: u64) -> Option<(str, u64)> {
-    if !(w == 4 || w == 8) { return .None }
-    if isa is .WasmSimd128 { return .Some(("llvm.wasm.dot", 4)) }
-    x86_pmadd_intr(isa, w)
+    emit_ir2(mut out, fe, "  %${tag}_r_~n = add ~0 %${tag}_sq_~n, ~1\n", n, ctx.vt, v[0])
+    "%${tag}_r_${n}"
 }
 
 /// Emits `total_w` pairwise signed `i16 -> i32` multiply-adds into `%<tag>_r_<n>` using `intr`
 /// `(name, chunk_w)`, where `chunk_w` is a power-of-two divisor of `total_w`.
-priv fn emit_lane_madd_chunks(
-    mut out: str, fe: FnEmitter, n: u64, tag: str, intr: (str, u64), total_w: u64, ab: (str, str),
+pub fn emit_lane_madd_chunks(
+    mut out: str, fe: FnEmitter, n: u64, tag: str, intr: (str, u64), total_w: u64, a: str, b: str,
 ) {
     let chunk_w = intr.1
     let in_c = chunk_w * 2
     if chunk_w == total_w {
-        emit_ir3(mut out, fe, "  %${tag}_r_~n = call <${chunk_w} x i32> @~0(<${in_c} x i16> ~1, <${in_c} x i16> ~2)\n", n, intr.0, ab.0, ab.1)
+        emit_ir3(mut out, fe, "  %${tag}_r_~n = call <${chunk_w} x i32> @~0(<${in_c} x i16> ~1, <${in_c} x i16> ~2)\n", n, intr.0, a, b)
         return
     }
     let in_total = total_w * 2
@@ -475,8 +458,8 @@ priv fn emit_lane_madd_chunks(
         let ac = "%${tag}_a${ci}_${n}"
         let bc = "%${tag}_b${ci}_${n}"
         let rc = "%${tag}_r${ci}_${n}"
-        emit_ir3(mut out, fe, "  ~0 = shufflevector <${in_total} x i16> ~1, <${in_total} x i16> poison, <${in_c} x i32> ~2\n", n, ac, ab.0, m)
-        emit_ir3(mut out, fe, "  ~0 = shufflevector <${in_total} x i16> ~1, <${in_total} x i16> poison, <${in_c} x i32> ~2\n", n, bc, ab.1, m)
+        emit_ir3(mut out, fe, "  ~0 = shufflevector <${in_total} x i16> ~1, <${in_total} x i16> poison, <${in_c} x i32> ~2\n", n, ac, a, m)
+        emit_ir3(mut out, fe, "  ~0 = shufflevector <${in_total} x i16> ~1, <${in_total} x i16> poison, <${in_c} x i32> ~2\n", n, bc, b, m)
         emit_ir4(mut out, fe, "  ~0 = call <${chunk_w} x i32> @~1(<${in_c} x i16> ~2, <${in_c} x i16> ~3)\n", n, rc, intr.0, ac, bc)
         parts.push(rc)
     }
@@ -513,8 +496,8 @@ priv fn emit_lane_madd(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, dst: Opt
     let av = load_lane_value(mut out, mut fe, ctx.c.f, args[0], in_vt, lane_align(ap.align))
     let bv = load_lane_value(mut out, mut fe, ctx.c.f, args[1], in_vt, lane_align(bp.align))
     let n = fresh_tmp(mut fe)
-    if lane_madd_intr(fn_simd_isa(ctx.c.simd_isa, ctx.c.simd_features), w) is .Some(intr) {
-        emit_lane_madd_chunks(mut out, fe, n, "lmadd", intr, w, (av, bv))
+    if cpu_lane_code(ctx) is .Some(code) {
+        let _ = write_lane_code(mut out, mut fe, code, ctx, d, n, [av, bv])
     } else {
         let wide_vt = "<${in_w} x i32>"
         let out_vt = "<${w} x i32>"
@@ -590,31 +573,11 @@ priv fn emit_lane_usdot(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, dst: Op
     let av = load_lane_value(mut out, mut fe, ctx.c.f, args[1], in_vt, lane_align(ap.align))
     let bv = load_lane_value(mut out, mut fe, ctx.c.f, args[2], in_vt, lane_align(bp.align))
     let n = fresh_tmp(mut fe)
-    if (ctx.c.simd_features & TARGET_FEATURE_AVX512_VNNI) != 0u16 || target_has_avx512_vnni(ctx.c.target, ctx.c.target_attrs, n_bytes) {
-        let bits = n_bytes * 8u64
-        let name = "llvm.x86.avx512.vpdpbusd.$bits"
-        // LLVM 18 and 21 require `<N/4 x i32>` operands; LLVM 23 silently auto-upgrades them to `<N x i8>`.
-        fe.traps.sites.push(c_decl(name, "declare ${ctx.vt} @$name(${ctx.vt}, ${ctx.vt}, ${ctx.vt}) nounwind readnone"))
-        emit_ir3(mut out, fe, "  %lusd_ai_~n = bitcast ~0 ~1 to ~2\n", n, in_vt, av, ctx.vt)
-        emit_ir3(mut out, fe, "  %lusd_bi_~n = bitcast ~0 ~1 to ~2\n", n, in_vt, bv, ctx.vt)
-        emit_ir4(mut out, fe, "  %lusd_r_~n = call ~0 @~1(~0 ~2, ~0 %lusd_ai_~n, ~0 %lusd_bi_~n)\n", n, ctx.vt, name, accv, "")
-    } else {
-        emit_lane_dot_widen(mut out, fe, ctx, n, .UnsignedSigned, accv, (av, bv))
-    }
-    bind_lane_vec(mut out, fe, d, ctx.vt, "%lusd_r_$n", ctx.al)
+    let r = emit_lane_dot_code(mut out, mut fe, ctx, d, n, [accv, av, bv])
+    bind_lane_vec(mut out, fe, d, ctx.vt, r, ctx.al)
 }
 
 priv const COMPRESS8_LUT_SYM: str = "@__blood_simd_compress8_lut"
-
-/// 16-byte shuffle intrinsic that maps indices `0..16` to the matching lane and `0x80` to `0`.
-priv fn compress_swizzle_intr(isa: SimdIsa) -> Option<str> {
-    match isa {
-        .X86Ssse3 | .X86Avx2 | .X86Avx512Bw => .Some("llvm.x86.ssse3.pshuf.b.128")
-        .Neon | .NeonCrypto => .Some("llvm.aarch64.neon.tbl1.v16i8")
-        .WasmSimd128 => .Some("llvm.wasm.swizzle")
-        .Generic => .None
-    }
-}
 
 /// Builds the 256 x 8-byte shuffle table for branchless 8-lane byte compaction; unused trailing
 /// entries hold `0x80`, which `pshufb`, NEON `tbl1`, and Wasm `i8x16.swizzle` all map to zero.
@@ -731,116 +694,96 @@ priv fn emit_lane_compress(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, dst:
     let vv = load_lane_value(mut out, mut fe, ctx.c.f, args[0], ctx.vt, lane_align(vp.align))
     let mv = load_lane_value(mut out, mut fe, ctx.c.f, args[1], mvt, 1)
     let n = fresh_tmp(mut fe)
-    let n_bytes = w * ctx.eb
-    let is_u8 = ctx.parts.scalar is BirScalar.U8
-    let use_hw = if is_u8 {
-        (ctx.c.simd_features & TARGET_FEATURE_AVX512_VBMI2) != 0u16 || target_has_avx512_vbmi2(ctx.c.target, ctx.c.target_attrs, n_bytes)
-    } else {
-        (ctx.c.simd_features & TARGET_FEATURE_AVX512_V4) != 0u16 || target_has_avx512f(ctx.c.target, ctx.c.target_attrs, n_bytes)
+    if cpu_lane_code(ctx) is .Some(code) {
+        let r = write_lane_code(mut out, mut fe, code, ctx, d, n, [vv, mv])
+        bind_lane_vec(mut out, fe, d, ctx.vt, r, ctx.al)
+        return
     }
-    if use_hw {
-        let bt = "<${w} x i1>"
-        let name = "llvm.x86.avx512.mask.compress.v${w}${ctx.t}"
-        fe.traps.sites.push(c_decl(name, "declare ${ctx.vt} @$name(${ctx.vt}, ${ctx.vt}, $bt) nounwind readnone"))
-        emit_ir3(mut out, fe, "  %lcmp_k_~n = trunc ~0 ~1 to ~2\n", n, mvt, mv, bt)
-        emit_ir4(mut out, fe, "  %lcmp_r_~n = call ~0 @~1(~0 ~2, ~0 zeroinitializer, ~3 %lcmp_k_~n)\n", n, ctx.vt, name, vv, bt)
-        bind_lane_vec(mut out, fe, d, ctx.vt, "%lcmp_r_$n", ctx.al)
-    } else {
-        store_lane_vec(mut out, fe, d, ctx.vt, "zeroinitializer", ctx.al)
-        let m64 = emit_lane_compress_mask(mut out, fe, mvt, w, n, mv)
-        let lut_intr: Option<str> = if is_u8 { compress_swizzle_intr(fn_simd_isa(ctx.c.simd_isa, ctx.c.simd_features)) } else { Option.None }
-        match lut_intr {
-            .Some(intr) => emit_lane_compress_lut(mut out, mut fe, ctx, d, n, vv, m64, intr)
-            .None => emit_lane_compress_cttz(mut out, mut fe, ctx, d, n, vv, m64)
-        }
-        let rv = load_lane_vec(mut out, mut fe, d, ctx.vt, ctx.al)
-        bind_lane_vec(mut out, fe, d, ctx.vt, rv, ctx.al)
-    }
+    store_lane_vec(mut out, fe, d, ctx.vt, "zeroinitializer", ctx.al)
+    let m64 = emit_lane_compress_mask(mut out, fe, mvt, w, n, mv)
+    emit_lane_compress_cttz(mut out, mut fe, ctx, d, n, vv, m64)
+    let rv = load_lane_vec(mut out, mut fe, d, ctx.vt, ctx.al)
+    bind_lane_vec(mut out, fe, d, ctx.vt, rv, ctx.al)
 }
 
-priv fn emit_swizzle_chunk(mut out: str, mut fe: FnEmitter, isa: SimdIsa, chunk_w: u64, tv: str, iv: str) -> str {
-    let n = fresh_tmp(mut fe)
-    let vt = "<$chunk_w x i8>"
-    match isa {
-        SimdIsa.Neon | SimdIsa.NeonCrypto => {
-            emit_ir2(mut out, fe, "  %sw_r_~n = call <16 x i8> @llvm.aarch64.neon.tbl1.v16i8(<16 x i8> ~0, <16 x i8> ~1)\n", n, tv, iv)
-            "%sw_r_$n"
-        }
-        SimdIsa.WasmSimd128 => {
-            emit_ir2(mut out, fe, "  %sw_r_~n = call <16 x i8> @llvm.wasm.swizzle(<16 x i8> ~0, <16 x i8> ~1)\n", n, tv, iv)
-            "%sw_r_$n"
-        }
-        _ => {
-            let bias = lane_splat_const("i8", chunk_w, "112")
-            let intr = if chunk_w == 64 { "llvm.x86.avx512.pshuf.b.512" } else if chunk_w == 32 { "llvm.x86.avx2.pshuf.b" } else { "llvm.x86.ssse3.pshuf.b.128" }
-            emit_ir4(mut out, fe, "  %sw_b_~n = call ~0 @llvm.uadd.sat.v~1i8(~0 ~2, ~0 ~3)\n", n, vt, "$chunk_w", iv, bias)
-            emit_ir3(mut out, fe, "  %sw_r_~n = call ~0 @~1(~0 ~2, ~0 %sw_b_~n)\n", n, vt, intr, tv)
-            "%sw_r_$n"
-        }
-    }
+/// Compresses bytes with a table and the CPU's 16-byte shuffle `shuffle`, which has to return 0 for
+/// an index of 0x80.
+pub fn compress_by_table(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, d: u32, n: u64, v: [str], shuffle: str) -> str {
+    store_lane_vec(mut out, fe, d, ctx.vt, "zeroinitializer", ctx.al)
+    let m64 = emit_lane_compress_mask(mut out, fe, "<${ctx.w} x i8>", ctx.w, n, v[1])
+    emit_lane_compress_lut(mut out, mut fe, ctx, d, n, v[0], m64, shuffle)
+    load_lane_vec(mut out, mut fe, d, ctx.vt, ctx.al)
 }
 
-priv fn emit_lane_swizzle(mut out: str, mut fe: FnEmitter, f: BirFunction, isa: SimdIsa, parts: LaneEmit, dst: u32, tbl_r: u32, idx_r: u32) {
-    let w = parts.width.to_u64()
-    let vt = "<$w x i8>"
-    let al = if parts.align > 0 { parts.align } else { 1 }
-    if isa is SimdIsa.Generic || w < 16u64 {
-        // Constant-time, register-only 16-way lane sweep (no index-dependent stack loads, so
-        // callers such as pkg/tls GHASH stay free of data-dependent memory addresses under
-        // BLOOD_CPU=generic). Indices >= 16 match none of 0..16 and yield 0, matching vpshufb/tbl1.
-        let n = fresh_tmp(mut fe)
+/// The declarations of [[compress_by_table]].
+pub fn declare_compress_by_table(mut set: Vec<EmitRow>, shuffle: str) {
+    push_swizzle128_decl(mut set, shuffle)
+    push_unary_intrinsic(mut set, .U64, .PopCount)
+}
+
+/// The declarations of the compress that finds one lane at a time.
+priv fn declare_compress_by_scan(mut set: Vec<EmitRow>) { push_unary_intrinsic(mut set, .U64, .TrailingZeros) }
+
+priv fn emit_lane_swizzle(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, dst: u32, tbl_r: u32, idx_r: u32) {
+    let f = ctx.c.f
+    let w = ctx.w
+    let vt = ctx.vt
+    let al = ctx.al
+    if cpu_lane_code(ctx) is .Some(code) {
         let tv = load_lane_value(mut out, mut fe, f, tbl_r, vt, al)
         let iv = load_lane_value(mut out, mut fe, f, idx_r, vt, al)
-        let ct = "<$w x i1>"
-        let lanes: u64 = if w < 16u64 { w } else { 16u64 }
-        let acc = "zeroinitializer"
-        for j in 0..lanes {
-            let k = "${n}_$j"
-            let mask_vec: str = "<"
-            for i in 0..w {
-                if i > 0u64 { mask_vec.push(", ") }
-                let idx_elem: u64 = (i & ~15u64) + j
-                mask_vec.push("i32 $idx_elem")
-            }
-            mask_vec.push(">")
-            let splat_j = lane_splat_const("i8", w, "$j")
-            emit_ir4(mut out, fe, "  %sw_l_~0 = shufflevector ~1 ~2, ~1 poison, <~n x i32> ~3\n", w, k, vt, tv, mask_vec)
-            emit_ir4(mut out, fe, "  %sw_c_~0 = icmp eq ~1 ~2, ~3\n", 0, k, vt, iv, splat_j)
-            emit_ir3(mut out, fe, "  %sw_m_~0 = sext ~1 %sw_c_~0 to ~2\n", 0, k, ct, vt)
-            emit_ir2(mut out, fe, "  %sw_p_~0 = and ~1 %sw_l_~0, %sw_m_~0\n", 0, k, vt)
-            if j == 0u64 {
-                acc = "%sw_p_$k"
-            } else {
-                let next = "%sw_a_$k"
-                emit_ir4(mut out, fe, "  ~0 = or ~1 ~2, %sw_p_~3\n", 0, next, vt, acc, k)
-                acc = next
-            }
-        }
-        bind_lane_vec(mut out, fe, dst, vt, acc, al)
+        let r = write_lane_code(mut out, mut fe, code, ctx, dst, 0, [tv, iv])
+        bind_lane_vec(mut out, fe, dst, vt, r, al)
         return
     }
-    let native_w: u64 = match isa {
-        SimdIsa.X86Avx512Bw => if w >= 64 { 64 } else if w >= 32 { 32 } else { 16 }
-        SimdIsa.X86Avx2 => if w >= 32 { 32 } else { 16 }
-        _ => 16
-    }
+    // Constant-time, register-only 16-way lane sweep (no index-dependent stack loads, so
+    // callers such as pkg/tls GHASH stay free of data-dependent memory addresses under
+    // BLOOD_CPU=generic). Indices >= 16 match none of 0..16 and yield 0, matching vpshufb/tbl1.
+    let n = fresh_tmp(mut fe)
     let tv = load_lane_value(mut out, mut fe, f, tbl_r, vt, al)
     let iv = load_lane_value(mut out, mut fe, f, idx_r, vt, al)
-    if w == native_w {
-        let res = emit_swizzle_chunk(mut out, mut fe, isa, w, tv, iv)
-        bind_lane_vec(mut out, fe, dst, vt, res, al)
-        return
+    let ct = "<$w x i1>"
+    let lanes: u64 = if w < 16u64 { w } else { 16u64 }
+    let acc = "zeroinitializer"
+    for j in 0..lanes {
+        let k = "${n}_$j"
+        let mask_vec: str = "<"
+        for i in 0..w {
+            if i > 0u64 { mask_vec.push(", ") }
+            let idx_elem: u64 = (i & ~15u64) + j
+            mask_vec.push("i32 $idx_elem")
+        }
+        mask_vec.push(">")
+        let splat_j = lane_splat_const("i8", w, "$j")
+        emit_ir4(mut out, fe, "  %sw_l_~0 = shufflevector ~1 ~2, ~1 poison, <~n x i32> ~3\n", w, k, vt, tv, mask_vec)
+        emit_ir4(mut out, fe, "  %sw_c_~0 = icmp eq ~1 ~2, ~3\n", 0, k, vt, iv, splat_j)
+        emit_ir3(mut out, fe, "  %sw_m_~0 = sext ~1 %sw_c_~0 to ~2\n", 0, k, ct, vt)
+        emit_ir2(mut out, fe, "  %sw_p_~0 = and ~1 %sw_l_~0, %sw_m_~0\n", 0, k, vt)
+        if j == 0u64 {
+            acc = "%sw_p_$k"
+        } else {
+            let next = "%sw_a_$k"
+            emit_ir4(mut out, fe, "  ~0 = or ~1 ~2, %sw_p_~3\n", 0, next, vt, acc, k)
+            acc = next
+        }
     }
-    let chunks = w / native_w
+    bind_lane_vec(mut out, fe, dst, vt, acc, al)
+}
+
+/// Swizzles in pieces of `native_w` bytes and joins them. `chunk` writes the CPU's instruction for one
+/// piece: it gets the number of bytes, the table and the indexes, and returns the result.
+pub fn swizzle_in_chunks(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, v: [str], native_w: u64, chunk: fn(mut str, mut FnEmitter, u64, str, str) -> str) -> str {
+    if ctx.w == native_w { return chunk(mut out, mut fe, native_w, v[0], v[1]).clone() }
+    let chunks = ctx.w / native_w
     let parts_v: Vec<str> = []
     for ci in 0..chunks {
         let n = fresh_tmp(mut fe)
         let mask = lane_range_mask(ci * native_w, native_w)
-        emit_ir3(mut out, fe, "  %sw_tc_~n = shufflevector ~0 ~1, ~0 poison, <~2 x i32> ", n, vt, tv, "$native_w")
+        emit_ir3(mut out, fe, "  %sw_tc_~n = shufflevector ~0 ~1, ~0 poison, <~2 x i32> ", n, ctx.vt, v[0], "$native_w")
         out.push(mask); push_inst_end(mut out, fe)
-        emit_ir3(mut out, fe, "  %sw_ic_~n = shufflevector ~0 ~1, ~0 poison, <~2 x i32> ", n, vt, iv, "$native_w")
+        emit_ir3(mut out, fe, "  %sw_ic_~n = shufflevector ~0 ~1, ~0 poison, <~2 x i32> ", n, ctx.vt, v[1], "$native_w")
         out.push(mask); push_inst_end(mut out, fe)
-        parts_v.push(emit_swizzle_chunk(mut out, mut fe, isa, native_w, "%sw_tc_$n", "%sw_ic_$n"))
+        parts_v.push(chunk(mut out, mut fe, native_w, "%sw_tc_$n", "%sw_ic_$n").clone())
     }
     let cur = parts_v
     let cw = native_w
@@ -858,7 +801,7 @@ priv fn emit_lane_swizzle(mut out: str, mut fe: FnEmitter, f: BirFunction, isa: 
         }
         cur = next; cw = nw
     }
-    bind_lane_vec(mut out, fe, dst, vt, cur[0], al)
+    cur[0].clone()
 }
 
 /// Emits `BirOp.LaneOp` across all portable SIMD operations.
@@ -867,7 +810,7 @@ pub fn emit_lane_op(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut
     let Option.Some(parts) = lane_emit_parts(m, ty) else { fail BodyGap { reason: "lane_op: operand type is not a lane vector" } }
     let vt = lane_ty_text("<", ">", parts.lane_text, parts.width)
     let ctx = LaneOpCtx {
-        c, m, parts, t: parts.lane_text, vt, bounds,
+        kind, c, m, parts, t: parts.lane_text, vt, bounds,
         w: parts.width.to_u64(),
         al: lane_align(parts.align),
         eb: if parts.bool_lane { 1 } else { bit_width(parts.scalar) / 8 },
@@ -877,19 +820,19 @@ pub fn emit_lane_op(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut
         LaneOpKind.Store | LaneOpKind.StoreSlice => emit_lane_store(mut out, mut fe, ctx, mut memo, kind, place, args)?
         LaneOpKind.Movemask => {
             let Option.Some(d) = dst else { fail BodyGap { reason: "lane movemask missing dst" } }
-            emit_lane_movemask(mut out, mut fe, c, ctx.w, d, args[0])
+            emit_lane_movemask(mut out, mut fe, ctx, d, args[0])
         }
         LaneOpKind.Select => emit_lane_select(mut out, mut fe, ctx, dst, args)?
         LaneOpKind.Swizzle => {
             let Option.Some(d) = dst else { fail BodyGap { reason: "lane swizzle missing dst" } }
-            emit_lane_swizzle(mut out, mut fe, c.f, fn_simd_isa(c.simd_isa, c.simd_features), parts, d, args[0], args[1])
+            emit_lane_swizzle(mut out, mut fe, ctx, d, args[0], args[1])
         }
         LaneOpKind.Alignr => emit_lane_alignr(mut out, mut fe, ctx, dst, args)?
         LaneOpKind.Fma => emit_lane_fma(mut out, mut fe, ctx, dst, args)?
         LaneOpKind.SatAdd | LaneOpKind.SatSub => emit_lane_sat(mut out, mut fe, ctx, kind, dst, args)?
         LaneOpKind.ReduceAdd => emit_lane_reduce_add(mut out, mut fe, ctx, dst, args)?
         LaneOpKind.PopCount => emit_lane_popcount(mut out, mut fe, ctx, dst, args)?
-        LaneOpKind.UDot | LaneOpKind.SDot => emit_lane_dot(mut out, mut fe, ctx, kind, dst, args)?
+        LaneOpKind.UDot | LaneOpKind.SDot => emit_lane_dot(mut out, mut fe, ctx, dst, args)?
         LaneOpKind.Madd => emit_lane_madd(mut out, mut fe, ctx, dst, args)?
         LaneOpKind.WidenU8 | LaneOpKind.WidenI8 => emit_lane_widen(mut out, mut fe, ctx, kind, dst, args)?
         LaneOpKind.UsDot => emit_lane_usdot(mut out, mut fe, ctx, dst, args)?
@@ -899,32 +842,34 @@ pub fn emit_lane_op(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut
     }
 }
 
-priv fn push_swizzle128_decl(mut set: Vec<EmitRow>, intr: str) {
+pub fn push_swizzle128_decl(mut set: Vec<EmitRow>, intr: str) {
     set.push(c_decl(intr, "declare <16 x i8> @$intr(<16 x i8>, <16 x i8>) nounwind readnone"))
 }
 
-priv fn push_madd_decl(mut set: Vec<EmitRow>, intr: str, out_w: u64) {
+pub fn push_madd_decl(mut set: Vec<EmitRow>, intr: str, out_w: u64) {
     let in_w = out_w * 2
     set.push(c_decl(intr, "declare <$out_w x i32> @$intr(<$in_w x i16>, <$in_w x i16>) nounwind readnone"))
 }
 
-/// Declares any LLVM intrinsics or libcalls required by `BirOp.LaneOp` under `target`, `isa`,
-/// and `attrs`.
+/// Declares the LLVM functions and library calls that the operation needs for `cpu`.
 priv fn push_lane_op_decls(m: BirModule, cpu: CpuBuild, ty: u32, kind: LaneOpKind, mut set: Vec<EmitRow>) {
     let target = cpu.target
-    let isa = fn_simd_isa(cpu.isa, cpu.features)
     let Option.Some(parts) = lane_emit_parts(m, ty) else { return }
     let t = parts.lane_text
     let w = parts.width.to_u64()
     let vt = lane_ty_text("<", ">", t, parts.width)
+    if lane_code_for(cpu, kind, parts) is .Some(code) {
+        let declare = code.declare
+        declare(cpu, LaneShape { kind, scalar: parts.scalar, width: w }, mut set)
+        return
+    }
     match kind {
-        .Fma => if parts.scalar is .F16 && !target_has_f16_fma(target, cpu.attrs, w * 2u64) {
+        .Fma => if parts.scalar is .F16 {
             if target_cpu(target).widens_f16 {
                 set.push(c_decl("__extendhfsf2", "declare float @__extendhfsf2(i32) nounwind readnone"))
             }
         } else {
-            let suf = "v${w}${scalar_spelling(parts.scalar)}"
-            set.push(c_decl("llvm.fma.$suf", "declare $vt @llvm.fma.$suf($vt, $vt, $vt) nounwind readnone"))
+            declare_lane_fma(cpu, LaneShape { kind, scalar: parts.scalar, width: w }, mut set)
         }
         LaneOpKind.SatAdd | LaneOpKind.SatSub => {
             let sp = if is_signed_int(parts.scalar) { "s" } else { "u" }
@@ -940,66 +885,7 @@ priv fn push_lane_op_decls(m: BirModule, cpu: CpuBuild, ty: u32, kind: LaneOpKin
             let name = "llvm.ctpop.v${w}${t}"
             set.push(c_decl(name, "declare $vt @$name($vt) nounwind readnone"))
         }
-        LaneOpKind.UDot | LaneOpKind.SDot => if target_has_dotprod(target, cpu.attrs) && target_is_arm64(target) {
-            if kind is LaneOpKind.UDot {
-                set.push(c_decl("llvm.aarch64.neon.udot.v4i32.v16i8", "declare <4 x i32> @llvm.aarch64.neon.udot.v4i32.v16i8(<4 x i32>, <16 x i8>, <16 x i8>) nounwind readnone"))
-            } else {
-                set.push(c_decl("llvm.aarch64.neon.sdot.v4i32.v16i8", "declare <4 x i32> @llvm.aarch64.neon.sdot.v4i32.v16i8(<4 x i32>, <16 x i8>, <16 x i8>) nounwind readnone"))
-            }
-        } else if w == 4 && t == "i32" {
-            if x86_pmadd_intr(isa, 8) is .Some((intr, out_w)) { push_madd_decl(mut set, intr, out_w) }
-        }
-        // Fallback `pmaddwd` is shared with `Madd`/`UDot`/`SDot`, so declare it here for standalone
-        // `c_decls` dedup; VNNI `vpdpbusd` stays at the emit site (no per-fn `simd_features`).
-        .UsDot => if (parts.scalar is .I32) && !parts.bool_lane && (w == 4 || w == 8 || w == 16) {
-            if x86_pmadd_intr(isa, w * 2) is .Some((intr, out_w)) { push_madd_decl(mut set, intr, out_w) }
-        }
-        .Madd => if lane_madd_intr(isa, w) is .Some((intr, out_w)) {
-            push_madd_decl(mut set, intr, out_w)
-        }
-        .Alignr => if alignr_pshufb_intr(isa, parts) is .Some(intr) {
-            push_swizzle128_decl(mut set, intr)
-        }
-        // Fallback intrinsics are shared with Swizzle/Movemask/unary bit ops, so declare them here
-        // where standalone units deduplicate `c_decls`. AVX-512 `mask.compress` stays at the emit
-        // site because this collector does not receive per-function `simd_features`.
-        .Compress => if !parts.bool_lane && simd_compress_shape_ok(parts.scalar, w) {
-            if parts.scalar is .U8 {
-                match compress_swizzle_intr(isa) {
-                    .Some(intr) => {
-                        push_swizzle128_decl(mut set, intr)
-                        push_unary_intrinsic(mut set, .U64, .PopCount)
-                    }
-                    .None => push_unary_intrinsic(mut set, .U64, .TrailingZeros)
-                }
-            } else {
-                push_unary_intrinsic(mut set, .U64, .TrailingZeros)
-            }
-        }
-        LaneOpKind.Movemask => if (isa is SimdIsa.Neon || isa is SimdIsa.NeonCrypto) && (w == 16 || w == 32 || w == 64) {
-            set.push(c_decl("llvm.aarch64.neon.addp.v16i8", "declare <16 x i8> @llvm.aarch64.neon.addp.v16i8(<16 x i8>, <16 x i8>) nounwind readnone"))
-            if w == 16 {
-                push_unary_intrinsic(mut set, .U64, .TrailingZeros)
-                push_unary_intrinsic(mut set, .U64, .LeadingZeros)
-                push_unary_intrinsic(mut set, .U64, .PopCount)
-            }
-        } else if isa is SimdIsa.WasmSimd128 && (w == 16 || w == 32 || w == 64) {
-            set.push(c_decl("llvm.wasm.bitmask.v16i8", "declare i32 @llvm.wasm.bitmask.v16i8(<16 x i8>) nounwind readnone"))
-        }
-        LaneOpKind.Swizzle => match isa {
-            SimdIsa.Generic => ()
-            SimdIsa.Neon | SimdIsa.NeonCrypto =>
-                set.push(c_decl("llvm.aarch64.neon.tbl1.v16i8", "declare <16 x i8> @llvm.aarch64.neon.tbl1.v16i8(<16 x i8>, <16 x i8>) nounwind readnone"))
-            SimdIsa.WasmSimd128 =>
-                set.push(c_decl("llvm.wasm.swizzle", "declare <16 x i8> @llvm.wasm.swizzle(<16 x i8>, <16 x i8>) nounwind readnone"))
-            SimdIsa.X86Ssse3 | SimdIsa.X86Avx2 | SimdIsa.X86Avx512Bw => {
-                let (lanes, ps) = if isa is SimdIsa.X86Avx512Bw && w >= 64 { ("64", "avx512.pshuf.b.512") }
-                    else if !(isa is SimdIsa.X86Ssse3) && w >= 32 { ("32", "avx2.pshuf.b") }
-                    else { ("16", "ssse3.pshuf.b.128") }
-                set.push(c_decl("llvm.uadd.sat.v${lanes}i8", "declare <$lanes x i8> @llvm.uadd.sat.v${lanes}i8(<$lanes x i8>, <$lanes x i8>) nounwind readnone"))
-                set.push(c_decl("llvm.x86.$ps", "declare <$lanes x i8> @llvm.x86.$ps(<$lanes x i8>, <$lanes x i8>) nounwind readnone"))
-            }
-        }
+        .Compress => if !parts.bool_lane && simd_compress_shape_ok(parts.scalar, w) { declare_compress_by_scan(mut set) }
         _ => ()
     }
 }
