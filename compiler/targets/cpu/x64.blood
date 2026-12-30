@@ -4,7 +4,7 @@ namespace compiler;
 pub const CPU_X64: TargetCpu = TargetCpu {
     arch: .X86_64, ptr_width: .B64, endian: .Little,
     frame_address: true, call_tail_bytes: 1,
-    volatile_u64: true, vec16: .Sixteen, widens_f16: false, shares_loop_divisors: true,
+    volatile_u64: true, vec16: .Sixteen, widens_f16: false, miscompiles_overflow_masks: false, shares_loop_divisors: true,
 }
 
 pub fn x64_spin_hint(mut out: str, mut fe: FnEmitter) {
@@ -16,6 +16,7 @@ pub fn x64_cpu_hooks() -> CpuHooks {
     CpuHooks {
         spin_hint: x64_spin_hint, sha1: x64_sha1, sha256: x64_sha256, sha512: no_routine,
         crc32: x64_crc32, aes_ctr: x64_aes_ctr, ghash: x64_ghash, clmul: x64_clmul,
-        lane_op: x64_lane_op,
+        lane_op: x64_lane_op, f32_to_int: x64_f32_to_int, crc32c: x64_crc32c, bit_permute: x64_bit_permute,
+        features: x64_cpu_features(),
     }
 }

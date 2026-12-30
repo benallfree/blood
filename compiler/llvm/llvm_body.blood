@@ -363,7 +363,7 @@ pub fn push_control_op(mut e: Emit, mut fe: FnEmitter, c: FnCtx, scan: CheckScan
             emit_ir2(mut e.out, fe, "  %tidp_~n = ~0\n  ~1 = ptrtoint ptr %tidp_~n to i64\n", n, rt_tls_addr_call(c.rt_mode, c.target, "@__blood_tls_tid"), reg_ssa(fe, dst))
         }
         BirOp.CpuHas { dst, mask } => {
-            let allowed = x86_cpu_has_mask_allowed(c.target, c.target_attrs, c.simd_isa)
+            let allowed = askable_features(c.build_cpu())
             let dst_s = reg_ssa(fe, dst)
             if fe.monotonic_contracts || allowed == 0u16 {
                 inst_ir1(mut e.out, fe, "  ~0 = or i1 false, false", dst_s)
@@ -375,12 +375,14 @@ pub fn push_control_op(mut e: Emit, mut fe: FnEmitter, c: FnCtx, scan: CheckScan
                 match km_opt {
                     Option.Some(km) if km == 0u16 || (km & allowed) != km => inst_ir1(mut e.out, fe, "  ~0 = or i1 false, false", dst_s),
                     Option.Some(km) => {
-                        push_x86_cpu_features_probe(mut fe.traps)
+                        let define_query = target_hooks(c.target).cpu.features.define_query
+                        define_query(mut fe.traps)
                         let n = fresh_tmp(mut fe)
                         emit_ir2(mut e.out, fe, "  %cpuf_~n = call fastcc i32 @__blood_cpu_features()\n  %cpub_~n = and i32 %cpuf_~n, ~0\n  ~1 = icmp eq i32 %cpub_~n, ~0\n", n, ir_id("", km.to_u64()), dst_s)
                     }
                     Option.None => {
-                        push_x86_cpu_features_probe(mut fe.traps)
+                        let define_query = target_hooks(c.target).cpu.features.define_query
+                        define_query(mut fe.traps)
                         let n = fresh_tmp(mut fe)
                         emit_ir3(mut e.out, fe, "  %cpuf_~n = call fastcc i32 @__blood_cpu_features()\n  %cpua_~n = and i32 %cpuf_~n, ~0\n  %cpun_~n = zext i16 ~1 to i32\n  %cpuz_~n = icmp ne i32 %cpun_~n, 0\n  %cpug_~n = and i32 %cpua_~n, %cpun_~n\n  %cpue_~n = icmp eq i32 %cpug_~n, %cpun_~n\n  ~2 = and i1 %cpuz_~n, %cpue_~n\n", n, ir_id("", allowed.to_u64()), reg_ssa(fe, mask), dst_s)
                     }

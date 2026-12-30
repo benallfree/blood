@@ -4600,11 +4600,9 @@ test "x86-64 +soft-float disables AVX-512 VNNI/VBMI2, cpu_has mask, and all x86 
             assert !cs.ssse3 && !cs.avx2 && !cs.aes && !cs.clmul && !cs.sha1 && !cs.sha256
         }
         for t in [lx, win] {
-            assert x86_cpu_has_mask_allowed(t, a, SimdIsa.X86Avx2) == 0u16
-            assert x86_cpu_has_mask_allowed(t, a, SimdIsa.X86Avx512Bw) == 0u16
-            assert x86_target_feature_effective(
-                t, a, SimdIsa.X86Avx2, TARGET_FEATURE_AVX512_V4,
-            ) == 0u16
+            assert askable_features(CpuBuild { target: t, isa: SimdIsa.X86Avx2, attrs: a }) == 0u16
+            assert askable_features(CpuBuild { target: t, isa: SimdIsa.X86Avx512Bw, attrs: a }) == 0u16
+            assert function_features(CpuBuild { target: t, isa: SimdIsa.X86Avx2, attrs: a }, TARGET_FEATURE_AVX512_V4) == 0u16
         }
     }
     let cpu_sf = eval_x86_crypto(TargetCpuAttrs { cpu: "znver4+soft-float", features: "" })
@@ -4620,8 +4618,8 @@ test "x86-64 +soft-float disables AVX-512 VNNI/VBMI2, cpu_has mask, and all x86 
     let cs_clr = eval_x86_crypto(clr)
     assert cs_clr.ssse3 && cs_clr.avx2 && cs_clr.aes
     assert cs_clr.clmul && cs_clr.sha1 && cs_clr.sha256
-    assert x86_cpu_has_mask_allowed(lx, clr, SimdIsa.X86Avx2) == TARGET_FEATURE_ALL_MASK
-    assert x86_cpu_has_mask_allowed(win, clr, SimdIsa.X86Avx512Bw) == TARGET_FEATURE_ALL_MASK
+    assert askable_features(CpuBuild { target: lx, isa: SimdIsa.X86Avx2, attrs: clr }) == TARGET_FEATURE_ALL_MASK
+    assert askable_features(CpuBuild { target: win, isa: SimdIsa.X86Avx512Bw, attrs: clr }) == TARGET_FEATURE_ALL_MASK
 }
 
 @derive(Copy)

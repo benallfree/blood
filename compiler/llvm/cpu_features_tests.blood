@@ -229,39 +229,39 @@ test "TARGET_FEATURE_WORDS and x86_cpu_has_mask_allowed map allowed runtime CPU 
     let all = TARGET_FEATURE_ALL_MASK
     let aes_vaes = TARGET_FEATURE_AES | TARGET_FEATURE_VAES
     let avx512_all = 0x001Fu16
-    assert x86_cpu_has_mask_allowed(lx, v3, SimdIsa.X86Avx2) == all
-    assert x86_cpu_has_mask_allowed(lx, v3, SimdIsa.X86Avx512Bw) == all
-    assert x86_cpu_has_mask_allowed(mac, v3, SimdIsa.X86Avx2) == 0u16
-    assert x86_cpu_has_mask_allowed(mac, v3, SimdIsa.X86Avx512Bw) == 0u16
-    assert x86_cpu_has_mask_allowed(win, v3, SimdIsa.X86Avx2) == all
-    assert x86_cpu_has_mask_allowed(lx, v3, SimdIsa.Generic) == 0u16
-    assert x86_cpu_has_mask_allowed(lx, v3, SimdIsa.X86Ssse3) == 0u16
-    assert x86_cpu_has_mask_allowed(LlvmTarget.Aarch64Linux, TargetCpuAttrs { cpu: "generic", features: "" }, SimdIsa.Neon) == 0u16
-    assert x86_cpu_has_mask_allowed(LlvmTarget.Wasm32Unknown, TargetCpuAttrs { cpu: "generic", features: "" }, SimdIsa.WasmSimd128) == 0u16
+    assert askable_features(CpuBuild { target: lx, isa: SimdIsa.X86Avx2, attrs: v3 }) == all
+    assert askable_features(CpuBuild { target: lx, isa: SimdIsa.X86Avx512Bw, attrs: v3 }) == all
+    assert askable_features(CpuBuild { target: mac, isa: SimdIsa.X86Avx2, attrs: v3 }) == 0u16
+    assert askable_features(CpuBuild { target: mac, isa: SimdIsa.X86Avx512Bw, attrs: v3 }) == 0u16
+    assert askable_features(CpuBuild { target: win, isa: SimdIsa.X86Avx2, attrs: v3 }) == all
+    assert askable_features(CpuBuild { target: lx, isa: SimdIsa.Generic, attrs: v3 }) == 0u16
+    assert askable_features(CpuBuild { target: lx, isa: SimdIsa.X86Ssse3, attrs: v3 }) == 0u16
+    assert askable_features(CpuBuild { target: LlvmTarget.Aarch64Linux, isa: SimdIsa.Neon, attrs: TargetCpuAttrs { cpu: "generic", features: "" } }) == 0u16
+    assert askable_features(CpuBuild { target: LlvmTarget.Wasm32Unknown, isa: SimdIsa.WasmSimd128, attrs: TargetCpuAttrs { cpu: "generic", features: "" } }) == 0u16
     for feat in ["-avx512f", "-avx512bw", "-avx512dq", "-avx512cd", "-avx512vl", "-evex512", "-fma", "-f16c", "-avx512f,+avx512f"] {
-        assert x86_cpu_has_mask_allowed(lx, TargetCpuAttrs { cpu: "x86-64-v3", features: feat.clone() }, SimdIsa.X86Avx2) == aes_vaes
+        assert askable_features(CpuBuild { target: lx, isa: SimdIsa.X86Avx2, attrs: TargetCpuAttrs { cpu: "x86-64-v3", features: feat.clone() } }) == aes_vaes
     }
     for feat in ["-general-regs-only", "+general-regs-only", "-general-regs-only,+sse2", "+general-regs-only,+sse2", "-x87,-mmx,-sse", "-sse2", "+soft-float", "-sse2,+aes", "-sse2,+vaes"] {
-        assert x86_cpu_has_mask_allowed(lx, TargetCpuAttrs { cpu: "x86-64-v3", features: feat.clone() }, SimdIsa.X86Avx2) == 0u16
+        assert askable_features(CpuBuild { target: lx, isa: SimdIsa.X86Avx2, attrs: TargetCpuAttrs { cpu: "x86-64-v3", features: feat.clone() } }) == 0u16
     }
     for feat in ["-avx2", "-avx", "-sse4.2", "-sse4.1", "-ssse3", "-sse3", "-avx2,+avx2", "-avx2,+vaes"] {
-        assert x86_cpu_has_mask_allowed(lx, TargetCpuAttrs { cpu: "x86-64-v3", features: feat.clone() }, SimdIsa.X86Avx2) == TARGET_FEATURE_AES
+        assert askable_features(CpuBuild { target: lx, isa: SimdIsa.X86Avx2, attrs: TargetCpuAttrs { cpu: "x86-64-v3", features: feat.clone() } }) == TARGET_FEATURE_AES
     }
-    assert x86_cpu_has_mask_allowed(lx, TargetCpuAttrs { cpu: "x86-64-v3", features: "-avx512vnni" }, SimdIsa.X86Avx2) == (all ^ TARGET_FEATURE_AVX512_VNNI)
-    assert x86_cpu_has_mask_allowed(lx, TargetCpuAttrs { cpu: "x86-64-v3", features: "-avx512vbmi2" }, SimdIsa.X86Avx2) == (all ^ TARGET_FEATURE_AVX512_VBMI2)
-    assert x86_cpu_has_mask_allowed(lx, TargetCpuAttrs { cpu: "x86-64-v3", features: "-avx512bitalg" }, SimdIsa.X86Avx2) == (all ^ TARGET_FEATURE_AVX512_BITALG)
-    assert x86_cpu_has_mask_allowed(lx, TargetCpuAttrs { cpu: "x86-64-v3", features: "-avx512vbmi" }, SimdIsa.X86Avx2) == (all ^ TARGET_FEATURE_AVX512_VBMI)
-    assert x86_cpu_has_mask_allowed(lx, TargetCpuAttrs { cpu: "x86-64-v3", features: "-vaes" }, SimdIsa.X86Avx2) == (all ^ TARGET_FEATURE_VAES)
-    assert x86_cpu_has_mask_allowed(lx, TargetCpuAttrs { cpu: "x86-64-v3", features: "-aes" }, SimdIsa.X86Avx2) == avx512_all
-    assert x86_cpu_has_mask_allowed(lx, TargetCpuAttrs { cpu: "x86-64-v3", features: "-crypto" }, SimdIsa.X86Avx2) == avx512_all
-    assert x86_cpu_has_mask_allowed(lx, TargetCpuAttrs { cpu: "x86-64-v3", features: "-vaes,+crypto" }, SimdIsa.X86Avx2) == (all ^ TARGET_FEATURE_VAES)
-    assert x86_cpu_has_mask_allowed(lx, TargetCpuAttrs { cpu: "x86-64-v3+noaes", features: "" }, SimdIsa.X86Avx2) == avx512_all
-    assert x86_cpu_has_mask_allowed(lx, TargetCpuAttrs { cpu: "x86-64-v3", features: "+vaes,-aes" }, SimdIsa.X86Avx2) == avx512_all
-    assert x86_cpu_has_mask_allowed(lx, TargetCpuAttrs { cpu: "x86-64-v3", features: "-aes,+aes" }, SimdIsa.X86Avx2) == (avx512_all | TARGET_FEATURE_AES)
-    assert x86_cpu_has_mask_allowed(lx, TargetCpuAttrs { cpu: "x86-64-v3", features: "-aes,+vaes" }, SimdIsa.X86Avx2) == all
-    assert x86_cpu_has_mask_allowed(lx, TargetCpuAttrs { cpu: "x86-64-v3", features: "-vaes,+vaes" }, SimdIsa.X86Avx2) == all
-    assert x86_cpu_has_mask_allowed(lx, TargetCpuAttrs { cpu: "x86-64-v3", features: "-avx512vnni,+avx512vnni" }, SimdIsa.X86Avx2) == all
-    assert x86_cpu_has_mask_allowed(lx, TargetCpuAttrs { cpu: "x86-64-v3", features: "-avx512vbmi,+avx512vbmi" }, SimdIsa.X86Avx2) == all
+    assert askable_features(CpuBuild { target: lx, isa: SimdIsa.X86Avx2, attrs: TargetCpuAttrs { cpu: "x86-64-v3", features: "-avx512vnni" } }) == (all ^ TARGET_FEATURE_AVX512_VNNI)
+    assert askable_features(CpuBuild { target: lx, isa: SimdIsa.X86Avx2, attrs: TargetCpuAttrs { cpu: "x86-64-v3", features: "-avx512vbmi2" } }) == (all ^ TARGET_FEATURE_AVX512_VBMI2)
+    assert askable_features(CpuBuild { target: lx, isa: SimdIsa.X86Avx2, attrs: TargetCpuAttrs { cpu: "x86-64-v3", features: "-avx512bitalg" } }) == (all ^ TARGET_FEATURE_AVX512_BITALG)
+    assert askable_features(CpuBuild { target: lx, isa: SimdIsa.X86Avx2, attrs: TargetCpuAttrs { cpu: "x86-64-v3", features: "-avx512vbmi" } }) == (all ^ TARGET_FEATURE_AVX512_VBMI)
+    assert askable_features(CpuBuild { target: lx, isa: SimdIsa.X86Avx2, attrs: TargetCpuAttrs { cpu: "x86-64-v3", features: "-vaes" } }) == (all ^ TARGET_FEATURE_VAES)
+    assert askable_features(CpuBuild { target: lx, isa: SimdIsa.X86Avx2, attrs: TargetCpuAttrs { cpu: "x86-64-v3", features: "-aes" } }) == avx512_all
+    assert askable_features(CpuBuild { target: lx, isa: SimdIsa.X86Avx2, attrs: TargetCpuAttrs { cpu: "x86-64-v3", features: "-crypto" } }) == avx512_all
+    assert askable_features(CpuBuild { target: lx, isa: SimdIsa.X86Avx2, attrs: TargetCpuAttrs { cpu: "x86-64-v3", features: "-vaes,+crypto" } }) == (all ^ TARGET_FEATURE_VAES)
+    assert askable_features(CpuBuild { target: lx, isa: SimdIsa.X86Avx2, attrs: TargetCpuAttrs { cpu: "x86-64-v3+noaes", features: "" } }) == avx512_all
+    assert askable_features(CpuBuild { target: lx, isa: SimdIsa.X86Avx2, attrs: TargetCpuAttrs { cpu: "x86-64-v3", features: "+vaes,-aes" } }) == avx512_all
+    assert askable_features(CpuBuild { target: lx, isa: SimdIsa.X86Avx2, attrs: TargetCpuAttrs { cpu: "x86-64-v3", features: "-aes,+aes" } }) == (avx512_all | TARGET_FEATURE_AES)
+    assert askable_features(CpuBuild { target: lx, isa: SimdIsa.X86Avx2, attrs: TargetCpuAttrs { cpu: "x86-64-v3", features: "-aes,+vaes" } }) == all
+    assert askable_features(CpuBuild { target: lx, isa: SimdIsa.X86Avx2, attrs: TargetCpuAttrs { cpu: "x86-64-v3", features: "-vaes,+vaes" } }) == all
+    assert askable_features(CpuBuild { target: lx, isa: SimdIsa.X86Avx2, attrs: TargetCpuAttrs { cpu: "x86-64-v3", features: "-avx512vnni,+avx512vnni" } }) == all
+    assert askable_features(CpuBuild { target: lx, isa: SimdIsa.X86Avx2, attrs: TargetCpuAttrs { cpu: "x86-64-v3", features: "-avx512vbmi,+avx512vbmi" } }) == all
 }
 
 test "CpuHas x86-64-v3 emits atomic-cached CPUID/XCR0 probe IR and deduplicates helpers" {

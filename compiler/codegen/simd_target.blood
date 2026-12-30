@@ -51,7 +51,7 @@ priv enum FeatureState { Unset, Enabled, Disabled }
 
 /// Ordered effective crypto and SIMD feature availability derived from `TargetCpuAttrs` for
 /// emitter gating. Starts from an all-allowed baseline so unspecified features still permit
-/// runtime CPU probes (matching [[x86_cpu_has_mask_allowed]]); `sha3` stays tri-state so AArch64
+/// runtime CPU probes (matching [[CpuFeatureHooks.askable]]); `sha3` stays tri-state so AArch64
 /// Linux SHA-512 distinguishes explicit `+sha3` (direct) from unspecified (probe) and disabled.
 @derive(Copy)
 priv struct TargetCryptoState {
@@ -1232,69 +1232,11 @@ pub const TARGET_FEATURE_WORDS: [TargetFeatureWord; 7] = [
     TargetFeatureWord { bit: TARGET_FEATURE_VAES, name: "vaes", llvm_features: "+vaes" },
 ]
 
-/// Feature bits `cpu_has` may probe at runtime for `target`, `attrs`, and `simd_isa`.
-/// Starts from the `znver4` baseline so an `x86-64-v3` compile permits runtime probing on wider
-/// CPUs, while `SimdIsa.Generic`, `X86Ssse3`, and `+soft-float` return `0u16`. Optional AVX-512
-/// extensions (`-avx512vnni`, `-avx512vbmi2`, `-avx512bitalg`, `-avx512vbmi`) mask off
-/// individually; disabling any v4 baseline bit (`avx512f`, `avx512bw`, `avx512dq`, `avx512cd`,
-/// `avx512vl`), a v4 prerequisite, or `evex512` suppresses only the AVX-512 bits. `aes` requires
-/// SSE2 and `aes`; `vaes` requires SSE2, AVX2, `aes`, and `vaes` (matching
-/// [[x86_apply_crypto_entry]], so `-sse2` and `general-regs-only` clear everything, while
-/// `-avx2` keeps `aes` and `-aes`/`-crypto` clear both `aes` and `vaes`). Later `+feat` tokens
-/// in attribute order re-enable only themselves and their tracked prerequisites, never siblings
-/// or dependents (and `+aes`/`+vaes` stay fail-closed when base SIMD stays off).
-/// A target without [[TargetDefinition.probes_avx512]] returns `0u16` until a Darwin capability probe exists, because XNU
-/// enables AVX-512 lazily and the XCR0 bits 5-7 probe would cache a false negative.
-pub fn x86_cpu_has_mask_allowed(target: LlvmTarget, attrs: TargetCpuAttrs, simd_isa: SimdIsa) -> u16 {
-    if !target_definition(target).probes_avx512 { return 0u16 }
-    if !(simd_isa is SimdIsa.X86Avx2 || simd_isa is SimdIsa.X86Avx512Bw) { return 0u16 }
-    let st = eval_x86_crypto_state(
-        "znver4",
-        parse_cpu_modifiers(attrs.cpu).view_of(),
-        parse_attr_features(attrs.features).view_of(),
-    )
-    if st.simd.soft_float { return 0u16 }
-    let mask = 0u16
-    if st.simd.avx512f && st.simd.avx512bw && st.simd.avx512dq && st.simd.avx512cd
-        && st.simd.avx512vl && !st.simd.evex512_off {
-        mask |= TARGET_FEATURE_AVX512_V4
-        if st.simd.avx512vnni { mask |= TARGET_FEATURE_AVX512_VNNI }
-        if st.simd.avx512vbmi2 { mask |= TARGET_FEATURE_AVX512_VBMI2 }
-        if st.simd.avx512bitalg { mask |= TARGET_FEATURE_AVX512_BITALG }
-        if st.simd.avx512vbmi { mask |= TARGET_FEATURE_AVX512_VBMI }
-    }
-    if st.simd.sse2 && st.aes { mask |= TARGET_FEATURE_AES }
-    if st.simd.sse2 && st.simd.avx2 && st.aes && st.vaes { mask |= TARGET_FEATURE_VAES }
-    mask
-}
-
 /// The SIMD ISA a function with effective target features `eff_mask` compiles for: any enabled
 /// AVX-512 bit upgrades `base` to `X86Avx512Bw`, while `aes` and `vaes` alone keep `base`.
 pub fn fn_simd_isa(base: SimdIsa, eff_mask: u16) -> SimdIsa {
     if (eff_mask & TARGET_FEATURE_AVX512_MASK) != 0u16 { return SimdIsa.X86Avx512Bw }
     base
-}
-
-/// Effective target feature mask for a function: `0` when `mask` is absent, names unknown bits,
-/// or exceeds what `x86_cpu_has_mask_allowed` permits after expanding implied bits (any AVX-512
-/// bit implies `avx512_v4`; `vaes` implies `aes`).
-pub fn x86_target_feature_effective(target: LlvmTarget, attrs: TargetCpuAttrs, simd_isa: SimdIsa, mask: u16) -> u16 {
-    if mask == 0u16 || (mask & TARGET_FEATURE_ALL_MASK) != mask { return 0u16 }
-    let out = mask
-    if (out & TARGET_FEATURE_AVX512_MASK) != 0u16 { out |= TARGET_FEATURE_AVX512_V4 }
-    if (out & TARGET_FEATURE_VAES) != 0u16 { out |= TARGET_FEATURE_AES }
-    let allowed = x86_cpu_has_mask_allowed(target, attrs, simd_isa)
-    if (out & allowed) == out { out } else { 0u16 }
-}
-
-/// Comma-joined LLVM feature string for `mask`, in `TARGET_FEATURE_WORDS` order; empty when absent.
-pub fn x86_target_feature_llvm_str(mask: u16) -> str {
-    if mask == 0u16 { return "" }
-    let parts: Vec<str> = []
-    for row in TARGET_FEATURE_WORDS {
-        if (mask & row.bit) != 0u16 { parts.push(row.llvm_features.clone()) }
-    }
-    std.text.join(parts, ",")
 }
 
 /// Whether `simd<lane, width>` is a supported `LaneOpKind.Compress` vector shape:

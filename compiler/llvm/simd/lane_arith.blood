@@ -203,21 +203,9 @@ pub fn emit_lane_unary(mut out: str, mut fe: FnEmitter, parts: LaneEmit, op: Bir
     }
 }
 
-/// Whether checked vector add/sub/mul must avoid `@llvm.*.with.overflow` on `target`.
-priv fn lane_avoid_overflow_intrinsic(target: LlvmTarget) -> bool {
-    // LLVM's AArch64 backend before 23.1.1 passes an `SDNode*` instead of an `SDValue` to
-    // `vectorToScalarBitmask` (llvm/llvm-project#218717, fixing #218668), so it reads result 0
-    // (the arithmetic value) instead of result 1 (the overflow mask) whenever a
-    // `bitcast <W x i1>` reaches `replaceBoolVectorBitcast`. That miscompiles `v32i8`/`v64i8`
-    // directly at `-O1+` and also hits legal 64/128-bit vectors (`v8i8`..`v2i64`) when
-    // `SimplifyCFG`/`DAGCombiner` merges the check with a sibling `iW != 0` branch.
-    // Remove once the minimum supported Clang is >= 23.1.1.
-    target_is_arm64(target)
-}
-
 /// Emits checked vector add/sub/mul into `%lnb_c_<n>` and traps on overflow without forming
 /// `@llvm.*.with.overflow` or `<W x i1>` masks. `op` must be `Int{Add,Sub,Mul}Checked`.
-priv fn emit_lane_checked_arith_arm64(
+priv fn emit_lane_checked_without_flags(
     mut out: str,
     mut fe: FnEmitter,
     parts: LaneEmit,
@@ -315,8 +303,8 @@ pub fn emit_lane_binary_full(mut out: str, mut fe: FnEmitter, parts: LaneEmit, o
     }
     match op {
         BirBinOp.IntAddChecked | BirBinOp.IntSubChecked | BirBinOp.IntMulChecked => {
-            if lane_avoid_overflow_intrinsic(fe.target) {
-                emit_lane_checked_arith_arm64(mut out, mut fe, parts, op, n, vt, lv, rv)
+            if target_cpu(fe.target).miscompiles_overflow_masks {
+                emit_lane_checked_without_flags(mut out, mut fe, parts, op, n, vt, lv, rv)
             } else {
                 let prefix = or_empty(overflow_op(op, sign))
                 emit_ir4(

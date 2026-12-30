@@ -1,0 +1,19 @@
+/// arm64's instruction for CRC-32C.
+namespace compiler;
+
+pub fn arm64_crc32c(cpu: CpuBuild) -> Option<Crc32cInstruction> {
+    if !target_has_crc32c(cpu.target, cpu.attrs) { return .None }
+    .Some(Crc32cInstruction { declare: declare_arm64_crc32c, write: write_arm64_crc32c })
+}
+
+priv fn declare_arm64_crc32c(mut set: Vec<EmitRow>) {
+    let sym = "@llvm.aarch64.crc32cx"
+    set.push(decl_row(sym, "declare i32 ${sym}(i32, i64) nounwind readnone"))
+}
+
+priv fn write_arm64_crc32c(mut out: str, mut fe: FnEmitter, crc: str, bytes: str, d: str) {
+    let n = fresh_tmp(mut fe)
+    emit_ir1(mut out, fe, "  %crc_s_~n = trunc i64 ~0 to i32\n", n, crc)
+    emit_ir1(mut out, fe, "  %crc_r_~n = call i32 @llvm.aarch64.crc32cx(i32 %crc_s_~n, i64 ~0)\n", n, bytes)
+    emit_ir1(mut out, fe, "  ~0 = zext i32 %crc_r_~n to i64\n", n, d)
+}

@@ -318,7 +318,7 @@ priv fn emit_unit_body_in(
     let run_linkage: IrLinkage = if input.internal_call_sites > 0u64 { IrLinkage.Internal } else { IrLinkage.Hidden }
     let eff_steps = effective_unit_steps(input.self_sym.unit_name, input.steps)
     let run_decl_attrs = if input.steps is StepCount.Off { input.decl_attrs.clone() } else { "" }
-    let eff_mask: u16 = if input.monotonic_contracts { 0u16 } else { x86_target_feature_effective(target, input.target_attrs, input.simd_isa, f.target_features) }
+    let eff_mask: u16 = if input.monotonic_contracts { 0u16 } else { function_features(CpuBuild { target, isa: input.simd_isa, attrs: input.target_attrs }, f.target_features) }
     let box_prim = classify_std_box_primitive_in_module(m, f)
     let bp_kind: ClmulBoxPrimitive = if box_prim is .Some(_) { .Present } else { .Absent }
     let cdec = resolve_clmul_unit_decision(
@@ -672,7 +672,7 @@ pub struct UnitRender {
 
 priv fn finish_fn_unit_in(input: UnitInput, m: BirModule, mut e: Emit, mut parts: UnitRender, native_checks: bool) -> UnitEmission fails { BodyGap } {
     let target = target_from_triple(input.target) ?? fail BodyGap { reason: "target" }
-    let eff_mask: u16 = if input.monotonic_contracts { 0u16 } else { x86_target_feature_effective(target, input.target_attrs, input.simd_isa, input.function.target_features) }
+    let eff_mask: u16 = if input.monotonic_contracts { 0u16 } else { function_features(CpuBuild { target, isa: input.simd_isa, attrs: input.target_attrs }, input.function.target_features) }
     let rows: Vec<EmitRow> = Vec.with_capacity(input.rt_decls.len() + 32u64 + parts.refs.callees.len() + parts.strings.texts.len() + parts.bodies.len() + parts.glue.len() + parts.helpers.len() + e.md.nodes.len())
     let meta = tracked_meta(e.memo)
     push_tracked_rt_decl_rows(mut rows, input.rt_decls, meta, e.memo.abi.ptr)?

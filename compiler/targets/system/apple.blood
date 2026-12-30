@@ -159,5 +159,8 @@ pub fn apple_hooks() -> TargetHooks {
 }
 
 pub fn macos_x64_hooks() -> TargetHooks {
-    TargetHooks { c_symbol_alias: macos_x64_c_symbol_alias, cpu: x64_cpu_hooks(), ..apple_hooks() }
+    let cpu = x64_cpu_hooks()
+    // macOS turns AVX-512 on at first use, so a program that asks the CPU earlier gets a wrong answer.
+    cpu.features = no_cpu_features()
+    TargetHooks { c_symbol_alias: macos_x64_c_symbol_alias, cpu, ..apple_hooks() }
 }

@@ -32,9 +32,9 @@ pub fn collect_op_decls(m: BirModule, cpu: CpuBuild, op: BirOp, mut memo: EmitMe
             } else if bin is BirBinOp.Clmul {
                 push_clmul_u64_decls(cpu, mut set)
             } else if bin is .CompressBits | .ExpandBits {
-                push_bit_permute_decls(target, cpu.attrs, scalar, bin, mut set)
+                push_bit_permute_decls(cpu, scalar, bin, mut set)
             } else if bin is .Crc32cRawU64 {
-                push_crc32c_raw_u64_decls(target, cpu.attrs, mut set)
+                push_crc32c_raw_u64_decls(cpu, mut set)
             }
         } else if m.types[operand_ty.to_u64()] is BirTypeNode.Simd { .. } && (bin is BirBinOp.RotateLeft || bin is BirBinOp.RotateRight) {
             push_lane_decls(m, target, operand_ty, bin, mut set)
@@ -170,7 +170,7 @@ pub fn push_lane_decls(
             let t = llvm_scalar(lane)
             let vt = "<$w x $t>"
             let suffix = "v$w$t"
-            if lane_avoid_overflow_intrinsic(target) {
+            if target_cpu(target).miscompiles_overflow_masks {
                 if op is .IntAddChecked | .IntSubChecked {
                     let name = "llvm.$prefix.sat.$suffix"
                     set.push(c_decl(name, "declare $vt @$name($vt, $vt) nounwind readnone"))

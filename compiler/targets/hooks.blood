@@ -206,6 +206,56 @@ pub struct LaneCode {
     pub write: fn(mut str, mut FnEmitter, LaneOpCtx, u32, u64, [str]) -> str
 }
 
+/// `f32` lanes to round toward zero into 32-bit integers.
+@derive(Copy)
+pub struct FloatLanes {
+    pub lanes: u32
+    /// Whether the results are `i32` rather than `u32`.
+    pub signed: bool
+    /// A number for the names the code makes.
+    pub n: u64
+    pub from: view str
+    /// The name of the result.
+    pub to: view str
+}
+
+/// A CPU's own code for [[FloatLanes]]. A number out of range becomes the nearest integer and NaN
+/// becomes 0, as in the scalar cast.
+@derive(Copy)
+pub struct FloatToIntCode { pub write: fn(mut str, mut FnEmitter, CpuBuild, FloatLanes) -> () }
+
+/// A CPU's instruction that adds 8 bytes to a CRC-32C.
+@derive(Copy)
+pub struct Crc32cInstruction {
+    pub declare: fn(mut Vec<EmitRow>) -> ()
+    /// Gets the CRC so far, the bytes and the result, which are all `i64`.
+    pub write: fn(mut str, mut FnEmitter, str, str, str) -> ()
+}
+
+/// A CPU's instructions for [[BirBinOp.CompressBits]] and [[BirBinOp.ExpandBits]].
+@derive(Copy)
+pub struct BitPermuteInstructions {
+    /// Gets the operation and the number of bits, 32 or 64.
+    pub declare: fn(BirBinOp, u64, mut Vec<EmitRow>) -> ()
+    /// Gets the same and then the value, the mask and the result.
+    pub write: fn(mut str, FnEmitter, BirBinOp, u64, str, str, str) -> ()
+}
+
+/// The features that `@target_feature` and `cpu_has` name, as bits.
+@derive(Copy)
+pub struct CpuFeatureHooks {
+    /// The features a program may ask the CPU for. A build that turns a feature off leaves it out.
+    pub askable: fn(CpuBuild) -> u16
+    /// Adds `@__blood_cpu_features`, which returns the features the CPU has as an `i32`.
+    pub define_query: fn(mut TrapSiteTable) -> ()
+    /// Adds the features that the given ones need.
+    pub with_implied: fn(u16) -> u16
+    /// LLVM's names for the features, separated by commas.
+    pub llvm_names: fn(u16) -> str
+    /// Other LLVM attributes for a function with these features, each after a space.
+    pub llvm_attributes: fn(u16) -> str
+}
+
 /// What the code of one CPU does its own way. An operation is `None` when the build's CPU settings
 /// leave only the software version.
 pub struct CpuHooks {
@@ -219,6 +269,11 @@ pub struct CpuHooks {
     pub ghash: fn(CpuBuild) -> Option<GhashRoutine>
     pub clmul: fn(CpuBuild) -> Option<ClmulInstructions>
     pub lane_op: fn(CpuBuild, LaneShape) -> Option<LaneCode>
+    /// Gets the number of lanes.
+    pub f32_to_int: fn(CpuBuild, u32) -> Option<FloatToIntCode>
+    pub crc32c: fn(CpuBuild) -> Option<Crc32cInstruction>
+    pub bit_permute: fn(CpuBuild) -> Option<BitPermuteInstructions>
+    pub features: CpuFeatureHooks
 }
 
 pub struct TargetHooks {
@@ -314,7 +369,8 @@ pub fn software_cpu_hooks() -> CpuHooks {
     CpuHooks {
         spin_hint: no_spin_hint, sha1: no_routine, sha256: no_routine, sha512: no_routine,
         crc32: no_routine, aes_ctr: no_routine, ghash: no_ghash_routine, clmul: no_clmul_instructions,
-        lane_op: no_lane_code,
+        lane_op: no_lane_code, f32_to_int: no_float_to_int_code, crc32c: no_crc32c_instruction,
+        bit_permute: no_bit_permute_instructions, features: no_cpu_features(),
     }
 }
 
@@ -323,6 +379,40 @@ pub fn no_routine(cpu: CpuBuild) -> Option<CpuRoutine> { .None }
 priv fn no_ghash_routine(cpu: CpuBuild) -> Option<GhashRoutine> { .None }
 
 priv fn no_clmul_instructions(cpu: CpuBuild) -> Option<ClmulInstructions> { .None }
+
+pub fn no_float_to_int_code(cpu: CpuBuild, lanes: u32) -> Option<FloatToIntCode> { .None }
+
+priv fn no_crc32c_instruction(cpu: CpuBuild) -> Option<Crc32cInstruction> { .None }
+
+pub fn no_bit_permute_instructions(cpu: CpuBuild) -> Option<BitPermuteInstructions> { .None }
+
+/// For a CPU that programs can't ask about its features.
+pub fn no_cpu_features() -> CpuFeatureHooks {
+    CpuFeatureHooks {
+        askable: no_askable_features, define_query: no_feature_query, with_implied: same_features,
+        llvm_names: no_feature_text, llvm_attributes: no_feature_text,
+    }
+}
+
+priv fn no_askable_features(cpu: CpuBuild) -> u16 { 0 }
+priv fn no_feature_query(mut traps: TrapSiteTable) {}
+priv fn same_features(features: u16) -> u16 { features }
+priv fn no_feature_text(features: u16) -> str { "" }
+
+/// The features a program built for `cpu` may ask the CPU for while it runs.
+pub fn askable_features(cpu: CpuBuild) -> u16 {
+    let askable = target_hooks(cpu.target).cpu.features.askable
+    askable(cpu)
+}
+
+/// The features that a function marked with `requested` gets, with the ones they need. 0 when the build
+/// turns one of them off.
+pub fn function_features(cpu: CpuBuild, requested: u16) -> u16 {
+    if requested == 0 { return 0 }
+    let with_implied = target_hooks(cpu.target).cpu.features.with_implied
+    let all = with_implied(requested)
+    if (all & askable_features(cpu)) == all { all } else { 0 }
+}
 
 priv fn no_lane_code(cpu: CpuBuild, shape: LaneShape) -> Option<LaneCode> { .None }
 
