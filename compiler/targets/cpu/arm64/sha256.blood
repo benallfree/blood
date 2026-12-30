@@ -1,22 +1,22 @@
 /// SHA-256 with Arm's `FEAT_SHA256` instructions.
 namespace compiler;
 
-pub fn arm64_sha256(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs) -> Option<CpuRoutine> {
-    if !eval_arm_crypto(attrs).sha256 { return .None }
-    if isa is .NeonCrypto {
+pub fn arm64_sha256(cpu: CpuBuild) -> Option<CpuRoutine> {
+    if !eval_arm_crypto(cpu.attrs).sha256 { return .None }
+    if cpu.isa is .NeonCrypto {
         return .Some(CpuRoutine { function: "@__blood_sha256_arm", asks_cpu: false, declare: declare_sha256_arm, define: no_definitions })
     }
-    if target_arm_feature(target, .Sha2).is_none() { return .None }
+    if target_arm_feature(cpu.target, .Sha2).is_none() { return .None }
     .Some(CpuRoutine { function: "@__blood_sha256_dispatch", asks_cpu: false, declare: declare_sha256_arm_probed, define: no_definitions })
 }
 
-priv fn declare_sha256_arm(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs, mut set: Vec<EmitRow>) { push_sha256_arm_decls(attrs, mut set) }
+priv fn declare_sha256_arm(cpu: CpuBuild, mut set: Vec<EmitRow>) { push_sha256_arm_decls(cpu.attrs, mut set) }
 
-priv fn declare_sha256_arm_probed(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs, mut set: Vec<EmitRow>) {
-    let .Some(probe) = target_arm_feature(target, .Sha2) else { return }
-    push_c_decls(mut set, [probe.c_function.clone()], target)
-    push_sha256_scalar_decls(target_ptr_width(target), mut set)
-    push_sha256_arm_decls(attrs, mut set)
+priv fn declare_sha256_arm_probed(cpu: CpuBuild, mut set: Vec<EmitRow>) {
+    let .Some(probe) = target_arm_feature(cpu.target, .Sha2) else { return }
+    push_c_decls(mut set, [probe.c_function.clone()], cpu.target)
+    push_sha256_scalar_decls(target_ptr_width(cpu.target), mut set)
+    push_sha256_arm_decls(cpu.attrs, mut set)
     set.push(probe.flag_row())
     set.push(text_def_row("@__blood_sha256_dispatch", sha256_arm_dispatch_ir(probe.dispatch_ir()), true))
 }

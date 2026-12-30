@@ -22,6 +22,15 @@ pub enum SimdIsa {
     WasmSimd128,
 }
 
+/// The CPU settings that a function is compiled with.
+pub struct CpuBuild {
+    pub target: LlvmTarget
+    pub isa: SimdIsa = .Generic
+    pub attrs: view TargetCpuAttrs
+    /// The features that `@target_feature` adds for this function. 0 for code that other functions share.
+    pub features: u16 = 0
+}
+
 @derive(Eq, Copy)
 priv enum FeatureToggle { Enable, Disable }
 

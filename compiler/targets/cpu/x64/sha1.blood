@@ -2,19 +2,19 @@
 /// setting says that all its CPUs have them.
 namespace compiler;
 
-pub fn x64_sha1(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs) -> Option<CpuRoutine> {
-    if !eval_x86_crypto(attrs).sha1 { return .None }
+pub fn x64_sha1(cpu: CpuBuild) -> Option<CpuRoutine> {
+    if !eval_x86_crypto(cpu.attrs).sha1 { return .None }
     .Some(CpuRoutine { function: "@__blood_sha1_x86_dispatch", asks_cpu: true, declare: declare_sha1_x86, define: no_definitions })
 }
 
-priv fn declare_sha1_x86(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs, mut set: Vec<EmitRow>) {
+priv fn declare_sha1_x86(cpu: CpuBuild, mut set: Vec<EmitRow>) {
     set.push(c_decl("llvm.bswap.v4i32", DECL_BSWAP_V4I32))
     set.push(c_decl("llvm.x86.sha1rnds4", "declare <4 x i32> @llvm.x86.sha1rnds4(<4 x i32>, <4 x i32>, i8) nounwind readnone"))
     set.push(c_decl("llvm.x86.sha1nexte", "declare <4 x i32> @llvm.x86.sha1nexte(<4 x i32>, <4 x i32>) nounwind readnone"))
     set.push(c_decl("llvm.x86.sha1msg1", "declare <4 x i32> @llvm.x86.sha1msg1(<4 x i32>, <4 x i32>) nounwind readnone"))
     set.push(c_decl("llvm.x86.sha1msg2", "declare <4 x i32> @llvm.x86.sha1msg2(<4 x i32>, <4 x i32>) nounwind readnone"))
     set.push(global_row("@__blood_cpuid_shani", "@__blood_cpuid_shani = internal global i8 0, align 1\n", true))
-    set.push(target_feature_attr_row("#2", "+sha,+ssse3,+sse4.1", attrs))
+    set.push(target_feature_attr_row("#2", "+sha,+ssse3,+sse4.1", cpu.attrs))
     set.push(text_def_row("@__blood_sha1_shani", sha1_shani_ir(), true))
     set.push(text_def_row("@__blood_sha1_x86_dispatch", sha1_x86_dispatch_ir(), true))
 }

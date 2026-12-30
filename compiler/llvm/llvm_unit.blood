@@ -337,7 +337,7 @@ priv fn emit_unit_body_in(
         ctx: FnCtx {
             f: move f, target, abi, ownership: move ownership, strings: move strings,
             recoverable_handles: input.recoverable_handles, never_static: ns_roots,
-            simd_isa: input.simd_isa, simd_dotprod: target_has_dotprod(target, input.target_attrs),
+            simd_isa: input.simd_isa,
             rt_mode: input.rt_mode, target_attrs: input.target_attrs.clone(),
             monotonic_contracts: input.monotonic_contracts,
             with_cap_defs: move with_cap_defs, switch_inline_defs: move switch_inline_defs,
@@ -687,11 +687,8 @@ priv fn finish_fn_unit_in(input: UnitInput, m: BirModule, mut e: Emit, mut parts
         if op_may_add_c_decl(parts.ops[oi], target) { break true }
     } else { false }
     let c_decls = if has_c_decl_op {
-        if eff_mask != 0u16 {
-            collect_unit_c_decls_with_own_isa(m, target, input.simd_isa, target_has_dotprod(target, input.target_attrs), input.target_attrs, parts.ops, parts.own_ops_len, fn_simd_isa(input.simd_isa, eff_mask), mut e.memo, input.monotonic_contracts)?
-        } else {
-            collect_unit_c_decls_isa(m, target, input.simd_isa, target_has_dotprod(target, input.target_attrs), input.target_attrs, parts.ops, mut e.memo, input.monotonic_contracts)?
-        }
+        let cpu = CpuBuild { target, isa: input.simd_isa, attrs: input.target_attrs, features: eff_mask }
+        collect_unit_c_decls_for(m, cpu, parts.ops, parts.own_ops_len, mut e.memo, input.monotonic_contracts)?
     } else { base_unit_c_decls_for(target) }
     // Every trap a `signal_safe` body or entry raises is [[SIGNAL_TRAP_IR]].
     if input.function.signal_safe { c_decls.push(c_decl("llvm.trap", DECL_TRAP)); sort_and_dedup(mut c_decls)? }
@@ -756,7 +753,7 @@ priv fn finish_fn_unit_in(input: UnitInput, m: BirModule, mut e: Emit, mut parts
     rows.append_move(std.mem.take(mut parts.helpers))
     push_unit_attr_rows(mut rows, unit_unwind_for(target, input.apple_objc, input.rt_mode), target, unit_locate_mode(input), input.target_attrs, input.sanitizer)
     if eff_mask != 0u16 { push_unit_feature_attr_row(mut rows, eff_mask, unit_unwind_for(target, input.apple_objc, input.rt_mode), target, unit_locate_mode(input), input.target_attrs, input.sanitizer) }
-    if parts.clmul_attr is .Needed && clmul_copies(target, input.simd_isa, input.target_attrs) is .Some(copies) {
+    if parts.clmul_attr is .Needed && clmul_copies(CpuBuild { target, isa: input.simd_isa, attrs: input.target_attrs }) is .Some(copies) {
         rows.push(format_unit_attr_row(
             CLMUL_ATTR_GROUP, unit_unwind_for(target, input.apple_objc, input.rt_mode),
             target, unit_locate_mode(input),

@@ -152,9 +152,9 @@ pub struct CpuRoutine {
     /// themselves, so they have `false` here.
     pub asks_cpu: bool
     /// Adds the declarations that `function` shares with other operations.
-    pub declare: fn(LlvmTarget, SimdIsa, TargetCpuAttrs, mut Vec<EmitRow>) -> ()
+    pub declare: fn(CpuBuild, mut Vec<EmitRow>) -> ()
     /// Adds the functions it calls that `declare` leaves out.
-    pub define: fn(LlvmTarget, SimdIsa, TargetCpuAttrs, mut TrapSiteTable) -> ()
+    pub define: fn(CpuBuild, mut TrapSiteTable) -> ()
 }
 
 /// The two functions for AES-GCM's authentication tag.
@@ -192,13 +192,13 @@ pub struct ClmulCopies {
 pub struct CpuHooks {
     /// Writes the instruction a spinning thread runs between two reads.
     pub spin_hint: fn(mut str, mut FnEmitter) -> ()
-    pub sha1: fn(LlvmTarget, SimdIsa, TargetCpuAttrs) -> Option<CpuRoutine>
-    pub sha256: fn(LlvmTarget, SimdIsa, TargetCpuAttrs) -> Option<CpuRoutine>
-    pub sha512: fn(LlvmTarget, SimdIsa, TargetCpuAttrs) -> Option<CpuRoutine>
-    pub crc32: fn(LlvmTarget, SimdIsa, TargetCpuAttrs) -> Option<CpuRoutine>
-    pub aes_ctr: fn(LlvmTarget, SimdIsa, TargetCpuAttrs) -> Option<CpuRoutine>
-    pub ghash: fn(LlvmTarget, SimdIsa, TargetCpuAttrs) -> Option<GhashRoutine>
-    pub clmul: fn(LlvmTarget, SimdIsa, TargetCpuAttrs) -> Option<ClmulInstructions>
+    pub sha1: fn(CpuBuild) -> Option<CpuRoutine>
+    pub sha256: fn(CpuBuild) -> Option<CpuRoutine>
+    pub sha512: fn(CpuBuild) -> Option<CpuRoutine>
+    pub crc32: fn(CpuBuild) -> Option<CpuRoutine>
+    pub aes_ctr: fn(CpuBuild) -> Option<CpuRoutine>
+    pub ghash: fn(CpuBuild) -> Option<GhashRoutine>
+    pub clmul: fn(CpuBuild) -> Option<ClmulInstructions>
 }
 
 pub struct TargetHooks {
@@ -297,17 +297,17 @@ pub fn software_cpu_hooks() -> CpuHooks {
     }
 }
 
-pub fn no_routine(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs) -> Option<CpuRoutine> { .None }
+pub fn no_routine(cpu: CpuBuild) -> Option<CpuRoutine> { .None }
 
-priv fn no_ghash_routine(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs) -> Option<GhashRoutine> { .None }
+priv fn no_ghash_routine(cpu: CpuBuild) -> Option<GhashRoutine> { .None }
 
-priv fn no_clmul_instructions(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs) -> Option<ClmulInstructions> { .None }
+priv fn no_clmul_instructions(cpu: CpuBuild) -> Option<ClmulInstructions> { .None }
 
 /// For a [[CpuRoutine]] that shares no declarations.
-pub fn no_declarations(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs, mut set: Vec<EmitRow>) {}
+pub fn no_declarations(cpu: CpuBuild, mut set: Vec<EmitRow>) {}
 
 /// For a [[CpuRoutine]] whose `declare` adds everything.
-pub fn no_definitions(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs, mut traps: TrapSiteTable) {}
+pub fn no_definitions(cpu: CpuBuild, mut traps: TrapSiteTable) {}
 
 priv fn no_runtime_c_functions(mut out: str, mut decls: Vec<EmitRow>, target: LlvmTarget) {}
 

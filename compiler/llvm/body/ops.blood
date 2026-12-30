@@ -176,7 +176,7 @@ priv fn emit_mul_high(mut out: str, fe: FnEmitter, ty: str, bw: u64, l: str, r: 
 /// Low 64 bits of the GF(2) carry-less product of two u64s, with the CPU's instructions
 /// ([[CpuHooks.clmul]]) or in software.
 pub fn emit_clmul_u64(mut out: str, mut fe: FnEmitter, l: str, r: str, d: str) {
-    let hardware: Option<ClmulInstructions> = if fe.clmul_override is .Software { .None } else { target_clmul(fe.target, fe.simd_isa, fe.target_attrs) }
+    let hardware: Option<ClmulInstructions> = if fe.clmul_override is .Software { .None } else { target_clmul(fe.build_cpu()) }
     let helper: str = match hardware {
         .Some(.InPlace { write }) => { write(mut out, mut fe, l, r, d); return }
         .Some(.Call { routine, copies }) => {
@@ -186,7 +186,7 @@ pub fn emit_clmul_u64(mut out: str, mut fe: FnEmitter, l: str, r: str, d: str) {
                 return
             }
             let define = routine.define
-            define(fe.target, fe.simd_isa, fe.target_attrs, mut fe.traps)
+            define(CpuBuild { target: fe.target, isa: fe.simd_isa, attrs: fe.target_attrs }, mut fe.traps)
             routine.function.clone()
         }
         .None => { fe.traps.allocs.push(clmul_software_row()); "@__blood_clmul_u64_sw" }

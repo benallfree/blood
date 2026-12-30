@@ -1,12 +1,12 @@
 /// CRC-32 by folding with Arm's `pmull`, 256 bytes at a time.
 namespace compiler;
 
-pub fn arm64_crc32(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs) -> Option<CpuRoutine> {
-    if !eval_arm_crypto(attrs).clmul { return .None }
-    if isa is .NeonCrypto {
+pub fn arm64_crc32(cpu: CpuBuild) -> Option<CpuRoutine> {
+    if !eval_arm_crypto(cpu.attrs).clmul { return .None }
+    if cpu.isa is .NeonCrypto {
         return .Some(CpuRoutine { function: "@__blood_crc32_ieee_arm", asks_cpu: false, declare: declare_crc32_arm, define: define_crc32_arm })
     }
-    if target_arm_feature(target, .Pmull).is_none() { return .None }
+    if target_arm_feature(cpu.target, .Pmull).is_none() { return .None }
     .Some(CpuRoutine { function: "@__blood_crc32_ieee_dispatch", asks_cpu: false, declare: declare_crc32_arm_probed, define: define_crc32_arm_probed })
 }
 
@@ -15,30 +15,30 @@ priv fn arm64_byte_shuffle(isa: SimdIsa) -> Option<str> {
     if isa is .Neon | .NeonCrypto { .Some("@llvm.aarch64.neon.tbl1.v16i8") } else { .None }
 }
 
-priv fn declare_crc32_arm(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs, mut set: Vec<EmitRow>) {
-    if arm64_byte_shuffle(isa).is_some() {
+priv fn declare_crc32_arm(cpu: CpuBuild, mut set: Vec<EmitRow>) {
+    if arm64_byte_shuffle(cpu.isa).is_some() {
         set.push(c_decl("llvm.aarch64.neon.tbl1.v16i8", "declare <16 x i8> @llvm.aarch64.neon.tbl1.v16i8(<16 x i8>, <16 x i8>) nounwind readnone"))
     }
 }
 
-priv fn declare_crc32_arm_probed(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs, mut set: Vec<EmitRow>) {
-    declare_crc32_arm(target, isa, attrs, mut set)
-    declare_pmull_probe(target, isa, attrs, mut set)
+priv fn declare_crc32_arm_probed(cpu: CpuBuild, mut set: Vec<EmitRow>) {
+    declare_crc32_arm(cpu, mut set)
+    declare_pmull_probe(cpu, mut set)
 }
 
-priv fn define_crc32_arm(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs, mut traps: TrapSiteTable) {
-    let shuffle = arm64_byte_shuffle(isa)
-    push_pmull_decls(attrs, mut traps)
+priv fn define_crc32_arm(cpu: CpuBuild, mut traps: TrapSiteTable) {
+    let shuffle = arm64_byte_shuffle(cpu.isa)
+    push_pmull_decls(cpu.attrs, mut traps)
     if shuffle.is_some() { traps.sites.push(global_row("@__blood_crc32_shuf", crc32_shuf_global(), true)) }
     traps.allocs.push(text_def_row("@__blood_crc32_arm_clmul", crc32_arm_clmul_ir(), true))
     traps.allocs.push(text_def_row("@__blood_crc32_arm_clmul_fold", crc32_arm_fold1_ir(), true))
     traps.allocs.push(text_def_row("@__blood_crc32_ieee_arm", crc32_fold_ir("@__blood_crc32_ieee_arm", "@__blood_crc32_arm_clmul", CrcFoldWidth.Wide16, shuffle), true))
 }
 
-priv fn define_crc32_arm_probed(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs, mut traps: TrapSiteTable) {
-    let .Some(probe) = target_arm_feature(target, .Pmull) else { return }
+priv fn define_crc32_arm_probed(cpu: CpuBuild, mut traps: TrapSiteTable) {
+    let .Some(probe) = target_arm_feature(cpu.target, .Pmull) else { return }
     traps.allocs.push(crc32_software_row())
-    define_crc32_arm(target, isa, attrs, mut traps)
+    define_crc32_arm(cpu, mut traps)
     traps.sites.push(probe.flag_row())
     traps.allocs.push(text_def_row("@__blood_crc32_ieee_dispatch", crc32_arm_dispatch_ir(probe.dispatch_ir()), true))
 }

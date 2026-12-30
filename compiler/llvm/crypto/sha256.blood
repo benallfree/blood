@@ -59,9 +59,9 @@ priv fn sha256_scalar_ir(ptr: PtrWidth) -> str {
 }
 
 /// The SHA-256 instructions `target` has under the build's CPU settings.
-priv fn target_sha256(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs) -> Option<CpuRoutine> {
-    let sha256 = target_hooks(target).cpu.sha256
-    sha256(target, isa, attrs).clone()
+priv fn target_sha256(cpu: CpuBuild) -> Option<CpuRoutine> {
+    let sha256 = target_hooks(cpu.target).cpu.sha256
+    sha256(cpu).clone()
 }
 
 /// Emits `BirOp.CryptoSha256Blocks`: bounds-checks `state.len >= 8` and dispatches full 64B blocks.
@@ -74,7 +74,7 @@ pub fn emit_crypto_sha256_blocks(mut out: str, mut fe: FnEmitter, c: FnCtx, m: B
         trap_guard(mut out, mut fe, TrapGuard { cond: "%sh_oob_$n", bad: "sh_trap_$n", ok: "sh_ok_$n" }, "bounds_check")
     }
     let br = reg_ssa(fe, blocks)
-    let callee: str = match target_sha256(c.target, c.simd_isa, c.target_attrs) {
+    let callee: str = match target_sha256(c.build_cpu()) {
         .Some(hardware) => hardware.function.clone()
         .None => "@__blood_sha256_scalar"
     }
@@ -94,31 +94,31 @@ priv fn push_sha256_scalar_decls(ptr: PtrWidth, mut set: Vec<EmitRow>) {
 }
 
 /// Adds the hardware version's functions and declarations to `set`, or the software version's.
-pub fn push_sha256_decls(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs, mut set: Vec<EmitRow>) {
-    let .Some(hardware) = target_sha256(target, isa, attrs) else { push_sha256_scalar_decls(target_ptr_width(target), mut set); return }
+pub fn push_sha256_decls(cpu: CpuBuild, mut set: Vec<EmitRow>) {
+    let .Some(hardware) = target_sha256(cpu) else { push_sha256_scalar_decls(target_ptr_width(cpu.target), mut set); return }
     let declare = hardware.declare
-    declare(target, isa, attrs, mut set)
+    declare(cpu, mut set)
 }
 
 /// The carry-less multiply `target` has under the build's CPU settings.
-priv fn target_clmul(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs) -> Option<ClmulInstructions> {
-    let clmul = target_hooks(target).cpu.clmul
-    clmul(target, isa, attrs).clone()
+priv fn target_clmul(cpu: CpuBuild) -> Option<ClmulInstructions> {
+    let clmul = target_hooks(cpu.target).cpu.clmul
+    clmul(cpu).clone()
 }
 
 /// How the compiler copies a function whose loop multiplies, or `None` where one version does.
-pub fn clmul_copies(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs) -> Option<ClmulCopies> {
-    match target_clmul(target, isa, attrs) {
+pub fn clmul_copies(cpu: CpuBuild) -> Option<ClmulCopies> {
+    match target_clmul(cpu) {
         .Some(.Call { copies, .. }) => copies.clone()
         _ => .None
     }
 }
 
 /// Adds the declarations that the hardware version shares with other operations to `set`.
-pub fn push_clmul_u64_decls(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs, mut set: Vec<EmitRow>) {
-    let .Some(.Call { routine, .. }) = target_clmul(target, isa, attrs) else { return }
+pub fn push_clmul_u64_decls(cpu: CpuBuild, mut set: Vec<EmitRow>) {
+    let .Some(.Call { routine, .. }) = target_clmul(cpu) else { return }
     let declare = routine.declare
-    declare(target, isa, attrs, mut set)
+    declare(cpu, mut set)
 }
 
 /// Fixed 64-round branchless GF(2) carry-less multiply fallback (no operand-dependent early exit

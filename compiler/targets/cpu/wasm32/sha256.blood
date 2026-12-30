@@ -1,13 +1,13 @@
 /// SHA-256 with WebAssembly's 128-bit vectors.
 namespace compiler;
 
-pub fn wasm32_sha256(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs) -> Option<CpuRoutine> {
-    if !(isa is .WasmSimd128) || !eval_wasm_crypto(attrs).wasm_simd128 { return .None }
+pub fn wasm32_sha256(cpu: CpuBuild) -> Option<CpuRoutine> {
+    if !(cpu.isa is .WasmSimd128) || !eval_wasm_crypto(cpu.attrs).wasm_simd128 { return .None }
     .Some(CpuRoutine { function: "@__blood_sha256_wasm_v128", asks_cpu: false, declare: declare_sha256_wasm_v128, define: no_definitions })
 }
 
-priv fn declare_sha256_wasm_v128(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs, mut set: Vec<EmitRow>) {
-    push_sha256_scalar_decls(target_ptr_width(target), mut set)
+priv fn declare_sha256_wasm_v128(cpu: CpuBuild, mut set: Vec<EmitRow>) {
+    push_sha256_scalar_decls(target_ptr_width(cpu.target), mut set)
     set.push(c_decl("llvm.bswap.v4i32", DECL_BSWAP_V4I32))
     set.push(c_decl("llvm.fshr.v4i32", "declare <4 x i32> @llvm.fshr.v4i32(<4 x i32>, <4 x i32>, <4 x i32>) nounwind readnone"))
     set.push(text_def_row("@__blood_sha256_wasm_v128", sha256_wasm_v128_ir(), true))

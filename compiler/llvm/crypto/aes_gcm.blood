@@ -357,15 +357,15 @@ priv fn push_ghash_dispatch_pair(probe_sym: str, raw_sym: str, pows_sym: str, mu
 }
 
 /// The AES instructions `target` has under the build's CPU settings.
-priv fn target_aes_ctr(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs) -> Option<CpuRoutine> {
-    let aes_ctr = target_hooks(target).cpu.aes_ctr
-    aes_ctr(target, isa, attrs).clone()
+priv fn target_aes_ctr(cpu: CpuBuild) -> Option<CpuRoutine> {
+    let aes_ctr = target_hooks(cpu.target).cpu.aes_ctr
+    aes_ctr(cpu).clone()
 }
 
 /// The GHASH instructions `target` has under the build's CPU settings.
-priv fn target_ghash(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs) -> Option<GhashRoutine> {
-    let ghash = target_hooks(target).cpu.ghash
-    ghash(target, isa, attrs).clone()
+priv fn target_ghash(cpu: CpuBuild) -> Option<GhashRoutine> {
+    let ghash = target_hooks(cpu.target).cpu.ghash
+    ghash(cpu).clone()
 }
 
 /// Which AES-GCM hardware intrinsic is requesting shared preamble declarations.
@@ -373,14 +373,14 @@ priv fn target_ghash(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs) ->
 pub enum AesGcmOp { AesCtr, Ghash }
 
 /// Adds the declarations that the hardware version of `op` shares with other operations to `set`.
-pub fn push_aes_gcm_decls(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs, op: AesGcmOp, mut set: Vec<EmitRow>) {
+pub fn push_aes_gcm_decls(cpu: CpuBuild, op: AesGcmOp, mut set: Vec<EmitRow>) {
     let hardware: Option<CpuRoutine> = match op {
-        .AesCtr => target_aes_ctr(target, isa, attrs)
-        .Ghash => match target_ghash(target, isa, attrs) { .Some(g) => .Some(g.key.clone()), .None => .None }
+        .AesCtr => target_aes_ctr(cpu)
+        .Ghash => match target_ghash(cpu) { .Some(g) => .Some(g.key.clone()), .None => .None }
     }
     let .Some(h) = hardware else { return }
     let declare = h.declare
-    declare(target, isa, attrs, mut set)
+    declare(cpu, mut set)
 }
 
 /// Emits `BirOp.CryptoAesCtrXor`.
@@ -397,10 +397,10 @@ pub fn emit_crypto_aes_ctr_xor(mut out: str, mut fe: FnEmitter, c: FnCtx, m: Bir
         trap_guard(mut out, mut fe, TrapGuard { cond: "%ac_rb_$n", bad: "ac_trap_$n", ok: "ac_ok_$n" }, "bounds_check")
     }
     let rr = reg_ssa(fe, dst_ok)
-    let hardware: Option<CpuRoutine> = if fe.monotonic_contracts { .None } else { target_aes_ctr(c.target, c.simd_isa, c.target_attrs) }
+    let hardware: Option<CpuRoutine> = if fe.monotonic_contracts { .None } else { target_aes_ctr(c.build_cpu()) }
     let .Some(h) = hardware else { emit_ir1(mut out, fe, "  ~0 = or i1 false, false\n", n, rr); return }
     let define = h.define
-    define(c.target, c.simd_isa, c.target_attrs, mut fe.traps)
+    define(c.build_cpu(), mut fe.traps)
     emit_ir0(mut out, fe, "  %ac_rkq_~n = lshr i64 %ac_rkl_~n, 4\n  %ac_nr_~n = sub i64 %ac_rkq_~n, 1\n", n)
     if !h.asks_cpu {
         emit_ir2(mut out, fe, "  %ac_z_~n = icmp eq i64 %ac_sl_~n, 0\n  br i1 %ac_z_~n, label %ac_done_~n, label %ac_go_~n\nac_go_~:  call fastcc void ~1(ptr ~0, ptr %ac_rkp_~n, i64 %ac_nr_~n, ptr %ac_ivp_~n, ptr %ac_sp_~n, i64 %ac_sl_~n)\n  br label %ac_done_~n\nac_done_~:", n, dp, h.function)
@@ -421,11 +421,11 @@ pub fn emit_crypto_ghash_blocks(mut out: str, mut fe: FnEmitter, c: FnCtx, m: Bi
         trap_guard(mut out, mut fe, TrapGuard { cond: "%gh_bad_$n", bad: "gh_trap_$n", ok: "gh_ok_$n" }, "bounds_check")
     }
     let rr = reg_ssa(fe, dst_ok)
-    let hardware: Option<GhashRoutine> = if fe.monotonic_contracts { .None } else { target_ghash(c.target, c.simd_isa, c.target_attrs) }
+    let hardware: Option<GhashRoutine> = if fe.monotonic_contracts { .None } else { target_ghash(c.build_cpu()) }
     let .Some(GhashRoutine { key: routine, powers: pows_sym }) = hardware else { emit_ir1(mut out, fe, "  ~0 = or i1 false, false\n", n, rr); return }
     let raw_sym = routine.function.clone()
     let define = routine.define
-    define(c.target, c.simd_isa, c.target_attrs, mut fe.traps)
+    define(c.build_cpu(), mut fe.traps)
     if !routine.asks_cpu {
         emit_ir3(mut out, fe, "  %gh_z_~n = icmp eq i64 %gh_nb_~n, 0\n  br i1 %gh_z_~n, label %gh_done_~n, label %gh_go_~n\ngh_go_~:  %gh_p_~n = icmp eq i64 %gh_hl_~n, ${GHASH_PRECOMPUTED_LEN}\n  br i1 %gh_p_~n, label %gh_pow_~n, label %gh_raw_~n\ngh_pow_~:  call fastcc void ~2(ptr ~0, ptr %gh_hp_~n, ptr %gh_bp_~n, i64 %gh_nb_~n)\n  br label %gh_done_~n\ngh_raw_~:  call fastcc void ~1(ptr ~0, ptr %gh_hp_~n, ptr %gh_bp_~n, i64 %gh_nb_~n)\n  br label %gh_done_~n\ngh_done_~:", n, tp, raw_sym, pows_sym)
         emit_ir1(mut out, fe, "  ~0 = or i1 true, false\n", n, rr)

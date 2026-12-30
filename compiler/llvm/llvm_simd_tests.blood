@@ -1252,7 +1252,7 @@ test "a4168b220 P2: __blood_sha256_scalar volatile-zeroes 256-byte %w schedule b
     provide { std.os.Libc } {
         let cc = ir_judge_cc(); assert cc != ""
         let rows: Vec<EmitRow> = Vec.new()
-        push_sha256_decls(LlvmTarget.Aarch64Windows, SimdIsa.Neon, TargetCpuAttrs {}, mut rows)
+        push_sha256_decls(CpuBuild { target: LlvmTarget.Aarch64Windows, isa: SimdIsa.Neon, attrs: TargetCpuAttrs {} }, mut rows)
         sort_and_dedup(mut rows)?
         let standalone = "target triple = \"x86_64-unknown-linux-gnu\"\n"
         push_rows_text(mut standalone, rows)
@@ -3111,7 +3111,7 @@ test "wasm32 4-way v128 SHA-256 emits v128 schedule ops, volatile-zeroes 1024B b
 
         // 2. Standalone clang-23 --target=wasm32-unknown-unknown -O3 -msimd128 -S & -O0 -c asm proof
         let rows: Vec<EmitRow> = Vec.new()
-        push_sha256_decls(LlvmTarget.Wasm32Unknown, SimdIsa.WasmSimd128, TargetCpuAttrs {}, mut rows)
+        push_sha256_decls(CpuBuild { target: LlvmTarget.Wasm32Unknown, isa: SimdIsa.WasmSimd128, attrs: TargetCpuAttrs {} }, mut rows)
         sort_and_dedup(mut rows)?
         let wasm_ir = "target triple = \"wasm32-unknown-unknown\"\n"
         push_rows_text(mut wasm_ir, rows.clone())

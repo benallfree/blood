@@ -1,58 +1,58 @@
 /// AES-CTR with Arm's `aese` and `aesmc`, and GHASH with `pmull`. Both are in `FEAT_AES`.
 namespace compiler;
 
-pub fn arm64_aes_ctr(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs) -> Option<CpuRoutine> {
-    if !eval_arm_crypto(attrs).aes { return .None }
-    if isa is .NeonCrypto {
+pub fn arm64_aes_ctr(cpu: CpuBuild) -> Option<CpuRoutine> {
+    if !eval_arm_crypto(cpu.attrs).aes { return .None }
+    if cpu.isa is .NeonCrypto {
         return .Some(CpuRoutine { function: "@__blood_aes_ctr_arm", asks_cpu: false, declare: declare_aes_arm, define: define_aes_arm })
     }
-    if target_arm_feature(target, .Aes).is_none() { return .None }
+    if target_arm_feature(cpu.target, .Aes).is_none() { return .None }
     .Some(CpuRoutine { function: "@__blood_try_aes_ctr", asks_cpu: true, declare: declare_aes_arm_probed, define: define_aes_arm_probed })
 }
 
-pub fn arm64_ghash(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs) -> Option<GhashRoutine> {
-    if !eval_arm_crypto(attrs).clmul { return .None }
-    if isa is .NeonCrypto {
+pub fn arm64_ghash(cpu: CpuBuild) -> Option<GhashRoutine> {
+    if !eval_arm_crypto(cpu.attrs).clmul { return .None }
+    if cpu.isa is .NeonCrypto {
         let key = CpuRoutine { function: "@__blood_ghash_arm", asks_cpu: false, declare: no_declarations, define: define_ghash_arm }
         return .Some(GhashRoutine { key, powers: "@__blood_ghash_pows_arm" })
     }
-    if target_arm_feature(target, .Pmull).is_none() { return .None }
+    if target_arm_feature(cpu.target, .Pmull).is_none() { return .None }
     let key = CpuRoutine { function: "@__blood_try_ghash", asks_cpu: true, declare: declare_pmull_probe, define: define_ghash_arm_probed }
     .Some(GhashRoutine { key, powers: "@__blood_try_ghash_pows" })
 }
 
-priv fn declare_aes_arm(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs, mut set: Vec<EmitRow>) { set.push(c_decl("llvm.bswap.i32", DECL_BSWAP_I32)) }
+priv fn declare_aes_arm(cpu: CpuBuild, mut set: Vec<EmitRow>) { set.push(c_decl("llvm.bswap.i32", DECL_BSWAP_I32)) }
 
-priv fn declare_aes_arm_probed(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs, mut set: Vec<EmitRow>) {
-    declare_aes_arm(target, isa, attrs, mut set)
-    push_arm_probe_c_function(target, .Aes, mut set)
+priv fn declare_aes_arm_probed(cpu: CpuBuild, mut set: Vec<EmitRow>) {
+    declare_aes_arm(cpu, mut set)
+    push_arm_probe_c_function(cpu.target, .Aes, mut set)
 }
 
-priv fn define_aes_arm(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs, mut traps: TrapSiteTable) {
+priv fn define_aes_arm(cpu: CpuBuild, mut traps: TrapSiteTable) {
     traps.sites.push(c_decl("llvm.aarch64.crypto.aese", "declare <16 x i8> @llvm.aarch64.crypto.aese(<16 x i8>, <16 x i8>) nounwind readnone"))
     traps.sites.push(c_decl("llvm.aarch64.crypto.aesmc", "declare <16 x i8> @llvm.aarch64.crypto.aesmc(<16 x i8>) nounwind readnone"))
-    traps.sites.push(target_feature_attr_row("#3", "+aes", attrs))
+    traps.sites.push(target_feature_attr_row("#3", "+aes", cpu.attrs))
     traps.allocs.push(text_def_row("@__blood_aes_ctr_mk_arm", aes_make_ctr_ir("@__blood_aes_ctr_mk_arm", "#3"), true))
     traps.allocs.push(text_def_row("@__blood_aes_ctr_arm", aes_ctr_arm_ir(), true))
 }
 
-priv fn define_aes_arm_probed(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs, mut traps: TrapSiteTable) {
-    let .Some(probe) = target_arm_feature(target, .Aes) else { return }
-    define_aes_arm(target, isa, attrs, mut traps)
+priv fn define_aes_arm_probed(cpu: CpuBuild, mut traps: TrapSiteTable) {
+    let .Some(probe) = target_arm_feature(cpu.target, .Aes) else { return }
+    define_aes_arm(cpu, mut traps)
     traps.sites.push(probe.flag_row())
     traps.allocs.push(probe.function_row())
     traps.allocs.push(text_def_row("@__blood_try_aes_ctr", aes_ctr_dispatch_ir(probe.has_fn, "@__blood_aes_ctr_arm"), true))
 }
 
-priv fn define_ghash_arm(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs, mut traps: TrapSiteTable) {
-    push_pmull_decls(attrs, mut traps)
+priv fn define_ghash_arm(cpu: CpuBuild, mut traps: TrapSiteTable) {
+    push_pmull_decls(cpu.attrs, mut traps)
     traps.allocs.push(text_def_row("@__blood_crc32_arm_clmul", crc32_arm_clmul_ir(), true))
     push_ghash_common_helpers("@__blood_ghash_arm", "@__blood_ghash_pows_arm", "@__blood_crc32_arm_clmul", true, mut traps)
 }
 
-priv fn define_ghash_arm_probed(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs, mut traps: TrapSiteTable) {
-    let .Some(probe) = target_arm_feature(target, .Pmull) else { return }
-    define_ghash_arm(target, isa, attrs, mut traps)
+priv fn define_ghash_arm_probed(cpu: CpuBuild, mut traps: TrapSiteTable) {
+    let .Some(probe) = target_arm_feature(cpu.target, .Pmull) else { return }
+    define_ghash_arm(cpu, mut traps)
     traps.sites.push(probe.flag_row())
     traps.allocs.push(probe.function_row())
     push_ghash_dispatch_pair(probe.has_fn, "@__blood_ghash_arm", "@__blood_ghash_pows_arm", mut traps)

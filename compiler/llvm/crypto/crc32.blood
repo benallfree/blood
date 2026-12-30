@@ -15,7 +15,7 @@ pub fn emit_crc32_ieee(mut out: str, mut fe: FnEmitter, c: FnCtx, dst: u32, crc:
     let dr = reg_ssa(fe, data)
     let cr = reg_ssa(fe, crc)
     let rr = reg_ssa(fe, dst)
-    let callee: str = push_crc32_ieee_helpers(c.target, c.simd_isa, c.target_attrs, mut fe.traps)
+    let callee: str = push_crc32_ieee_helpers(c.build_cpu(), mut fe.traps)
     emit_ir1(mut out, fe, "  %crc_p_~n = extractvalue { ptr, i64 } ~0, 0\n  %crc_l_~n = extractvalue { ptr, i64 } ~0, 1\n", n, dr)
     if fe.monotonic_contracts && !(fe.steps is StepCount.Off) {
         emit_ir0(mut out, fe, "  call fastcc void @__blood_step_n(i64 %crc_l_~n)\n", n)
@@ -288,29 +288,29 @@ priv fn crc32_fold_ir(fn_sym: str, clmul_sym: str, width: CrcFoldWidth, shuffle:
 }
 
 /// The CRC-32 instructions `target` has under the build's CPU settings.
-priv fn target_crc32(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs) -> Option<CpuRoutine> {
-    let crc32 = target_hooks(target).cpu.crc32
-    crc32(target, isa, attrs).clone()
+priv fn target_crc32(cpu: CpuBuild) -> Option<CpuRoutine> {
+    let crc32 = target_hooks(cpu.target).cpu.crc32
+    crc32(cpu).clone()
 }
 
 /// `@__blood_crc32_ieee_sw`, the software version.
 priv fn crc32_software_row() -> EmitRow { text_def_row("@__blood_crc32_ieee_sw", crc32_sw_ir(), true) }
 
 /// Adds the functions that CRC-32 needs to `traps` and returns the one to call.
-priv fn push_crc32_ieee_helpers(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs, mut traps: TrapSiteTable) -> str {
-    traps.allocs.push(text_def_row("@__blood_crc32_ieee_sw_raw", crc32_sw_raw_ir(target_ptr_width(target)), true))
-    let .Some(hardware) = target_crc32(target, isa, attrs) else {
+priv fn push_crc32_ieee_helpers(cpu: CpuBuild, mut traps: TrapSiteTable) -> str {
+    traps.allocs.push(text_def_row("@__blood_crc32_ieee_sw_raw", crc32_sw_raw_ir(target_ptr_width(cpu.target)), true))
+    let .Some(hardware) = target_crc32(cpu) else {
         traps.allocs.push(crc32_software_row())
         return "@__blood_crc32_ieee_sw"
     }
     let define = hardware.define
-    define(target, isa, attrs, mut traps)
+    define(cpu, mut traps)
     hardware.function.clone()
 }
 
 /// Adds the declarations that the hardware version shares with other operations to `set`.
-pub fn push_crc32_ieee_decls(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs, mut set: Vec<EmitRow>) {
-    let .Some(hardware) = target_crc32(target, isa, attrs) else { return }
+pub fn push_crc32_ieee_decls(cpu: CpuBuild, mut set: Vec<EmitRow>) {
+    let .Some(hardware) = target_crc32(cpu) else { return }
     let declare = hardware.declare
-    declare(target, isa, attrs, mut set)
+    declare(cpu, mut set)
 }

@@ -805,7 +805,7 @@ test "Wasm32 PtrWidth.B32 emits Clang 16+ compatible getelementptr across slices
     assert_no_llvm19_gep_flags(crc32_ir)
 
     let sha_rows: Vec<EmitRow> = []
-    push_sha256_decls(.Wasm32Unknown, .WasmSimd128, TargetCpuAttrs {}, mut sha_rows)
+    push_sha256_decls(CpuBuild { target: .Wasm32Unknown, isa: .WasmSimd128, attrs: TargetCpuAttrs {} }, mut sha_rows)
     let saw_scalar = false
     let saw_v128 = false
     for r in sha_rows {

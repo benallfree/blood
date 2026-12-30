@@ -241,7 +241,7 @@ pub fn ir_probe_rt_args(mut m: BirModule, def: u32, name: str, n: u64) {
 
 /// How `clmul_u64` runs: the function that code calls, "in place" or "software".
 pub fn clmul_lowering(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs) -> str {
-    match target_clmul(target, isa, attrs) {
+    match target_clmul(CpuBuild { target, isa, attrs }) {
         .None => "software"
         .Some(.InPlace { .. }) => "in place"
         .Some(.Call { routine, .. }) => routine.function.clone()

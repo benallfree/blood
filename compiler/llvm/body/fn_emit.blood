@@ -217,6 +217,11 @@ pub struct FnEmitter {
     priv enum_glue_mix: Map<u32, EnumGlueMix> = Map.new<u32, EnumGlueMix>()
 }
 
+/// The CPU settings of the whole build, for code that other functions share.
+pub fn FnEmitter.build_cpu(fe: FnEmitter) -> CpuBuild {
+    CpuBuild { target: fe.target, isa: fe.simd_isa, attrs: fe.target_attrs }
+}
+
 /// Raw integer SSA operand backing an in-block `ExtractEnumTag` or `ReadRecTag` of a multi-unit
 /// niche enum, letting [[try_push_niche_switch]] switch directly on the niche word.
 priv struct BlockNicheTag {

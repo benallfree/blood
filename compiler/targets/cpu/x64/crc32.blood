@@ -1,8 +1,8 @@
 /// CRC-32 by folding with x86-64's `PCLMULQDQ`, 128 bytes at a time. Every program asks CPUID for it.
 namespace compiler;
 
-pub fn x64_crc32(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs) -> Option<CpuRoutine> {
-    if !eval_x86_crypto(attrs).clmul { return .None }
+pub fn x64_crc32(cpu: CpuBuild) -> Option<CpuRoutine> {
+    if !eval_x86_crypto(cpu.attrs).clmul { return .None }
     .Some(CpuRoutine { function: "@__blood_crc32_ieee_dispatch", asks_cpu: false, declare: declare_crc32_x86, define: define_crc32_x86 })
 }
 
@@ -12,17 +12,17 @@ priv fn x64_byte_shuffle(isa: SimdIsa, attrs: TargetCpuAttrs) -> Option<str> {
     if has { .Some("@llvm.x86.ssse3.pshuf.b.128") } else { .None }
 }
 
-priv fn declare_crc32_x86(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs, mut set: Vec<EmitRow>) {
-    if x64_byte_shuffle(isa, attrs).is_some() {
+priv fn declare_crc32_x86(cpu: CpuBuild, mut set: Vec<EmitRow>) {
+    if x64_byte_shuffle(cpu.isa, cpu.attrs).is_some() {
         set.push(c_decl("llvm.x86.ssse3.pshuf.b.128", "declare <16 x i8> @llvm.x86.ssse3.pshuf.b.128(<16 x i8>, <16 x i8>) nounwind readnone"))
     }
 }
 
-priv fn define_crc32_x86(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs, mut traps: TrapSiteTable) {
-    let shuffle = x64_byte_shuffle(isa, attrs)
+priv fn define_crc32_x86(cpu: CpuBuild, mut traps: TrapSiteTable) {
+    let shuffle = x64_byte_shuffle(cpu.isa, cpu.attrs)
     traps.allocs.push(crc32_software_row())
     push_x86_pclmul_decl(mut traps)
-    traps.sites.push(target_feature_attr_row("#3", "+pclmul", attrs))
+    traps.sites.push(target_feature_attr_row("#3", "+pclmul", cpu.attrs))
     push_x86_has_pclmul(mut traps)
     if shuffle.is_some() { traps.sites.push(global_row("@__blood_crc32_shuf", crc32_shuf_global(), true)) }
     traps.allocs.push(text_def_row("@__blood_crc32_x86_clmul", crc32_x86_clmul_ir(), true))

@@ -376,7 +376,7 @@ priv fn emit_lane_dot(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, kind: Lan
     let av = load_lane_value(mut out, mut fe, ctx.c.f, args[1], a_vt, lane_align(ap.align))
     let bv = load_lane_value(mut out, mut fe, ctx.c.f, args[2], b_vt, lane_align(bp.align))
     let n = fresh_tmp(mut fe)
-    if ctx.c.simd_dotprod && target_is_arm64(ctx.c.target) {
+    if target_has_dotprod(ctx.c.target, ctx.c.target_attrs) {
         let op_ch = if udot { "u" } else { "s" }
         emit_ir4(mut out, fe, "  %ldot_r_~n = call <4 x i32> @llvm.aarch64.neon.~0dot.v4i32.v16i8(<4 x i32> ~1, <16 x i8> ~2, <16 x i8> ~3)\n", n, op_ch, accv, av, bv)
     } else {
@@ -910,13 +910,15 @@ priv fn push_madd_decl(mut set: Vec<EmitRow>, intr: str, out_w: u64) {
 
 /// Declares any LLVM intrinsics or libcalls required by `BirOp.LaneOp` under `target`, `isa`,
 /// and `attrs`.
-priv fn push_lane_op_decls(m: BirModule, target: LlvmTarget, isa: SimdIsa, dotprod: bool, attrs: TargetCpuAttrs, ty: u32, kind: LaneOpKind, mut set: Vec<EmitRow>) {
+priv fn push_lane_op_decls(m: BirModule, cpu: CpuBuild, ty: u32, kind: LaneOpKind, mut set: Vec<EmitRow>) {
+    let target = cpu.target
+    let isa = fn_simd_isa(cpu.isa, cpu.features)
     let Option.Some(parts) = lane_emit_parts(m, ty) else { return }
     let t = parts.lane_text
     let w = parts.width.to_u64()
     let vt = lane_ty_text("<", ">", t, parts.width)
     match kind {
-        .Fma => if parts.scalar is .F16 && !target_has_f16_fma(target, attrs, w * 2u64) {
+        .Fma => if parts.scalar is .F16 && !target_has_f16_fma(target, cpu.attrs, w * 2u64) {
             if target_cpu(target).widens_f16 {
                 set.push(c_decl("__extendhfsf2", "declare float @__extendhfsf2(i32) nounwind readnone"))
             }
@@ -938,7 +940,7 @@ priv fn push_lane_op_decls(m: BirModule, target: LlvmTarget, isa: SimdIsa, dotpr
             let name = "llvm.ctpop.v${w}${t}"
             set.push(c_decl(name, "declare $vt @$name($vt) nounwind readnone"))
         }
-        LaneOpKind.UDot | LaneOpKind.SDot => if dotprod && target_is_arm64(target) {
+        LaneOpKind.UDot | LaneOpKind.SDot => if target_has_dotprod(target, cpu.attrs) && target_is_arm64(target) {
             if kind is LaneOpKind.UDot {
                 set.push(c_decl("llvm.aarch64.neon.udot.v4i32.v16i8", "declare <4 x i32> @llvm.aarch64.neon.udot.v4i32.v16i8(<4 x i32>, <16 x i8>, <16 x i8>) nounwind readnone"))
             } else {

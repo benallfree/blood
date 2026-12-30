@@ -8,16 +8,16 @@
 namespace compiler;
 
 /// The SHA-512 instructions `target` has under the build's CPU settings.
-priv fn target_sha512(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs) -> Option<CpuRoutine> {
-    let sha512 = target_hooks(target).cpu.sha512
-    sha512(target, isa, attrs).clone()
+priv fn target_sha512(cpu: CpuBuild) -> Option<CpuRoutine> {
+    let sha512 = target_hooks(cpu.target).cpu.sha512
+    sha512(cpu).clone()
 }
 
 /// Adds the declarations that the hardware version shares with other operations to `set`.
-pub fn push_sha512_decls(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs, mut set: Vec<EmitRow>) {
-    let .Some(hardware) = target_sha512(target, isa, attrs) else { return }
+pub fn push_sha512_decls(cpu: CpuBuild, mut set: Vec<EmitRow>) {
+    let .Some(hardware) = target_sha512(cpu) else { return }
     let declare = hardware.declare
-    declare(target, isa, attrs, mut set)
+    declare(cpu, mut set)
 }
 
 /// Emits `BirOp.CryptoSha512Blocks`: bounds-checks `state.len >= 8`, then runs the complete 128-byte
@@ -25,10 +25,10 @@ pub fn push_sha512_decls(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs
 pub fn emit_crypto_sha512_blocks(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut memo: EmitMemo, dst_ok: u32, state: BirPlace, blocks: u32, bounds: Bounds) fails { BodyGap } {
     let (sp, n) = emit_sha_blocks_prep(mut out, mut fe, c, m, mut memo, ShaBlocksPrepSpec { state, blocks, bounds, pfx: "s5", shift: 7, min_state: 8 })?
     let rr = reg_ssa(fe, dst_ok)
-    let hardware: Option<CpuRoutine> = if fe.monotonic_contracts { .None } else { target_sha512(c.target, c.simd_isa, c.target_attrs) }
+    let hardware: Option<CpuRoutine> = if fe.monotonic_contracts { .None } else { target_sha512(c.build_cpu()) }
     let .Some(h) = hardware else { emit_ir1(mut out, fe, "  ~0 = or i1 false, false\n", n, rr); return }
     let define = h.define
-    define(c.target, c.simd_isa, c.target_attrs, mut fe.traps)
+    define(c.build_cpu(), mut fe.traps)
     if h.asks_cpu {
         emit_ir3(mut out, fe, "  ~0 = call fastcc i1 ~2(ptr ~1, ptr %s5_bp_~n, i64 %s5_nb_~n)\n", n, rr, sp, h.function)
     } else {

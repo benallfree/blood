@@ -6,29 +6,29 @@ priv fn sha256_uses_avx2(isa: SimdIsa, attrs: TargetCpuAttrs) -> bool {
     (isa is .X86Avx2 || isa is .X86Avx512Bw) && eval_x86_crypto(attrs).avx2
 }
 
-pub fn x64_sha256(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs) -> Option<CpuRoutine> {
-    if eval_x86_crypto(attrs).sha256 {
+pub fn x64_sha256(cpu: CpuBuild) -> Option<CpuRoutine> {
+    if eval_x86_crypto(cpu.attrs).sha256 {
         return .Some(CpuRoutine { function: "@__blood_sha256_dispatch", asks_cpu: false, declare: declare_sha256_x86_dispatch, define: no_definitions })
     }
-    if !sha256_uses_avx2(isa, attrs) { return .None }
+    if !sha256_uses_avx2(cpu.isa, cpu.attrs) { return .None }
     .Some(CpuRoutine { function: "@__blood_sha256_avx2", asks_cpu: false, declare: declare_sha256_avx2, define: no_definitions })
 }
 
-priv fn declare_sha256_avx2(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs, mut set: Vec<EmitRow>) {
-    push_sha256_scalar_decls(target_ptr_width(target), mut set)
+priv fn declare_sha256_avx2(cpu: CpuBuild, mut set: Vec<EmitRow>) {
+    push_sha256_scalar_decls(target_ptr_width(cpu.target), mut set)
     set.push(c_decl("llvm.bswap.v4i32", DECL_BSWAP_V4I32))
     set.push(text_def_row("@__blood_sha256_avx2", sha256_avx2_ir(), true))
 }
 
-priv fn declare_sha256_x86_dispatch(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs, mut set: Vec<EmitRow>) {
-    let avx2 = sha256_uses_avx2(isa, attrs)
-    push_sha256_scalar_decls(target_ptr_width(target), mut set)
+priv fn declare_sha256_x86_dispatch(cpu: CpuBuild, mut set: Vec<EmitRow>) {
+    let avx2 = sha256_uses_avx2(cpu.isa, cpu.attrs)
+    push_sha256_scalar_decls(target_ptr_width(cpu.target), mut set)
     set.push(c_decl("llvm.bswap.v4i32", DECL_BSWAP_V4I32))
     set.push(c_decl("llvm.x86.sha256rnds2", "declare <4 x i32> @llvm.x86.sha256rnds2(<4 x i32>, <4 x i32>, <4 x i32>) nounwind readnone"))
     set.push(c_decl("llvm.x86.sha256msg1", "declare <4 x i32> @llvm.x86.sha256msg1(<4 x i32>, <4 x i32>) nounwind readnone"))
     set.push(c_decl("llvm.x86.sha256msg2", "declare <4 x i32> @llvm.x86.sha256msg2(<4 x i32>, <4 x i32>) nounwind readnone"))
     set.push(global_row("@__blood_cpuid_shani", "@__blood_cpuid_shani = internal global i8 0, align 1\n", true))
-    set.push(target_feature_attr_row("#2", "+sha,+ssse3,+sse4.1", attrs))
+    set.push(target_feature_attr_row("#2", "+sha,+ssse3,+sse4.1", cpu.attrs))
     if avx2 { set.push(text_def_row("@__blood_sha256_avx2", sha256_avx2_ir(), true)) }
     let sw_sym = if avx2 { "@__blood_sha256_avx2" } else { "@__blood_sha256_scalar" }
     set.push(text_def_row("@__blood_sha256_shani", sha256_shani_ir(), true))

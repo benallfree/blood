@@ -3,7 +3,7 @@ namespace compiler;
 
 priv fn sha256_avx2_probe_rows(isa: SimdIsa) -> Vec<EmitRow> {
     let rows: Vec<EmitRow> = Vec.new()
-    push_sha256_decls(LlvmTarget.X86_64Linux, isa, TargetCpuAttrs {}, mut rows)
+    push_sha256_decls(CpuBuild { target: LlvmTarget.X86_64Linux, isa: isa, attrs: TargetCpuAttrs {} }, mut rows)
     rows
 }
 

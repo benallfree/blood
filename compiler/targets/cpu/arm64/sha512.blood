@@ -17,15 +17,15 @@ priv const LLVM_SHA512_K: [u64; 80] = [
 ]
 
 /// For systems whose CPUs all have the instructions, as every Mac with Apple silicon does.
-pub fn arm64_sha512_always(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs) -> Option<CpuRoutine> {
-    if isa is .NeonCrypto && eval_arm_crypto(attrs).sha512 { .Some(sha512_arm_direct()) } else { .None }
+pub fn arm64_sha512_always(cpu: CpuBuild) -> Option<CpuRoutine> {
+    if cpu.isa is .NeonCrypto && eval_arm_crypto(cpu.attrs).sha512 { .Some(sha512_arm_direct()) } else { .None }
 }
 
 /// For systems that a program can ask. `None` when this one has no answer.
-pub fn arm64_sha512_probed(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs) -> Option<CpuRoutine> {
-    let crypto = eval_arm_crypto(attrs)
-    if !crypto.sha512 || isa is .Generic || target_arm_feature(target, .Sha512).is_none() { return .None }
-    if isa is .NeonCrypto && crypto.sha3 is .Enabled { return .Some(sha512_arm_direct()) }
+pub fn arm64_sha512_probed(cpu: CpuBuild) -> Option<CpuRoutine> {
+    let crypto = eval_arm_crypto(cpu.attrs)
+    if !crypto.sha512 || cpu.isa is .Generic || target_arm_feature(cpu.target, .Sha512).is_none() { return .None }
+    if cpu.isa is .NeonCrypto && crypto.sha3 is .Enabled { return .Some(sha512_arm_direct()) }
     .Some(CpuRoutine { function: "@__blood_try_sha512", asks_cpu: true, declare: declare_sha512_arm_probe, define: define_sha512_arm_probed })
 }
 
@@ -33,13 +33,13 @@ priv fn sha512_arm_direct() -> CpuRoutine {
     CpuRoutine { function: "@__blood_sha512_arm", asks_cpu: false, declare: no_declarations, define: define_sha512_arm }
 }
 
-priv fn declare_sha512_arm_probe(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs, mut set: Vec<EmitRow>) { push_arm_probe_c_function(target, .Sha512, mut set) }
+priv fn declare_sha512_arm_probe(cpu: CpuBuild, mut set: Vec<EmitRow>) { push_arm_probe_c_function(cpu.target, .Sha512, mut set) }
 
-priv fn define_sha512_arm(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs, mut traps: TrapSiteTable) { push_sha512_arm_helpers(attrs, mut traps) }
+priv fn define_sha512_arm(cpu: CpuBuild, mut traps: TrapSiteTable) { push_sha512_arm_helpers(cpu.attrs, mut traps) }
 
-priv fn define_sha512_arm_probed(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs, mut traps: TrapSiteTable) {
-    push_sha512_arm_helpers(attrs, mut traps)
-    let .Some(probe) = target_arm_feature(target, .Sha512) else { return }
+priv fn define_sha512_arm_probed(cpu: CpuBuild, mut traps: TrapSiteTable) {
+    push_sha512_arm_helpers(cpu.attrs, mut traps)
+    let .Some(probe) = target_arm_feature(cpu.target, .Sha512) else { return }
     traps.sites.push(probe.flag_row())
     traps.allocs.push(probe.function_row())
     traps.allocs.push(text_def_row("@__blood_try_sha512", sha_arm_dispatch_ir("sha512", probe.has_fn), true))

@@ -1,19 +1,19 @@
 /// Carry-less multiply with Arm's `pmull`, the other half of `FEAT_AES`.
 namespace compiler;
 
-pub fn arm64_clmul(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs) -> Option<ClmulInstructions> {
-    if isa is .Generic || !eval_arm_crypto(attrs).clmul { return .None }
-    if isa is .NeonCrypto {
+pub fn arm64_clmul(cpu: CpuBuild) -> Option<ClmulInstructions> {
+    if cpu.isa is .Generic || !eval_arm_crypto(cpu.attrs).clmul { return .None }
+    if cpu.isa is .NeonCrypto {
         let routine = CpuRoutine { function: "@__blood_clmul_u64_pmull", asks_cpu: false, declare: no_declarations, define: define_clmul_pmull }
         return .Some(.Call { routine, copies: .None })
     }
-    if target_arm_feature(target, .Pmull).is_none() { return .None }
+    if target_arm_feature(cpu.target, .Pmull).is_none() { return .None }
     let routine = CpuRoutine { function: "@__blood_clmul_u64_arm", asks_cpu: false, declare: declare_pmull_probe, define: define_clmul_pmull_probed }
     .Some(.Call { routine, copies: .None })
 }
 
 /// Declares the C function that a program asks about `pmull`.
-priv fn declare_pmull_probe(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs, mut set: Vec<EmitRow>) { push_arm_probe_c_function(target, .Pmull, mut set) }
+priv fn declare_pmull_probe(cpu: CpuBuild, mut set: Vec<EmitRow>) { push_arm_probe_c_function(cpu.target, .Pmull, mut set) }
 
 /// Declares `pmull` and the attributes of the functions that run it.
 priv fn push_pmull_decls(attrs: TargetCpuAttrs, mut traps: TrapSiteTable) {
@@ -21,14 +21,14 @@ priv fn push_pmull_decls(attrs: TargetCpuAttrs, mut traps: TrapSiteTable) {
     traps.sites.push(target_feature_attr_row("#3", "+aes", attrs))
 }
 
-priv fn define_clmul_pmull(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs, mut traps: TrapSiteTable) {
-    push_pmull_decls(attrs, mut traps)
+priv fn define_clmul_pmull(cpu: CpuBuild, mut traps: TrapSiteTable) {
+    push_pmull_decls(cpu.attrs, mut traps)
     traps.allocs.push(text_def_row("@__blood_clmul_u64_pmull", clmul_u64_pmull_ir(true), true))
 }
 
-priv fn define_clmul_pmull_probed(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs, mut traps: TrapSiteTable) {
-    let .Some(probe) = target_arm_feature(target, .Pmull) else { return }
-    push_pmull_decls(attrs, mut traps)
+priv fn define_clmul_pmull_probed(cpu: CpuBuild, mut traps: TrapSiteTable) {
+    let .Some(probe) = target_arm_feature(cpu.target, .Pmull) else { return }
+    push_pmull_decls(cpu.attrs, mut traps)
     traps.sites.push(probe.flag_row())
     traps.allocs.push(text_def_row("@__blood_clmul_u64_pmull", clmul_u64_pmull_ir(false), true))
     traps.allocs.push(clmul_software_row())

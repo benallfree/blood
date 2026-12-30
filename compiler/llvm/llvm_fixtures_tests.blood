@@ -272,7 +272,7 @@ pub fn row_lines(rows: Vec<EmitRow>) -> Vec<str> { [r.text[0..r.text.len - 1].cl
 
 pub fn module_metadata(debug: bool) -> ModuleMetadata { if debug { module_metadata_lines_at(LocateMode.Lines, "blood", "", 0) } else { module_metadata_at(0) } }
 pub fn push_metadata(mut out: str, md: ModuleMetadata) { push_rows_text(mut out, metadata_rows(md)) }
-pub fn collect_unit_c_decls(m: BirModule, target: LlvmTarget, ops: Vec<BirOp>, mut memo: EmitMemo) -> Vec<EmitRow> fails { BodyGap } { collect_unit_c_decls_isa(m, target, SimdIsa.Generic, false, TargetCpuAttrs {}, ops, mut memo, false)? }
+pub fn collect_unit_c_decls(m: BirModule, target: LlvmTarget, ops: Vec<BirOp>, mut memo: EmitMemo) -> Vec<EmitRow> fails { BodyGap } { collect_unit_c_decls_for(m, CpuBuild { target, attrs: TargetCpuAttrs {} }, ops, ops.len(), mut memo, false)? }
 pub fn unit_input_with_leaves(input: UnitInput, leaves: Vec<UnitLeaf>) -> UnitInput { UnitInput { leaves: leaves.clone(), ..input.clone() } }
 
 pub fn emit_struct_typedefs(mut out: str, m: BirModule, mut memo: EmitMemo) {

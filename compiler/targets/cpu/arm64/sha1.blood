@@ -6,23 +6,23 @@ namespace compiler;
 priv const LLVM_SHA1_K: [u32; 4] = [0x5A82_7999, 0x6ED9_EBA1, 0x8F1B_BCDC, 0xCA62_C1D6]
 
 /// For systems whose CPUs all have the instructions.
-pub fn arm64_sha1_always(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs) -> Option<CpuRoutine> {
-    if !(isa is .NeonCrypto) || !eval_arm_crypto(attrs).sha1 { return .None }
+pub fn arm64_sha1_always(cpu: CpuBuild) -> Option<CpuRoutine> {
+    if !(cpu.isa is .NeonCrypto) || !eval_arm_crypto(cpu.attrs).sha1 { return .None }
     .Some(CpuRoutine { function: "@__blood_sha1_arm", asks_cpu: false, declare: declare_sha1_arm, define: no_definitions })
 }
 
 /// For systems that a program can ask. `None` when this one has no answer.
-pub fn arm64_sha1_probed(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs) -> Option<CpuRoutine> {
-    if isa is .Generic || !eval_arm_crypto(attrs).sha1 || target_arm_feature(target, .Sha1).is_none() { return .None }
+pub fn arm64_sha1_probed(cpu: CpuBuild) -> Option<CpuRoutine> {
+    if cpu.isa is .Generic || !eval_arm_crypto(cpu.attrs).sha1 || target_arm_feature(cpu.target, .Sha1).is_none() { return .None }
     .Some(CpuRoutine { function: "@__blood_try_sha1", asks_cpu: true, declare: declare_sha1_arm_probed, define: no_definitions })
 }
 
-priv fn declare_sha1_arm(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs, mut set: Vec<EmitRow>) { push_sha1_arm_decls(attrs, mut set) }
+priv fn declare_sha1_arm(cpu: CpuBuild, mut set: Vec<EmitRow>) { push_sha1_arm_decls(cpu.attrs, mut set) }
 
-priv fn declare_sha1_arm_probed(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs, mut set: Vec<EmitRow>) {
-    let .Some(probe) = target_arm_feature(target, .Sha1) else { return }
-    push_c_decls(mut set, [probe.c_function.clone()], target)
-    push_sha1_arm_decls(attrs, mut set)
+priv fn declare_sha1_arm_probed(cpu: CpuBuild, mut set: Vec<EmitRow>) {
+    let .Some(probe) = target_arm_feature(cpu.target, .Sha1) else { return }
+    push_c_decls(mut set, [probe.c_function.clone()], cpu.target)
+    push_sha1_arm_decls(cpu.attrs, mut set)
     set.push(probe.flag_row())
     set.push(probe.function_row())
     set.push(text_def_row("@__blood_try_sha1", sha_arm_dispatch_ir("sha1", probe.has_fn), true))

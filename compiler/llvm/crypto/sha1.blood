@@ -28,17 +28,17 @@ priv fn emit_sha_blocks_direct(mut out: str, fe: FnEmitter, pfx: str, n: u64, sy
 }
 
 /// The SHA-1 instructions `target` has under the build's CPU settings.
-priv fn target_sha1(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs) -> Option<CpuRoutine> {
-    let sha1 = target_hooks(target).cpu.sha1
-    sha1(target, isa, attrs).clone()
+priv fn target_sha1(cpu: CpuBuild) -> Option<CpuRoutine> {
+    let sha1 = target_hooks(cpu.target).cpu.sha1
+    sha1(cpu).clone()
 }
 
 /// Adds the hardware version's functions and declarations to `set`, which drops the ones that other
 /// crypto operations added.
-pub fn push_sha1_decls(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs, mut set: Vec<EmitRow>) {
-    let .Some(hardware) = target_sha1(target, isa, attrs) else { return }
+pub fn push_sha1_decls(cpu: CpuBuild, mut set: Vec<EmitRow>) {
+    let .Some(hardware) = target_sha1(cpu) else { return }
     let declare = hardware.declare
-    declare(target, isa, attrs, mut set)
+    declare(cpu, mut set)
 }
 
 /// Emits `BirOp.CryptoSha1Blocks`: bounds-checks `state.len >= 5`, then runs the complete 64-byte
@@ -46,7 +46,7 @@ pub fn push_sha1_decls(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs, 
 pub fn emit_crypto_sha1_blocks(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut memo: EmitMemo, dst_ok: u32, state: BirPlace, blocks: u32, bounds: Bounds) fails { BodyGap } {
     let (sp, n) = emit_sha_blocks_prep(mut out, mut fe, c, m, mut memo, ShaBlocksPrepSpec { state, blocks, bounds, pfx: "s1", shift: 6, min_state: 5 })?
     let rr = reg_ssa(fe, dst_ok)
-    let hardware: Option<CpuRoutine> = if fe.monotonic_contracts { .None } else { target_sha1(c.target, c.simd_isa, c.target_attrs) }
+    let hardware: Option<CpuRoutine> = if fe.monotonic_contracts { .None } else { target_sha1(c.build_cpu()) }
     match hardware {
         .None => emit_ir1(mut out, fe, "  ~0 = or i1 false, false\n", n, rr)
         .Some(h) => if h.asks_cpu {
