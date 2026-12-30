@@ -15,11 +15,12 @@
 # Logs and results are in target/fork-tests/. A second run at the same commit skips finished parts.
 # Failures listed in tools/fork-known-failures.tsv are reported apart from new ones.
 #
-# Environment: BLOOD (the binary, default `blood`), BLOOD_JOBS (default 4), FORK_TESTS_PART (test
-# files in one part, default 40).
+# Environment: BLOOD (the binary, default `blood`), BLOOD_JOBS (default 8), FORK_TESTS_PART (test
+# files in one part, default 80).
 #
 # Exit status: 0 no new failure, 1 new failures, 2 the run did not finish or could not start.
 set -eu
+# This is for sorting here. run_blood gives the tests a UTF-8 locale, because some count characters.
 LC_ALL=C
 export LC_ALL
 
@@ -70,7 +71,7 @@ base=${2:-}
 cd "$root"
 blood=${BLOOD:-blood}
 command -v "$blood" >/dev/null || die "no $blood in PATH"
-export BLOOD_TOOLCHAIN=local BLOOD_JOBS="${BLOOD_JOBS:-4}"
+export BLOOD_TOOLCHAIN=local BLOOD_JOBS="${BLOOD_JOBS:-8}"
 commit=$(git rev-parse HEAD)
 mkdir -p "$state"
 old=$(cat "$pidfile" 2>/dev/null || :)
@@ -120,7 +121,7 @@ run_blood() {
     log=$1
     shift
     perl -e '$SIG{$_} = "DEFAULT" for qw(HUP INT QUIT); exec @ARGV or die "$ARGV[0]: $!\n"' \
-        nice -n 10 "$blood" "$@" > "$log" 2>&1 < /dev/null &
+        env LC_ALL=en_US.UTF-8 nice -n 10 "$blood" "$@" > "$log" 2>&1 < /dev/null &
     job=$!
     rc=0
     wait "$job" || rc=$?
@@ -227,7 +228,7 @@ fi | sort -u > "$dir/files.txt"
 
 # Parts: one per compiler folder, package or app, cut into pieces.
 rm -f "$dir"/*.files
-awk -v dir="$dir" -v max="${FORK_TESTS_PART:-40}" '
+awk -v dir="$dir" -v max="${FORK_TESTS_PART:-80}" '
     {
         n = split($0, p, "/")
         key = p[1]
