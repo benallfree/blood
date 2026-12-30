@@ -6,7 +6,7 @@
 namespace compiler;
 
 /// One change to a register, made once after reset.
-@derive(Copy)
+@derive(std.Eq, bind.Pack, Copy)
 pub enum RegisterChange {
     /// Store `value`.
     Set { to: u32, value: u32 }
@@ -21,7 +21,7 @@ pub enum RegisterChange {
 }
 
 /// `change`, on silicon revisions `from..=to`.
-@derive(Copy)
+@derive(std.Eq, bind.Pack, Copy)
 pub struct StartupWrite {
     pub change: RegisterChange
     pub from: u32 = 0
@@ -30,7 +30,7 @@ pub struct StartupWrite {
 
 /// Where a chip whose factory registers were left blank has its revision instead: `mask` of the word
 /// at `at`, moved right by `shift`, when the word at `when_blank` has every bit set.
-@derive(Copy)
+@derive(std.Eq, bind.Pack, Copy)
 pub struct BlankRevision {
     pub when_blank: u32
     pub at: u32
@@ -39,16 +39,25 @@ pub struct BlankRevision {
 }
 
 /// The address of the word with a chip's silicon revision.
-@derive(Copy)
+@derive(std.Eq, bind.Pack, Copy)
 pub struct ChipRevision {
     pub at: u32
     pub blank: Option<BlankRevision>
 }
 
 /// What a chip needs after reset, in order.
+@derive(std.Eq, bind.Pack)
 pub struct ChipStartup {
     pub revision: ChipRevision
     pub writes: Vec<StartupWrite>
+}
+
+/// A chip that a package describes. It goes to the two places that depend on the chip, the runtime
+/// and the link, because a [[TargetSpec]] can only name the chips built into the compiler.
+@derive(std.Eq, bind.Pack)
+pub struct ChipDescription {
+    pub chip: TargetChip
+    pub startup: Option<ChipStartup>
 }
 
 @derive(Copy)

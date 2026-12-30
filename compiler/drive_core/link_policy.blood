@@ -103,6 +103,8 @@ pub struct LinkInputs {
     /// Optional resolved Windows PE resource metadata for the entry package (`None` keeps the
     /// default compiler metadata and embeds no icon).
     pub win_res: Option<WinResMeta> = .None
+    /// The microcontroller a package describes, for a target that names none of its own.
+    pub chip: Option<compiler.ChipDescription> = .None
 }
 
 /// Whether `target` emits Mach-O (`compiler.ObjFormat.MachO`), whose `ld64` strips dead code with

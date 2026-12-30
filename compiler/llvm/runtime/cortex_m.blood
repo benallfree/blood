@@ -18,14 +18,19 @@ pub fn cortex_m_rt_ir(rt: RtInput) -> str fails { BodyGap } {
     let .Some(spec) = target_from_name_or_triple(rt.target.trim()) else {
         fail BodyGap { reason: "unknown bare-metal target ${rt.target}" }
     }
-    let .Some(chip) = spec.definition().chip else {
-        fail BodyGap { reason: "${rt.target} has no chip memory map" }
+    let described: ChipDescription = match rt.chip {
+        .Some(found) => found.clone(),
+        .None => ChipDescription {
+            chip: spec.definition().chip ?? fail BodyGap { reason: "no package describes the chip of ${rt.target}" },
+            startup: match spec.hooks().chip_startup { .Some(startup) => .Some(startup()), .None => .None },
+        },
     }
+    let chip = described.chip
     let out = freestanding_rt_ir(rt, spec.llvm_target(), cortex_m_page_source())?
     push_cortex_m_startup(mut out, chip)
     push_register_access(mut out)
-    push_chip_init(mut out, match spec.hooks().chip_startup {
-        .Some(startup) => startup(),
+    push_chip_init(mut out, match described.startup {
+        .Some(startup) => startup.clone(),
         .None => ChipStartup { revision: ChipRevision { at: chip.flash_origin, blank: .None }, writes: [] },
     })
     push_aeabi_memory(mut out)

@@ -45,7 +45,7 @@ pub struct TargetSystem {
 
 /// The chip layer: the memory and interrupts of a microcontroller, and what its files need. The
 /// linker script, the vector table and the UF2 file are made from it.
-@derive(std.Eq, std.Show, Copy)
+@derive(std.Eq, std.Show, bind.Pack, Copy)
 pub struct TargetChip {
     /// First flash address; the vector table goes here and the core reads it at reset.
     pub flash_origin: u32,
@@ -72,8 +72,9 @@ pub struct TargetDefinition {
     pub triple: str,
     pub cpu: TargetCpu,
     pub system: TargetSystem,
-    /// The microcontroller the image is for, or `None` when an operating system or WebAssembly host
-    /// loads it.
+    /// The microcontroller the image is for. `None` when an operating system or WebAssembly host
+    /// loads it, and for the Cortex-M4 targets whose chip comes from a package
+    /// ([[ChipDescription]]).
     pub chip: Option<TargetChip>,
     pub c_abi: CAbi,
     pub c_narrow_int_ext: CNarrowIntExt,

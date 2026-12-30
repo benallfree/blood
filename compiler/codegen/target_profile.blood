@@ -184,7 +184,8 @@ pub fn compiler.apple_triple_floor(t: LlvmTarget) -> Option<AppleVersion> {
     triple_os_version(parts[2])
 }
 
-/// A native, WebAssembly or microcontroller build target: the canonical index into `TARGET_PROFILES`.
+/// A native, WebAssembly or microcontroller build target. Every one but the last two is a row of
+/// `TARGET_PROFILES`, in the same order.
 @derive(std.Eq, std.Ord, std.Hash, std.Show, bind.Pack, Copy)
 pub enum LlvmTarget {
     Aarch64MacOs,
@@ -212,6 +213,10 @@ pub enum LlvmTarget {
     Nrf52832,
     Nrf52833,
     Nrf52840,
+    /// A Cortex-M4 whose chip a package describes, without and with a floating-point unit. Not in
+    /// `TARGET_PROFILES`, because neither builds an image without that package.
+    CortexM4,
+    CortexM4F,
 }
 
 /// The instruction set a target's emitted code runs on.
@@ -570,7 +575,7 @@ pub enum Nrf52Chip { Nrf52805, Nrf52810, Nrf52811, Nrf52820, Nrf52832, Nrf52833,
 
 /// Closed, valid-by-construction compilation target.
 /// Exact cardinality: 2 macOS + 9 Apple app + 4 Linux + 2 Windows + 1 Android + 2 Wasm32
-/// + 7 nRF52 = 27.
+/// + 7 nRF52 + 2 Cortex-M4 for chips from packages = 29.
 @derive(std.Eq, std.Ord, std.Show, bind.Pack, Copy)
 pub enum TargetSpec {
     Darwin(DarwinTarget),
@@ -579,11 +584,13 @@ pub enum TargetSpec {
     Android,
     Wasm32(WasmEnv),
     Nrf52(Nrf52Chip),
+    /// A Cortex-M4 whose chip a package describes ([[ChipDescription]]).
+    CortexM4 { fpu: bool },
 }
 
 impl std.Hash for TargetSpec {
     fn hash(s: TargetSpec) -> u64 {
-        // Hash the flat (llvm_target, env) pair so all 27 targets stay distinct.
+        // Hash the flat (llvm_target, env) pair so all 29 targets stay distinct.
         std.Hash.hash((s.llvm_target(), s.env()))
     }
 }
@@ -628,6 +635,8 @@ pub fn TargetSpec.from_llvm(t: LlvmTarget) -> TargetSpec {
         .Nrf52832 => .Nrf52(.Nrf52832),
         .Nrf52833 => .Nrf52(.Nrf52833),
         .Nrf52840 => .Nrf52(.Nrf52840),
+        .CortexM4 => .CortexM4 { fpu: false },
+        .CortexM4F => .CortexM4 { fpu: true },
     }
 }
 
@@ -686,6 +695,35 @@ priv fn triple_vendor_is_distro(part: str) -> bool {
     if triple_os_with_unknown(part) is .Some(_) { return false }
     if triple_env_named(part) is .Some(_) { return false }
     part != "simulator" && part != "macabi"
+}
+
+/// Whether a package may call a target `name`: a lowercase letter, then lowercase letters, digits or
+/// `_`, and no word a triple already gives a meaning. The name becomes a triple's vendor field.
+pub fn compiler.chip_name_ok(name: str) -> bool { name != "none" && triple_vendor_is_distro(name) }
+
+/// The vendor field of the Cortex-M4 triple `name` and whether the chip has a floating-point unit,
+/// or `None` for any other text.
+priv fn cortex_m4_triple(name: str) -> Option<(str, bool)> {
+    let parts = name.split("-")
+    if parts.len() != 4 || parts[0] != "thumbv7em" || parts[2] != "none" { return .None }
+    if parts[1] != "unknown" && !chip_name_ok(parts[1]) { return .None }
+    if parts[3] == "eabihf" { .Some((parts[1].clone(), true)) }
+    else if parts[3] == "eabi" { .Some((parts[1].clone(), false)) }
+    else { .None }
+}
+
+/// The triple of the Cortex-M4 target a package calls `name`.
+pub fn compiler.cortex_m4_chip_triple(name: str, fpu: bool) -> str {
+    "thumbv7em-$name-none-${if fpu { "eabihf" } else { "eabi" }}"
+}
+
+/// The chip that `triple` names and only a package can describe, or `None` when the compiler has
+/// the target itself or the triple names no chip.
+pub fn compiler.packaged_chip_name(triple: str) -> Option<str> {
+    let text = triple.trim()
+    if triple_shortcut(text) is .Some(_) { return .None }
+    let .Some((name, _)) = cortex_m4_triple(text) else { return .None }
+    if name == "unknown" { .None } else { .Some(name) }
 }
 
 priv fn triple_arch_named(part: str) -> Option<TargetArch> {
@@ -863,6 +901,7 @@ priv fn parse_triple_checked(name: str) -> Result<TargetSpec, AppleTripleRejecti
     if triple_shortcut(name) is .Some(value) {
         return .Ok(TargetSpec.from_llvm(value))
     }
+    if cortex_m4_triple(name) is .Some((_, fpu)) { return .Ok(.CortexM4 { fpu }) }
     let parts: Vec<str> = name.split("-")
     let n: u64 = parts.len()
     if n < 2 || n > 4 { return .Err(.Unrecognized) }

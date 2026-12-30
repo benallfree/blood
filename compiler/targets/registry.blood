@@ -33,6 +33,8 @@ pub fn TargetSpec.definition(s: TargetSpec) -> TargetDefinition {
         .Nrf52(.Nrf52832) => TARGET_NRF52832,
         .Nrf52(.Nrf52833) => TARGET_NRF52833,
         .Nrf52(.Nrf52840) => TARGET_NRF52840,
+        .CortexM4 { fpu: false } => TARGET_CORTEX_M4,
+        .CortexM4 { fpu: true } => TARGET_CORTEX_M4F,
     }
 }
 
@@ -51,5 +53,6 @@ pub fn TargetSpec.hooks(s: TargetSpec) -> TargetHooks {
         .Wasm32(.Freestanding) => wasm32_unknown_hooks(),
         .Wasm32(.WasiP1) => wasm32_wasi_hooks(),
         .Nrf52(chip) => nrf52_hooks(chip),
+        .CortexM4 => cortex_m_hooks(.None),
     }
 }

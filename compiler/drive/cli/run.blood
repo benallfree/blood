@@ -1793,7 +1793,7 @@ priv fn run_workspace_resolve(
         CheckoutRootMismatch { text, .. } => return cli_usage_refusal(text, inv.format)
     }
     let start = cli_build_launch_dir(mut disk, root)
-    let resolved_cmd = match qv2_resolve_build_cmd(mut disk, root, probe_cmd, start, "run") {
+    let resolved_cmd = match qv2_resolve_build_cmd(mut disk, root, probe_cmd, start, "run", pkg_auto_fetch_policy(probe_inv, false)) {
         Result.Ok { value } => value
         Result.Err { error } => return cli_usage_refusal(error, inv.format)
     }

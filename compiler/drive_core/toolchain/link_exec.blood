@@ -840,7 +840,13 @@ priv fn link_objects_staged(
     let wasm = fmt is compiler.ObjFormat.Wasm
     let apple = fmt is compiler.ObjFormat.MachO
     let elf = fmt is compiler.ObjFormat.Elf
-    let chip = target.spec.definition().chip
+    let chip: Option<compiler.TargetChip> = match inputs.chip {
+        .Some(described) => .Some(described.chip)
+        .None => target.spec.definition().chip
+    }
+    if chip is .None && fmt is compiler.ObjFormat.BareElf {
+        fail LinkFault.Cc { at: "link ${plan.out_path}", exit: 1u32, stderr: "no package describes the chip of this target" }
+    }
     let cc_prog = if wasm { link_wasm_ld_program() } else if chip is .Some(_) { link_bare_elf_ld_program() } else { link_cc_program(plan.kind, target, resolved_cc, plan.knobs.lto) }
     let is_clang = link_cc_is_clang(cc_prog)
     if apple {

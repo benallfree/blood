@@ -154,3 +154,60 @@ test "every nRF52 image links with its vector table first, and starts and comput
         assert chips == 7
     }
 }
+
+test "a chip from a package places the image, and is required" {
+    provide { std.os.Libc } {
+        let triple = compiler.cortex_m4_chip_triple("stm32f405", true)
+        let chip = compiler.TargetChip {
+            flash_origin: 0x0800_0000, flash_bytes: 0x10_0000, ram_origin: 0x2000_0000, ram_bytes: 0x2_0000,
+            irq_count: 82, has_fpu: true, uf2_family: .None,
+        }
+        let startup = compiler.ChipStartup {
+            revision: compiler.ChipRevision { at: 0x0800_0000, blank: .None },
+            writes: [compiler.StartupWrite { change: .Set { to: 0x4002_3830, value: 5 } }],
+        }
+        let input = compiler.RtInput {
+            target: triple.clone(), arena_capacity_bytes: 0, unchecked_bounds: false, mode: .Program,
+            chip: .Some(compiler.ChipDescription { chip, startup: .Some(startup) }),
+        }
+        let rt = compiler.unit_rt_ir(input)?
+        assert rt.contains("@__blood_vectors = hidden constant [98 x ptr]")
+        assert rt.contains("@__blood_reg_write(i32 1073887280, i32 5)")
+        let missing = try { let _ = compiler.unit_rt_ir(compiler.RtInput { chip: .None, ..input.clone() })?; "" } catch { compiler.BodyGap { reason } => reason }
+        assert missing.contains("no package describes the chip")
+        assert blood.drive_core.bare_elf_linker_script(chip).contains("ORIGIN = flash_start")
+
+        let cc = blood.drive_core.cc_program()
+        if !blood.drive_core.link_cc_is_clang(cc) || !bare_metal_has(blood.drive_core.link_bare_elf_ld_program()) { return }
+        let target = blood.drive_core.Target.parse(triple)?
+        let .Some(cpu) = target.spec.default_cpu_flag() else { fail NotFound {} }
+        let dir = blood.drive_core.scratch_work_dir("blood-package-chip")?
+        defer { std.os.remove_all(dir) ?? () }
+        let objects: Vec<str> = []
+        for (name, ir) in [("rt", rt), ("main", "target triple = \"$triple\"\n$BARE_METAL_MAIN")] {
+            emit_write_exclusive("$dir/$name.ll", ir)?
+            let out = bare_metal_run([
+                cc.clone(), "-c", "--target=$triple", cpu.clone(), "-O2", "-Wno-override-module",
+                "-ffunction-sections", "-fdata-sections", "$dir/$name.ll", "-o", "$dir/$name.o",
+            ])?
+            assert out.stderr == ""
+            objects.push("$dir/$name.o")
+        }
+        let elf = "$dir/image.elf"
+        let plan = blood.drive_core.LinkPlan { objects, out_path: elf.clone(), target }
+        let inputs = blood.drive_core.LinkInputs { chip: input.chip.clone() }
+        let _ = blood.drive_core.link_objects_with(plan, inputs, cc)?
+        let raw = std.bytes.Bytes.new()
+        std.os.read_file(elf, mut raw)?
+        let .Some(loads) = binfmt.elf32_loads(raw.view_of()) else { fail NotFound {} }
+        assert loads[0].address == 0x0800_0000
+        let without: Option<blood.drive_core.LinkReceipt> = try blood.drive_core.link_objects(plan, cc)
+        assert without is .None
+        if !bare_metal_has("qemu-system-arm") { return }
+        let ran = bare_metal_run([
+            "qemu-system-arm", "-M", "netduinoplus2", "-display", "none", "-monitor", "none", "-serial", "none",
+            "-semihosting", "-kernel", elf,
+        ])?
+        assert ran.status == std.sys.Exit.Code { code: 0 }
+    }
+}

@@ -2201,13 +2201,18 @@ priv fn pkg_rel_to_src(src: str, path: str) -> str {
 /// production modules under `src` in a batch named after it, and — when `walked` contains any
 /// file matching [[is_test_file_path]] — splits those files into an inferred `[.Test, .Leaf]`
 /// batch so ordinary builds and external consumers skip them while test/check/lint loads stage
-/// them (and packages with zero test files never fail `NamesNothing`).
+/// them (and packages with zero test files never fail `NamesNothing`). A package that only describes
+/// targets needs no source, so without any it gets no batch.
 priv fn pkg_plan(f: PkgFound, base: str, walked: [str]) -> ManifestPlan {
     let src = pkg_src(f.dir, f.manifest.src)
     let roots: Vec<str> = [src.clone()]
     let name = pkg_manifest_name(f.dir)
     let plan = ManifestPlan { name, roots }
     plan.unloaded = pkg_specs(base, f.manifest.unloaded)
+    if f.manifest.batches.len() == 0 && f.manifest.targets.len() > 0 {
+        let has_source: bool = for p in walked { if src == "" || p.starts_with("$src/") { break true } } else { false }
+        if !has_source { return plan }
+    }
     if f.manifest.batches.len() == 0 {
         let spec: str = if src == "" { "*" } else { "$src/" }
         let test_paths: Vec<str> = []

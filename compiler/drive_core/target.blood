@@ -211,5 +211,5 @@ pub fn supported_target_names() -> Vec<str> {
 /// Diagnostic text for an unrecognized `--target` spelling, naming the rejected value and
 /// every short name from `compiler.TARGET_PROFILES`.
 pub fn unrecognized_target_message(text: str) -> str {
-    "unrecognized target '$text'\nsupported: ${std.text.join(supported_target_names(), ", ")} (or an LLVM triple such as x86_64-unknown-linux-musl)"
+    "unrecognized target '$text'\nsupported: ${std.text.join(supported_target_names(), ", ")} (or an LLVM triple such as x86_64-unknown-linux-musl, or a target that a package in this project describes)"
 }

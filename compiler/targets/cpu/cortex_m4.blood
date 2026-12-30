@@ -3,17 +3,21 @@ namespace compiler;
 
 pub const CPU_CORTEX_M4: TargetCpu = TargetCpu { arch: .Thumbv7em, ptr_width: .B32, endian: .Little }
 
-/// A target for `chip`, a microcontroller with this core and no operating system. A core with the
-/// floating-point unit passes `f32` in its registers.
+/// A target for `chip`, a microcontroller with this core and no operating system.
 pub fn cortex_m4_target(target: LlvmTarget, move name: str, move triple: str, chip: TargetChip) -> TargetDefinition {
+    TargetDefinition { name: .Some(name), chip: .Some(chip), ..cortex_m4_core(target, move triple, chip.has_fpu) }
+}
+
+/// This core with no chip named. One with the floating-point unit passes `f32` in its registers.
+pub fn cortex_m4_core(target: LlvmTarget, move triple: str, fpu: bool) -> TargetDefinition {
     TargetDefinition {
-        target, name: .Some(name), triple,
+        target, name: .None, triple,
         cpu: CPU_CORTEX_M4,
-        system: if chip.has_fpu { SYSTEM_BARE_METAL_HARD_FLOAT } else { SYSTEM_BARE_METAL },
-        chip: .Some(chip),
+        system: if fpu { SYSTEM_BARE_METAL_HARD_FLOAT } else { SYSTEM_BARE_METAL },
+        chip: .None,
         c_abi: .Aapcs32, c_narrow_int_ext: .SignZeroExt, c_bool_ext: .ZeroExt,
         data_layout: "e-m:e-p:32:32-Fi8-i64:64-v128:64:128-a:0:32-n32-S64",
-        cpu_flag: .Some(if chip.has_fpu { "-mcpu=cortex-m4" } else { "-mcpu=cortex-m4+nofp" }),
+        cpu_flag: .Some(if fpu { "-mcpu=cortex-m4" } else { "-mcpu=cortex-m4+nofp" }),
         crash_layout: .None,
         setjmp: SETJMP_UNIX,
         create_new_open_flags: .None,

@@ -1443,6 +1443,7 @@ fn qv2_artifacts(
                 why => fail HostRefusal { text: "${root.name}: ${qv2_query_fault_text(why)}" }
             }
             let library_prog = qv2_target_program(prog, env.shape.kind)
+            library_prog.chip = root.native.inputs.chip.clone()
             if release_dbg_warning(link, library_prog, .EmitIr) is .Some(warning) { product.warnings.push(warning) }
             blood.drive_core.advance_span(mut prof, mut phase, .ReleaseForEmit)
             release_session_for_emit(mut cs, mut link)
@@ -1515,6 +1516,7 @@ fn qv2_artifacts(
         let prog = try { cs.closed_with_link(root.product, link)? } catch {
             why => fail HostRefusal { text: "${root.name}: ${qv2_query_fault_text(why)}" }
         }
+        prog.chip = root.native.inputs.chip.clone()
         if !dev && release_dbg_warning(link, prog, .Build) is .Some(warning) { product.warnings.push(warning) }
         blood.drive_core.advance_span(mut prof, mut phase, .ProductPrep)
         let state = try { qv2_state_abi(prog, env.shape.state)? } catch {

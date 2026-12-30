@@ -1,0 +1,225 @@
+/// The `targets` field of a `Package { .. }`: microcontrollers a package describes, so that
+/// `--target` can name one the compiler doesn't have. A target is data. The compiler makes the
+/// vector table, start-up code, linker script and flash files from it and runs nothing of the
+/// package's.
+namespace blood.drive_core;
+
+/// One `Target { .. }` of a manifest.
+@derive(Eq, bind.Pack)
+pub struct PackageTarget {
+    /// The name `--target` takes.
+    pub name: str
+    pub description: compiler.ChipDescription
+}
+
+/// The LLVM triple of `t`, which has the chip's name as its vendor.
+pub fn PackageTarget.triple(t: PackageTarget) -> str {
+    compiler.cortex_m4_chip_triple(t.name, t.description.chip.has_fpu)
+}
+
+/// The vector table is aligned to 512 bytes, room for the 16 core exceptions and this many
+/// interrupts.
+priv const TARGET_MAX_INTERRUPTS: u32 = 112
+/// A flash image starts at a multiple of the vector table's alignment.
+priv const TARGET_FLASH_ALIGN: u32 = 512
+/// The most words one `CopyWords` may copy.
+priv const TARGET_MAX_COPY_WORDS: u32 = 1024
+
+@derive(Copy)
+priv struct TargetMemory { priv origin: u32, priv bytes: u32 }
+
+priv fn pkg_target_shape(tree: blood.Surface, id: blood.SurfaceExprId, field: str, want: str) -> ManifestError {
+    ManifestError.WrongShape { at: tree.exprs[id.index()].span, field: field.clone(), want: want.clone() }
+}
+
+/// A required number that fits in 32 bits.
+priv fn pkg_target_u32(tree: blood.Surface, id: blood.SurfaceExprId, fields: Vec<blood.SurfaceExprField>, tag: str, name: str) -> u32 fails { ManifestError } {
+    let value = pkg_need(tree, id, fields, tag, name)?
+    try { blood.resolve.data_u32(tree, value)? } catch {
+        _ => fail pkg_target_shape(tree, value, name, "a 32-bit number such as 1024 or 0x2000_0000")
+    }
+}
+
+/// The address of a register, a multiple of 4.
+priv fn pkg_target_word(tree: blood.Surface, id: blood.SurfaceExprId, fields: Vec<blood.SurfaceExprField>, tag: str, name: str) -> u32 fails { ManifestError } {
+    let at = pkg_target_u32(tree, id, fields, tag, name)?
+    if at % 4 != 0 { fail pkg_target_shape(tree, pkg_need(tree, id, fields, tag, name)?, name, "an address that is a multiple of 4") }
+    at
+}
+
+/// A distance to shift a 32-bit word.
+priv fn pkg_target_shift(tree: blood.Surface, id: blood.SurfaceExprId, fields: Vec<blood.SurfaceExprField>, tag: str) -> u32 fails { ManifestError } {
+    let shift = pkg_target_u32(tree, id, fields, tag, "shift")?
+    if shift > 31 { fail pkg_target_shape(tree, pkg_need(tree, id, fields, tag, "shift")?, "shift", "a number from 0 to 31") }
+    shift
+}
+
+/// A `Memory { origin, bytes }` that ends below 4 GiB.
+priv fn pkg_target_memory(tree: blood.Surface, id: blood.SurfaceExprId, fields: Vec<blood.SurfaceExprField>, name: str) -> TargetMemory fails { ManifestError } {
+    let value = pkg_need(tree, id, fields, "Target", name)?
+    let memory = pkg_fields(tree, value, "Memory", ["origin", "bytes"], .Some(name.clone()))?
+    let origin = pkg_target_u32(tree, value, memory, "Memory", "origin")?
+    let bytes = pkg_target_u32(tree, value, memory, "Memory", "bytes")?
+    if bytes < 1024 || origin % TARGET_FLASH_ALIGN != 0 || bytes > std.u32.MAX - origin {
+        fail pkg_target_shape(tree, value, name, "at least 1024 bytes that start at a multiple of 512 and end below 4 GiB")
+    }
+    TargetMemory { origin, bytes }
+}
+
+/// One register change, such as `.Set { to: 0x4002_3830, value: 1 }`.
+priv fn pkg_target_change(tree: blood.Surface, id: blood.SurfaceExprId) -> compiler.RegisterChange fails { ManifestError } {
+    let want = "one of .Set, .SetBits, .Copy, .CopyWords or .KeepOnly with its fields"
+    let (tag, raw) = pkg_tag(tree, id, want, .Some("change"))?
+    let allow: Vec<str> = match tag {
+        "Set" => ["to", "value"]
+        "SetBits" | "KeepOnly" => ["to", "bits"]
+        "Copy" => ["to", "from", "mask", "shift"]
+        "CopyWords" => ["to", "from", "count"]
+        _ => fail pkg_target_shape(tree, id, "change", want)
+    }
+    let fields = pkg_check_fields(tree, raw, tag, allow)?
+    let to = pkg_target_word(tree, id, fields, tag, "to")?
+    match tag {
+        "Set" => .Set { to, value: pkg_target_u32(tree, id, fields, tag, "value")? }
+        "SetBits" => .SetBits { to, bits: pkg_target_u32(tree, id, fields, tag, "bits")? }
+        "KeepOnly" => .KeepOnly { to, bits: pkg_target_u32(tree, id, fields, tag, "bits")? }
+        "Copy" => .Copy {
+            to,
+            from: pkg_target_word(tree, id, fields, tag, "from")?,
+            mask: pkg_target_u32(tree, id, fields, tag, "mask")?,
+            shift: pkg_target_shift(tree, id, fields, tag)?,
+        }
+        _ => {
+            let from = pkg_target_word(tree, id, fields, tag, "from")?
+            let count = pkg_target_u32(tree, id, fields, tag, "count")?
+            if count == 0 || count > TARGET_MAX_COPY_WORDS || 4 * count - 1 > std.u32.MAX - to || 4 * count - 1 > std.u32.MAX - from {
+                fail pkg_target_shape(tree, id, "count", "1 to 1024 words that end below 4 GiB")
+            }
+            .CopyWords { to, from, count }
+        }
+    }
+}
+
+/// `Revision { at, blank }`: where the chip keeps its silicon revision.
+priv fn pkg_target_revision(tree: blood.Surface, id: blood.SurfaceExprId) -> compiler.ChipRevision fails { ManifestError } {
+    let fields = pkg_fields(tree, id, "Revision", ["at", "blank"], .Some("revision"))?
+    let blank: Option<compiler.BlankRevision> = match pkg_field(fields, "blank") {
+        .Some(value) => {
+            let inner = pkg_fields(tree, value, "Blank", ["when_blank", "at", "shift", "mask"], .Some("blank"))?
+            .Some(compiler.BlankRevision {
+                when_blank: pkg_target_word(tree, value, inner, "Blank", "when_blank")?,
+                at: pkg_target_word(tree, value, inner, "Blank", "at")?,
+                shift: pkg_target_shift(tree, value, inner, "Blank")?,
+                mask: pkg_target_u32(tree, value, inner, "Blank", "mask")?,
+            })
+        }
+        .None => .None
+    }
+    compiler.ChipRevision { at: pkg_target_word(tree, id, fields, "Revision", "at")?, blank }
+}
+
+/// The `startup` list and the `revision` its writes are limited by. Without a `revision` no write
+/// can be limited, and the runtime still reads one word, so it reads the first of flash.
+priv fn pkg_target_startup(tree: blood.Surface, fields: Vec<blood.SurfaceExprField>, flash_origin: u32) -> Option<compiler.ChipStartup> fails { ManifestError } {
+    let revision: Option<compiler.ChipRevision> = match pkg_field(fields, "revision") {
+        .Some(value) => .Some(pkg_target_revision(tree, value)?)
+        .None => .None
+    }
+    let writes: Vec<compiler.StartupWrite> = []
+    for it in pkg_list(tree, fields, "startup", "a list of Write")? {
+        let write = pkg_fields(tree, it, "Write", ["change", "from", "to"], .Some("startup"))?
+        let limited = pkg_field(write, "from") is .Some(_) || pkg_field(write, "to") is .Some(_)
+        if limited && revision is .None { fail pkg_target_shape(tree, it, "startup", "a `revision` on the target before a write names revisions") }
+        let from: u32 = if pkg_field(write, "from") is .Some(_) { pkg_target_u32(tree, it, write, "Write", "from")? } else { 0 }
+        let to: u32 = if pkg_field(write, "to") is .Some(_) { pkg_target_u32(tree, it, write, "Write", "to")? } else { std.u32.MAX }
+        if from > to { fail pkg_target_shape(tree, it, "startup", "a `from` revision that is not above `to`") }
+        writes.push(compiler.StartupWrite { change: pkg_target_change(tree, pkg_need(tree, it, write, "Write", "change")?)?, from, to })
+    }
+    if writes.len() == 0 { return .None }
+    .Some(compiler.ChipStartup {
+        revision: revision ?? compiler.ChipRevision { at: flash_origin, blank: .None },
+        writes,
+    })
+}
+
+priv fn pkg_target(tree: blood.Surface, id: blood.SurfaceExprId) -> PackageTarget fails { ManifestError } {
+    let fields = pkg_fields(
+        tree, id, "Target",
+        ["name", "cpu", "flash", "ram", "interrupts", "uf2_family", "revision", "startup"], .Some("targets"),
+    )?
+    let name_id = pkg_need(tree, id, fields, "Target", "name")?
+    let name = pkg_text(tree, name_id, "name")?
+    if !compiler.chip_name_ok(name) {
+        fail pkg_target_shape(tree, name_id, "name", "a lowercase letter, then lowercase letters, digits or `_`, that is not a word used in LLVM triples")
+    }
+    if compiler.target_from_name_or_triple(name) is .Some(_) {
+        fail pkg_target_shape(tree, name_id, "name", "a name that is not one of Blood's own targets")
+    }
+    let cpu_id = pkg_need(tree, id, fields, "Target", "cpu")?
+    let has_fpu = match pkg_word(tree, cpu_id, "cpu", "`.CortexM4` or `.CortexM4F`")? {
+        "CortexM4F" => true
+        "CortexM4" => false
+        word => fail ManifestError.UnknownWord { at: tree.exprs[cpu_id.index()].span, field: "cpu", word: word.clone() }
+    }
+    let flash = pkg_target_memory(tree, id, fields, "flash")?
+    let ram = pkg_target_memory(tree, id, fields, "ram")?
+    let irq_count = pkg_target_u32(tree, id, fields, "Target", "interrupts")?
+    if irq_count > TARGET_MAX_INTERRUPTS {
+        fail pkg_target_shape(tree, pkg_need(tree, id, fields, "Target", "interrupts")?, "interrupts", "at most 112")
+    }
+    let uf2_family: Option<u32> = if pkg_field(fields, "uf2_family") is .Some(_) {
+        .Some(pkg_target_u32(tree, id, fields, "Target", "uf2_family")?)
+    } else { .None }
+    PackageTarget {
+        name,
+        description: compiler.ChipDescription {
+            chip: compiler.TargetChip {
+                flash_origin: flash.origin, flash_bytes: flash.bytes, ram_origin: ram.origin, ram_bytes: ram.bytes,
+                irq_count, has_fpu, uf2_family,
+            },
+            startup: pkg_target_startup(tree, fields, flash.origin)?,
+        },
+    }
+}
+
+/// The `targets` list of a package, with no name twice.
+priv fn pkg_targets(tree: blood.Surface, fields: Vec<blood.SurfaceExprField>) -> Vec<PackageTarget> fails { ManifestError } {
+    let out: Vec<PackageTarget> = []
+    for it in pkg_list(tree, fields, "targets", "a list of Target")? {
+        let target = pkg_target(tree, it)?
+        for seen in out {
+            if seen.name == target.name { fail ManifestError.DuplicateKey { at: tree.exprs[it.index()].span, field: "targets", key: target.name.clone() } }
+        }
+        out.push(target)
+    }
+    out
+}
+
+/// The target called `name` among `found`. Two packages that both describe it are refused, because
+/// the order packages are found in must not decide which chip an image is for.
+priv fn pkg_found_target(found: Vec<PkgFound>, name: str) -> Option<PackageTarget> fails { WorkspaceFault } {
+    let hit: Option<(PackageTarget, str)> = .None
+    for f in found {
+        for t in f.manifest.targets {
+            if t.name != name { continue }
+            if hit is .Some((_, first)) {
+                fail .Malformed { path: pkg_manifest_name(f.dir), at: "target '$name' is also in $first" }
+            }
+            hit = .Some((t.clone(), pkg_manifest_name(f.dir)))
+        }
+    }
+    match hit { .Some((target, _)) => .Some(target.clone()), .None => .None }
+}
+
+/// The triple of the target called `name` in the packages of the checkout above `root`, its
+/// dependencies included, or `None` when no package describes it. Fails with [[PkgCacheMiss]] when a
+/// locked dependency isn't downloaded, so the caller can fetch it.
+pub fn pkg_target_triple(mut disk: Disk, root: str, name: str) -> Option<str> needs { std.os.Libc } fails { WorkspaceFault, PkgCacheMiss } {
+    let clean = pkg_root_above(mut disk, pkg_clean(root)) ?? pkg_clean(root)
+    let shape = try { pkg_shape(mut disk, clean)? } catch {
+        WorkspaceFault.Missing { .. } => return .None
+        err => fail err
+    }
+    let checked = pkg_found_checked_with_miss(mut disk, clean, shape, true, false, .ReadWrite, .None, [])?
+    match pkg_found_target(checked.found, name)? { .Some(target) => .Some(target.triple()), .None => .None }
+}

@@ -707,7 +707,7 @@ priv fn qv2_run_in_resident_body(raw_inv: CliInvocation, root: str, mut lib: Que
     let bdisk = blood.drive_core.system_disk()
     if !opts.build_resolved && inv.cmd is .Build { .. } {
         let start = cli_build_launch_dir(mut bdisk, root)
-        match qv2_resolve_build_cmd(mut bdisk, root, inv.cmd, start) {
+        match qv2_resolve_build_cmd(mut bdisk, root, inv.cmd, start, "build", pkg_auto_fetch_policy(inv, lib.frozen || opts.force_scratch_artifacts)) {
             Result.Ok { value } => { inv = CliInvocation { cmd: value, ..inv } }
             Result.Err { error } => return cli_usage_refusal(error, fmt)
         }

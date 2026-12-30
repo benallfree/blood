@@ -37,6 +37,9 @@ pub struct LinkSpec {
     /// links. Never written in a `Link` block; `PkgNativeResolver.resolve` fills it from the entry
     /// package's `name`, `version`, and optional `windows` section alone.
     pub win_res: Option<WinResMeta> = .None
+    /// The microcontroller of a target a package describes. Never written in a `Link` block;
+    /// `PkgNativeResolver.resolve` finds it by the name in the target's triple.
+    pub chip: Option<compiler.ChipDescription> = .None
 }
 
 /// Optional Windows PE resource metadata declared by `Package { windows: Windows { .. } }`.
@@ -206,6 +209,8 @@ pub struct PackageManifest {
     ffi: Option<FfiSpec> = Option<FfiSpec>.None
     /// Optional Windows PE icon and `VERSIONINFO` overrides for binaries rooted in this package.
     pub windows: Option<WindowsSpec> = .None
+    /// Microcontrollers this package describes, for `--target` in every project that reaches it.
+    pub targets: Vec<PackageTarget> = []
     batches: Vec<Batch> = []
     unloaded: Vec<str> = []
     deps: Vec<DepSpec> = []
@@ -1107,7 +1112,7 @@ priv fn pkg_name_text(tree: blood.Surface, id: blood.SurfaceExprId) -> str fails
 /// One `Package { .. }` value. A dep name written twice (including across `deps` and `test_deps`)
 /// is refused so each manifest gives one canonical edge per dependency name.
 priv fn pkg_package(tree: blood.Surface, id: blood.SurfaceExprId) -> PackageManifest fails { ManifestError } {
-    let fields = pkg_fields(tree, id, "Package", ["name", "trust", "version", "src", "entry", "caps", "test_caps", "ffi", "windows", "batches", "unloaded", "deps", "test_deps", "grants", "toolchain"])?
+    let fields = pkg_fields(tree, id, "Package", ["name", "trust", "version", "src", "entry", "caps", "test_caps", "ffi", "windows", "targets", "batches", "unloaded", "deps", "test_deps", "grants", "toolchain"])?
     let deps = pkg_dep_list(tree, fields, "deps", Set.new<str>())?
     let dep_names = Set.new<str>()
     for d in deps { let _ = dep_names.insert_str_view(d.name) }
@@ -1123,6 +1128,7 @@ priv fn pkg_package(tree: blood.Surface, id: blood.SurfaceExprId) -> PackageMani
         test_caps: pkg_caps_opt(tree, fields, "test_caps")?,
         ffi: pkg_ffi(tree, fields)?,
         windows: pkg_windows(tree, fields)?,
+        targets: pkg_targets(tree, fields)?,
         batches: [pkg_batch(tree, it)? for it in pkg_list(tree, fields, "batches", "a list of Batch")?],
         unloaded: pkg_strs(tree, fields, "unloaded")?,
         deps,

@@ -96,7 +96,9 @@ pub fn cdylib_parent_scopes(binding: str) -> Vec<str> {
 
 /// Normalize a CLI `--target` spelling (short name like `windows-x64` or an LLVM triple)
 /// to its canonical LLVM triple; unrecognized spellings pass through so close/emit reject them cleanly.
+/// A triple that names a chip from a package is canonical already, and keeps that name.
 pub fn resolve_cli_target(raw: str) -> str {
+    if compiler.packaged_chip_name(raw) is .Some(_) { return raw.trim().clone() }
     try { blood.drive_core.Target.parse(raw)?.triple() } catch { blood.drive_core.TargetInvalid.Unrecognized { .. } => raw.clone() }
 }
 

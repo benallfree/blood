@@ -249,6 +249,9 @@ priv fn lp_spec_digest(spec: NativeLinkSpec, cc_path: str, objs_dir: str) -> blo
         .Some(meta) => lp_hash_win_res_meta(mut m, meta)
         .None => native_field(mut m, "winres:0")
     }
+    let chip: Vec<u8> = []
+    bind.Pack.pack(spec.inputs.chip, mut chip.items)
+    m.push_bytes(chip.view_of())
     blood.digest(NATIVE_SPEC_DOMAIN, m.view_of())
 }
 
