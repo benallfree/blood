@@ -28,10 +28,10 @@ pub fn bare_metal_ld_flag_ok(flag: str) -> bool {
     true
 }
 
-/// Stack reserved at the bottom of RAM: an eighth of it, so a 24 KiB part keeps room for data.
+/// Stack reserved at the bottom of RAM: an eighth of what the chip has, so a 24 KiB part keeps room for data.
 priv fn bare_elf_stack_bytes(chip: compiler.TargetChip) -> u32 { chip.ram_bytes / 8 }
 
-/// The linker script for `chip`.
+/// The linker script for a program on the chip `on`, in the memory its board leaves free.
 ///
 /// Flash holds the vector table, code, constants and the initial values of `.data`. RAM holds the
 /// stack, then `.data`, thread-locals, `.bss` and the heap. The stack grows down from
@@ -45,13 +45,14 @@ priv fn bare_elf_stack_bytes(chip: compiler.TargetChip) -> u32 { chip.ram_bytes 
 /// A package can move the image with the symbols in [[BARE_METAL_SYMBOLS]]. The program headers are
 /// listed so that `ld.lld` never adds a segment for its own headers below the image, where a
 /// bootloader lives.
-pub fn bare_elf_linker_script(chip: compiler.TargetChip) -> str {
+pub fn bare_elf_linker_script(on: compiler.ChipDescription) -> str {
+    let (flash, ram) = (on.program_memory().flash, on.program_memory().ram)
     """
     ENTRY(__blood_reset)
-    flash_start = DEFINED(__blood_flash_start) ? __blood_flash_start : ${chip.flash_origin};
-    flash_end = DEFINED(__blood_flash_end) ? __blood_flash_end : ${chip.flash_origin + chip.flash_bytes};
-    ram_start = DEFINED(__blood_ram_start) ? __blood_ram_start : ${chip.ram_origin};
-    ram_end = DEFINED(__blood_ram_end) ? __blood_ram_end : ${chip.ram_origin + chip.ram_bytes};
+    flash_start = DEFINED(__blood_flash_start) ? __blood_flash_start : ${flash.origin};
+    flash_end = DEFINED(__blood_flash_end) ? __blood_flash_end : ${flash.origin + flash.bytes};
+    ram_start = DEFINED(__blood_ram_start) ? __blood_ram_start : ${ram.origin};
+    ram_end = DEFINED(__blood_ram_end) ? __blood_ram_end : ${ram.origin + ram.bytes};
     __blood_trap_reset = DEFINED(__blood_reset_on_trap) ? __blood_reset_on_trap != 0 : 0;
     PHDRS
     {
@@ -71,7 +72,7 @@ pub fn bare_elf_linker_script(chip: compiler.TargetChip) -> str {
       .vectors : { __blood_vectors_start = .; KEEP(*(.vectors)) } > FLASH :flash
       .text : { *(.text .text.*) } > FLASH :flash
       .rodata : { *(.rodata .rodata.* .blood_loc) } > FLASH :flash
-      .stack (NOLOAD) : { . = . + (DEFINED(__blood_stack_bytes) ? __blood_stack_bytes : ${bare_elf_stack_bytes(chip)}); . = ALIGN(8); __blood_stack_top = .; } > RAM :stack
+      .stack (NOLOAD) : { . = . + (DEFINED(__blood_stack_bytes) ? __blood_stack_bytes : ${bare_elf_stack_bytes(on.chip)}); . = ALIGN(8); __blood_stack_top = .; } > RAM :stack
       .data : ALIGN(64) { __blood_data_start = .; *(.data .data.* .got .got.*) . = ALIGN(64); } > RAM AT > FLASH :data
       __blood_tls_base = . - 64;
       .tdata : ALIGN(64) { *(.tdata .tdata.*) } > RAM AT > FLASH :data :tls
@@ -115,14 +116,14 @@ pub fn bare_elf_copy_path(out_path: str, extension: str) -> str {
 /// ready to publish next to `out_path`: Intel HEX always, and UF2 when the image starts above
 /// address 0 on a chip with USB, because then a bootloader is there to take it. For any other image
 /// the UF2 entry is absent, which removes one left from an earlier build.
-priv fn write_bare_elf_copies(elf: str, chip: compiler.TargetChip, tmp: str, out_path: str) -> Vec<StagedSidecar> needs { std.os.Libc } fails { std.os.Errno, LinkFault } {
+priv fn write_bare_elf_copies(elf: str, on: compiler.ChipDescription, tmp: str, out_path: str) -> Vec<StagedSidecar> needs { std.os.Libc } fails { std.os.Errno, LinkFault } {
     let bytes = std.bytes.Bytes.new()
     std.os.read_file(elf, mut bytes)?
     let unreadable = LinkFault.Cc { at: "link $out_path", exit: 1, stderr: "ld.lld wrote an image with no readable ELF32 load segments" }
     let .Some(loads) = binfmt.elf32_loads(bytes.view_of()) else { fail unreadable }
     let .Some(hex) = binfmt.ihex_of_elf32(bytes.view_of()) else { fail unreadable }
-    let above = loads.len() > 0 && loads[0].address != chip.flash_origin
-    let uf2: Option<Vec<u8>> = match chip.uf2_family {
+    let above = loads.len() > 0 && loads[0].address != on.chip.flash_origin
+    let uf2: Option<Vec<u8>> = match on.chip.uf2_family {
         .Some(family) if above => binfmt.uf2_of_elf32(bytes.view_of(), family)
         .Some(_) | .None => .None
     }

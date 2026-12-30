@@ -175,7 +175,7 @@ test "a chip from a package places the image, and is required" {
         assert rt.contains("@__blood_reg_write(i32 1073887280, i32 5)")
         let missing = try { let _ = compiler.unit_rt_ir(compiler.RtInput { chip: .None, ..input.clone() })?; "" } catch { compiler.BodyGap { reason } => reason }
         assert missing.contains("no package describes the chip")
-        assert blood.drive_core.bare_elf_linker_script(chip).contains("ORIGIN = flash_start")
+        assert blood.drive_core.bare_elf_linker_script(compiler.ChipDescription { chip, startup: .None }).contains("ORIGIN = flash_start")
 
         let cc = blood.drive_core.cc_program()
         if !blood.drive_core.link_cc_is_clang(cc) || !bare_metal_has(blood.drive_core.link_bare_elf_ld_program()) { return }

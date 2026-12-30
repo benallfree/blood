@@ -58,6 +58,30 @@ pub struct ChipStartup {
 pub struct ChipDescription {
     pub chip: TargetChip
     pub startup: Option<ChipStartup>
+    /// The memory a board leaves to the program, or `None` for all of the chip's.
+    pub program: Option<ProgramMemory> = .None
+}
+
+/// `bytes` of memory from the address `origin`.
+@derive(std.Eq, bind.Pack, Copy)
+pub struct MemoryRange { pub origin: u32, pub bytes: u32 }
+
+/// The flash and RAM a program may use on a board, beside a bootloader for example.
+@derive(std.Eq, bind.Pack, Copy)
+pub struct ProgramMemory { pub flash: MemoryRange, pub ram: MemoryRange }
+
+/// The memory the program has: what the board leaves it, or all of the chip's.
+pub fn ChipDescription.program_memory(d: ChipDescription) -> ProgramMemory {
+    d.program ?? ProgramMemory {
+        flash: MemoryRange { origin: d.chip.flash_origin, bytes: d.chip.flash_bytes },
+        ram: MemoryRange { origin: d.chip.ram_origin, bytes: d.chip.ram_bytes },
+    }
+}
+
+/// The chip of `spec` when it is one of the compiler's own microcontrollers.
+pub fn compiler.built_in_chip(spec: TargetSpec) -> Option<ChipDescription> {
+    let .Some(chip) = spec.definition().chip else { return .None }
+    .Some(ChipDescription { chip, startup: match spec.hooks().chip_startup { .Some(startup) => .Some(startup()), .None => .None } })
 }
 
 @derive(Copy)

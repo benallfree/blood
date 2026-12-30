@@ -826,7 +826,7 @@ priv fn PkgNativeResolver.resolve_scoped(mut r: PkgNativeResolver, mut disk: Dis
     }
     if compiler.packaged_chip_name(target) is .Some(name) {
         let described = pkg_found_target(r.found, name)?
-        if described is .Some(t) && t.triple() == target { out.chip = .Some(t.description.clone()) }
+        if described is .Some(t) && t.triple == target { out.chip = .Some(t.description.clone()) }
     }
     r.by_home.insert(move key, out.clone())
     out

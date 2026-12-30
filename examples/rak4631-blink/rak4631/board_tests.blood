@@ -1,0 +1,6 @@
+namespace rak4631
+
+test "the LEDs are on port 1" {
+    assert LED_PORT.outset().addr() == 0x5000_0808
+    assert LED_GREEN == nrf52840.gpio.out_pin(3).of(1) && LED_BLUE == nrf52840.gpio.out_pin(4).of(1)
+}

@@ -30,6 +30,7 @@ its own build steps.
 | [`c-host/`](c-host/README.md) | Calling a Blood library from a C program: buffers, callbacks, threads and traps |
 | [`easyracer/`](easyracer/README.md) | All 15 [EasyRacer](https://github.com/jamesward/easyracer) structured-concurrency scenarios on `std.tasks.PoolTasks` and `pkg/http` |
 | [`nrf52-blink/`](nrf52-blink/README.md) | Blinking an LED on an nRF52840 with no operating system |
+| [`rak4631-blink/`](rak4631-blink/README.md) | Describing a board as a build target, and blinking its LEDs |
 | [`llm-gateway/`](llm-gateway/README.md) | Streaming LLM reverse proxy on `pkg/http` with a 1,024-stream loopback self-test |
 
 CI does not build this folder. Use the steps in each README to try it.

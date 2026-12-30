@@ -1,7 +1,7 @@
 # Microcontrollers
 
 Blood builds programs for Cortex-M4 chips with no operating system. It has targets for seven nRF52 chips, and a package can
-describe others.
+describe other chips and boards.
 
 ## nRF52 targets
 
@@ -20,7 +20,7 @@ Their outputs are `exe` and `ir`.
 ## Images
 
 - The nRF52 targets link a complete flash image with `ld.lld` (on macOS, `brew install lld`) and write Intel HEX beside the ELF: `app.elf` and `app.hex`. By default the image starts at address 0, so it replaces a bootloader or SoftDevice.
-- RAM holds the stack at the bottom, an eighth of it, then data, then a heap that fills the rest. `nrf52832` is the 512 KiB part (xxAA). A trap or a fault stops the core; `__blood_last_trap` holds the trap for a debugger.
+- RAM holds the stack at the bottom, an eighth of the chip's RAM, then data, then a heap that fills the rest. `nrf52832` is the 512 KiB part (xxAA). A trap or a fault stops the core; `__blood_last_trap` holds the trap for a debugger.
 - Start-up applies Nordic's errata fixes for production silicon and copies `UICR.APPROTECT` to `APPROTECT.DISABLE`, which later revisions need before a debugger can connect.
 - `std.ffi.mmio` reads and writes device registers, and [`nrf52840`](../pkg/nrf52840/README.md) names that chip's. `std.ffi.irq` enables interrupts and sleeps until one is pending; they stay masked, so the program handles each one in its own loop.
 - `bare_metal: Link { ld_flags: [..] }` in the package's `ffi` moves the image. It takes `--defsym=NAME=NUMBER` for `__blood_flash_start` (a multiple of 512), `__blood_flash_end`, `__blood_ram_start`, `__blood_ram_end`, `__blood_stack_bytes`, and `__blood_reset_on_trap` (1 restarts the chip after a trap or fault). An image that starts above address 0 on an nRF52820, 833 or 840 also gets a UF2 file, `app.uf2`, for a USB bootloader.
@@ -61,6 +61,22 @@ reads the description and runs no code from the package.
 | `uf2_family` | Optional. The chip's UF2 family ID, for a UF2 file when the image starts above `flash.origin` |
 | `startup` | Optional. Register writes to make right after reset, in order, before any RAM is set up |
 | `revision` | Optional. Where the chip keeps its silicon revision, for writes that only some revisions need |
+
+A board names the target it is built on, and the part of the memory that its bootloader leaves to the program:
+
+```blood
+Target {
+    name: "rak4631"
+    base: "nrf52840"
+    flash: Memory { origin: 0x2_6000, bytes: 0xC_7000 }
+    ram: Memory { origin: 0x2000_6000, bytes: 0x3_A000 }
+}
+```
+
+`base` is one of Blood's microcontrollers or a target from a package, which can have a `base` too. It supplies everything
+else, so `name`, `flash` and `ram` are the only other fields. A range that is left out stays as it is in the base, and
+every range has to be inside the chip's memory. `--defsym` still moves an image. [`examples/rak4631-blink/`](../examples/rak4631-blink/README.md)
+has a complete board package.
 
 Numbers are decimal or `0x` literals. Each entry of `startup` is a `Write { change, from, to }`. The optional `from` and
 `to` are the first and last revision that gets it, and they need `revision: Revision { at: ADDRESS }`. `change` is one of:

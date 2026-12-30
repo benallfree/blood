@@ -2,7 +2,7 @@
 namespace blood.drive_core;
 
 test "the nRF52840 linker script places code in flash and the stack below the data in RAM" {
-    let .Some(chip) = NRF52840.spec.definition().chip else { fail NotFound {} }
+    let .Some(chip) = compiler.built_in_chip(NRF52840.spec) else { fail NotFound {} }
     let script = bare_elf_linker_script(chip)
     assert script.contains(" __blood_flash_start : 0;\n") && script.contains(" __blood_flash_end : 1048576;\n")
     assert script.contains(" __blood_ram_start : 536870912;\n") && script.contains(" __blood_ram_end : 537133056;\n")

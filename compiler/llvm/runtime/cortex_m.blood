@@ -20,10 +20,7 @@ pub fn cortex_m_rt_ir(rt: RtInput) -> str fails { BodyGap } {
     }
     let described: ChipDescription = match rt.chip {
         .Some(found) => found.clone(),
-        .None => ChipDescription {
-            chip: spec.definition().chip ?? fail BodyGap { reason: "no package describes the chip of ${rt.target}" },
-            startup: match spec.hooks().chip_startup { .Some(startup) => .Some(startup()), .None => .None },
-        },
+        .None => built_in_chip(spec) ?? fail BodyGap { reason: "no package describes the chip of ${rt.target}" },
     }
     let chip = described.chip
     let out = freestanding_rt_ir(rt, spec.llvm_target(), cortex_m_page_source())?
