@@ -4,6 +4,11 @@ namespace compiler;
 pub const SYSTEM_WINDOWS: TargetSystem = TargetSystem {
     os: .Windows, env: .Msvc, obj_format: .Coff, weak_strategy: .CoffComdat,
     blame_section: .Omitted, errno: .MsvcErrno, nonlazy_c_calls: false,
+    has_host_process: true, objc_runtime: false, unwind_tables: true, c_functions: .Neither,
+    thread_exit: .FlsCallback, park: .WaitOnAddress, environ: .PEnviron, win32: true, mmap_arenas: false,
+    wasi_calls: false, compact_traps: false, long_is_pointer_wide: false, nfds_bits: 32, off_bits: 32,
+    dso_local_data: true, small_memory: false,
+    tls_by_accessor: false, initial_exec_tls: false, export_mark: .DllExport, runs_test_batches: true,
 }
 
 priv const DECL_WAKE_BY_ADDRESS_ALL_LINE: str = base_c_decl_line("WakeByAddressAll", PtrWidth.B64)
@@ -14,5 +19,5 @@ priv fn windows_futex_wake_all(mut out: str) {
 }
 
 pub fn windows_hooks() -> TargetHooks {
-    TargetHooks { futex_wake_all: windows_futex_wake_all, freestanding_runtime: .None, chip_startup: .None }
+    TargetHooks { futex_wake_all: windows_futex_wake_all, freestanding_runtime: .None, crash_runtime: push_windows_crash_runtime, chip_startup: .None }
 }

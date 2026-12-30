@@ -156,7 +156,7 @@ pub const DEFINE_STAGE_IDS_PTR: str = "define weak hidden ptr @__b2_stage_ids_pt
 /// for unsectioned records so symbol resolution deduplicates them across shards and LLD's safe ICF
 /// does not compare their PC-relative relocations quadratically.
 priv fn site_row_linkage(target: LlvmTarget, sec_suf: str) -> (str, bool) {
-    let local = sec_suf.len() == 0 && !(target_profile(target).obj_format is .Elf)
+    let local = sec_suf.len() == 0 && !(target_system(target).obj_format is .Elf)
     let link = if local { "private unnamed_addr" } else { "linkonce hidden" }
     (link, local)
 }

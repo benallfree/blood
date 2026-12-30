@@ -14,7 +14,8 @@ priv const C_TARGET_INT_DEF_TAG: u64 = 0x1_0000_0000u64
 /// because Bionic `nfds_t` is 32-bit `unsigned int`).
 @inline
 priv fn c_target_int_all_64(t: LlvmTarget) -> bool {
-    t is LlvmTarget.X86_64Linux | LlvmTarget.Aarch64Linux
+    let on = target_definition(t)
+    on.cpu.ptr_width is .B64 && on.system.long_is_pointer_wide && on.system.nfds_bits == 64 && on.system.off_bits == 64
 }
 
 /// The bits a `CTargetIntKind` has on `t`: `long` is 32 on Windows (LLP64) and follows pointer
@@ -22,19 +23,13 @@ priv fn c_target_int_all_64(t: LlvmTarget) -> bool {
 /// 32 everywhere but Linux (`unsigned int` on Darwin and Android Bionic, `ULONG` for `WSAPoll`),
 /// and `off_t` is 32 on Windows/UCRT (`_off_t` is a `long`).
 pub fn c_target_int_bits(t: LlvmTarget, kind: CTargetIntKind) -> u64 {
-    let p = target_profile(t)
-    let ptr_bits = ptr_bytes(p.ptr_width) * 8
-    let linux = c_target_int_all_64(t)
+    let on = target_definition(t)
+    let ptr_bits = ptr_bytes(on.cpu.ptr_width) * 8
     match kind {
-        .Long => match p.os {
-            .Windows => 32
-            .Linux | .Android | .MacOs | .Ios | .IosSimulator | .MacCatalyst
-            | .Tvos | .TvosSimulator | .VisionOs | .VisionOsSimulator
-            | .WatchOs | .WatchOsSimulator | .Wasi | .Unknown | .BareMetal => ptr_bits
-        }
+        .Long => if on.system.long_is_pointer_wide { ptr_bits } else { 32 }
         .Size => ptr_bits
-        .Nfds => if linux { 64 } else { 32 }
-        .Off => if p.is_windows() { 32 } else { 64 }
+        .Nfds => on.system.nfds_bits
+        .Off => on.system.off_bits
     }
 }
 

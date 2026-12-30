@@ -247,8 +247,8 @@ pub enum UnitUnwind {
 
 /// The unwinding promise every function emitted for `target` carries.
 pub fn unit_unwind(target: LlvmTarget, apple_objc: bool) -> UnitUnwind {
-    if apple_objc && target_is_darwin(target) { UnitUnwind.Foreign }
-    else if apple_objc || target_is_windows(target) { UnitUnwind.Tables }
+    if apple_objc && target_system(target).objc_runtime { UnitUnwind.Foreign }
+    else if apple_objc || target_system(target).unwind_tables { UnitUnwind.Tables }
     else { UnitUnwind.None }
 }
 
@@ -256,7 +256,7 @@ pub fn unit_unwind(target: LlvmTarget, apple_objc: bool) -> UnitUnwind {
 /// `apple_objc` is false so an `--export-rt` host can unwind safely beneath a loaded Objective-C
 /// `RtMode.Shared` library without omitting unwind tables or keeping `nounwind`.
 pub fn unit_unwind_for(target: LlvmTarget, apple_objc: bool, mode: RtMode) -> UnitUnwind {
-    if target_is_darwin(target) && mode is RtMode.HostExport { UnitUnwind.Foreign }
+    if target_system(target).objc_runtime && mode is RtMode.HostExport { UnitUnwind.Foreign }
     else { unit_unwind(target, apple_objc) }
 }
 
@@ -310,9 +310,9 @@ pub fn target_feature_attr_row(group: str, extra: str, attrs: TargetCpuAttrs) ->
 /// The unit attribute records for `u`.
 pub fn unit_attrs(u: UnitUnwind) -> str { match u { UnitUnwind.None => UNIT_ATTRS, UnitUnwind.Tables => UNIT_ATTRS_UNWIND, UnitUnwind.Foreign => UNIT_ATTRS_FOREIGN } }
 
-priv const STACK_PROBE_WIN_ATTRS: str = " \"stack-probe-size\"=\"4096\" \"warn-stack-size\"=\"${MAX_STACK_FRAME_BYTES}\""
-priv const STACK_PROBE_NATIVE_ATTRS: str = " \"probe-stack\"=\"inline-asm\"${STACK_PROBE_WIN_ATTRS}"
-priv const STACK_PROBE_APPLE_ARM64_ATTRS: str = " \"probe-stack\"=\"inline-asm\" \"stack-probe-size\"=\"16384\" \"warn-stack-size\"=\"${MAX_STACK_FRAME_BYTES}\""
+pub const STACK_PROBE_WIN_ATTRS: str = " \"stack-probe-size\"=\"4096\" \"warn-stack-size\"=\"${MAX_STACK_FRAME_BYTES}\""
+pub const STACK_PROBE_NATIVE_ATTRS: str = " \"probe-stack\"=\"inline-asm\"${STACK_PROBE_WIN_ATTRS}"
+pub const STACK_PROBE_APPLE_ARM64_ATTRS: str = " \"probe-stack\"=\"inline-asm\" \"stack-probe-size\"=\"16384\" \"warn-stack-size\"=\"${MAX_STACK_FRAME_BYTES}\""
 
 /// Stack-probe and frame-size-warning attributes appended to `attributes #0` for `target`.
 /// Every native branch includes `"warn-stack-size"` derived from [[MAX_STACK_FRAME_BYTES]].
@@ -328,12 +328,7 @@ priv const STACK_PROBE_APPLE_ARM64_ATTRS: str = " \"probe-stack\"=\"inline-asm\"
 ///   16-byte SP rounding on non-entry `alloca`s under `inline-asm` probing. Upstream non-Windows
 ///   AArch64 inline probing requires LLVM 18+.
 pub fn unit_stack_probe_attrs(target: LlvmTarget) -> str {
-    // Arm has no inline-asm stack probing; the stack sits at the bottom of RAM instead, so an
-    // overflow faults on the unmapped addresses below it.
-    if target_is_wasm(target) || target_is_bare_metal(target) { "" }
-    else if target_is_coff(target) { STACK_PROBE_WIN_ATTRS }
-    else if target_is_apple_arm64(target) { STACK_PROBE_APPLE_ARM64_ATTRS }
-    else { STACK_PROBE_NATIVE_ATTRS }
+    target_definition(target).stack_probe_attrs
 }
 
 /// `unit_attrs` with [[unit_stack_probe_attrs]] for `target` and optional `"target-cpu"` /
@@ -564,7 +559,7 @@ pub fn rt_sig(sym: str) -> Option<RtSig> {
 /// ELF `.so` with initial-exec TLS needs static TLS space the loader may not have left. COFF
 /// and Wasm stay plain `thread_local` (COFF has no initial-exec model, Wasm is single-threaded).
 pub fn rt_tls_model(mode: RtMode, target: LlvmTarget) -> str {
-    if target_is_coff(target) || target_is_wasm(target) { return "thread_local" }
+    if !target_system(target).initial_exec_tls { return "thread_local" }
     match mode {
         RtMode.Program | RtMode.HostExport => "thread_local(initialexec)"
         RtMode.Library | RtMode.Shared | RtMode.Resident => "thread_local"
@@ -578,7 +573,7 @@ pub fn rt_tls_model(mode: RtMode, target: LlvmTarget) -> str {
 /// `TLVP_LOAD` / `TLV` relocations against dynamic-lookup symbols, whereas calls to exported
 /// accessor functions defined in the `HostExport` runtime link cleanly on every Mach-O linker.
 pub fn rt_tls_uses_accessor(mode: RtMode, target: LlvmTarget) -> bool {
-    mode is .Shared && target_is_darwin(target)
+    mode is .Shared && target_system(target).tls_by_accessor
 }
 
 /// The exported host-runtime TLS accessor symbol for a runtime thread-local global `sym`
@@ -689,7 +684,7 @@ pub fn rt_global_decl_for(mode: RtMode, target: LlvmTarget, sym: str, ty: str, s
     // drops the last TLS access at -O0. GNU ld rejects that untyped symbol.
     // Keep the definition hidden and express local binding here with dso_local.
     let vis = rt_visibility(mode)
-    let binding = if storage is .Tls && target_profile(target).obj_format is .Elf && vis == "hidden " {
+    let binding = if storage is .Tls && target_system(target).obj_format is .Elf && vis == "hidden " {
         "dso_local "
     } else { vis }
     rt_global_line(mode, target, sym, "external ${binding}", ty, storage, "", align)
@@ -749,7 +744,6 @@ pub fn runtime_decls(mode: RtMode) -> Vec<UnitRtDecl> { runtime_decls_for(mode, 
 
 /// Target-aware runtime declarations: the TLS model word depends on `mode` and `target`.
 pub fn runtime_decls_for_target(mode: RtMode, target: LlvmTarget) -> Vec<UnitRtDecl> {
-    if target is LlvmTarget.X86_64Linux { return runtime_decls(mode) }
     runtime_decls_at(mode, PtrWidth.B64, target)
 }
 
@@ -776,7 +770,7 @@ priv fn runtime_decls_at(mode: RtMode, ptr: PtrWidth, target: LlvmTarget) -> Vec
             RtShape.Function { ret, params, attrs } => {
                 // On Darwin an inline job inside `@blood_rt_run_job` can raise an Objective-C
                 // exception, so callers must not see `nounwind` and elide enclosing `invoke` pads.
-                let fn_attrs: str = if target_is_darwin(target) && row.sym == "@blood_rt_run_job" { "" } else { attrs }
+                let fn_attrs: str = if target_system(target).objc_runtime && row.sym == "@blood_rt_run_job" { "" } else { attrs }
                 (UnitRtKind.RuntimeFn, "declare ${rt_visibility(mode)}$ret ${row.sym}($params)${fn_attrs}", [])
             }
         }

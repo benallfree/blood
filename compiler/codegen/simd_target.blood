@@ -967,14 +967,14 @@ priv fn simd_isa_wasm(cc_flags: [str]) -> SimdIsa {
 pub fn simd_isa_for(target: LlvmTarget, cc_flags: [str]) -> SimdIsa {
     // Every Apple arm64 destination (macOS, iOS, Mac Catalyst, tvOS, visionOS, watchOS) has
     // NEON and the ARMv8 crypto extensions as its baseline unless explicitly masked off.
-    if target_is_apple_arm64(target) {
+    if target_definition(target).crypto_probe is .Fixed {
         return simd_isa_arm(cc_flags, ArmBaseline.Apple)
     }
-    match target {
-        LlvmTarget.Aarch64Linux | LlvmTarget.Aarch64Android | LlvmTarget.Aarch64Windows => simd_isa_arm(cc_flags, ArmBaseline.Generic)
-        LlvmTarget.X86_64Linux | LlvmTarget.X86_64MacOs | LlvmTarget.X86_64Windows => simd_isa_x86(cc_flags)
-        LlvmTarget.Wasm32Unknown | LlvmTarget.Wasm32Wasi => simd_isa_wasm(cc_flags)
-        _ => SimdIsa.Generic,
+    match target_cpu(target).arch {
+        .Aarch64 => simd_isa_arm(cc_flags, ArmBaseline.Generic)
+        .X86_64 => simd_isa_x86(cc_flags)
+        .Wasm32 => simd_isa_wasm(cc_flags)
+        .Thumbv7em => SimdIsa.Generic
     }
 }
 
@@ -1043,7 +1043,7 @@ priv fn x86_width_ok(st: X86SimdState, width_bytes: u64) -> bool {
 }
 
 priv fn is_x86_64_target(target: LlvmTarget) -> bool {
-    target is LlvmTarget.X86_64Linux || target is LlvmTarget.X86_64MacOs || target is LlvmTarget.X86_64Windows
+    target_cpu(target).arch is .X86_64
 }
 
 @derive(Copy)
@@ -1201,7 +1201,7 @@ priv fn eval_wasm_crypto(attrs: TargetCpuAttrs) -> TargetCryptoState {
 priv fn target_crypto_state(target: LlvmTarget, attrs: TargetCpuAttrs) -> TargetCryptoState {
     if is_x86_64_target(target) { return eval_x86_crypto(attrs) }
     if target_is_arm64(target) { return eval_arm_crypto(attrs) }
-    if target_is_wasm(target) { return eval_wasm_crypto(attrs) }
+    if target_cpu(target).arch is .Wasm32 { return eval_wasm_crypto(attrs) }
     TargetCryptoState {}
 }
 
@@ -1241,10 +1241,10 @@ pub const TARGET_FEATURE_WORDS: [TargetFeatureWord; 7] = [
 /// `-avx2` keeps `aes` and `-aes`/`-crypto` clear both `aes` and `vaes`). Later `+feat` tokens
 /// in attribute order re-enable only themselves and their tracked prerequisites, never siblings
 /// or dependents (and `+aes`/`+vaes` stay fail-closed when base SIMD stays off).
-/// `LlvmTarget.X86_64MacOs` returns `0u16` until a Darwin capability probe exists, because XNU
+/// A target without [[TargetDefinition.probes_avx512]] returns `0u16` until a Darwin capability probe exists, because XNU
 /// enables AVX-512 lazily and the XCR0 bits 5-7 probe would cache a false negative.
 pub fn x86_cpu_has_mask_allowed(target: LlvmTarget, attrs: TargetCpuAttrs, simd_isa: SimdIsa) -> u16 {
-    if !(target is LlvmTarget.X86_64Linux || target is LlvmTarget.X86_64Windows) { return 0u16 }
+    if !target_definition(target).probes_avx512 { return 0u16 }
     if !(simd_isa is SimdIsa.X86Avx2 || simd_isa is SimdIsa.X86Avx512Bw) { return 0u16 }
     let st = eval_x86_crypto_state(
         "znver4",

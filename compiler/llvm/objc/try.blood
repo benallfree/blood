@@ -168,7 +168,7 @@ pub const OBJC_IMAGE_INFO_FLAGS: str = "!llvm.module.flags = !{!90100, !90101, !
 /// `@__blood_export_trap_reenter`, `@__blood_export_in_trap_swap`, and TLS accessors
 /// `@__blood_tls_addr_rt_tls` / `@__blood_tls_addr_export_jmp`.
 pub fn push_objc_try_thunk(mut out: str, target: LlvmTarget, apple_objc: bool, mode: RtMode) {
-    if !target_is_darwin(target) { return () }
+    if !target_system(target).objc_runtime { return () }
     if !apple_objc {
         if mode is RtMode.HostExport { out.push(export_unwind_personality_plain("")) }
         return ()

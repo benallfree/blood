@@ -39,7 +39,7 @@ priv fn entry_test_done_globals(target: LlvmTarget) -> str {
     out.push("@.test_skip_magic = private unnamed_addr constant [${TEST_SKIP_MAGIC.len()} x i8] c\"${llvm_bytes(TEST_SKIP_MAGIC)}\", align 1\n")
     out.push("@.test_done_path = private global ptr null, align $pal\n")
     out.push("@.test_done_case_idx = private global i64 0, align 8\n")
-    if target_is_windows(target) {
+    if target_system(target).win32 {
         let witems: Vec<str> = Vec.with_capacity(key_len + 1)
         for i in 0..key_len { witems.push("i16 ${TEST_DONE_ENV.byte(i)}") }
         witems.push("i16 0")
@@ -59,7 +59,7 @@ priv fn push_entry_test_done_win_verbatim_check(mut out: str) {
 }
 
 priv fn push_entry_test_done_capture(mut out: str, pal: u64, target: LlvmTarget) {
-    if target_is_windows(target) {
+    if target_system(target).win32 {
         // Read lossless UTF-16 directly from the Win32 PEB (so non-ASCII TEMP paths survive when
         // CP_ACP is not UTF-8), require the runner's `\\?\` verbatim prefix before saving, and
         // clear both UCRT `_environ` and the PEB before any test runs.
@@ -81,11 +81,11 @@ priv fn push_entry_test_done_capture(mut out: str, pal: u64, target: LlvmTarget)
 priv fn push_entry_test_done_helpers(mut out: str, target: LlvmTarget) {
     let pal = ptr_bytes(target_ptr_width(target))
     out.push("define private i32 @.test_done_write(ptr %hdr, i64 %hlen, ptr %body, i64 %blen) #0 {\nentry:\n")
-    if target_is_windows(target) {
+    if target_system(target).win32 {
         out.push("  %td_nw = alloca i32, align 4\n")
     }
     out.push("  %td_p = load atomic ptr, ptr @.test_done_path acquire, align $pal\n  %td_has = icmp ne ptr %td_p, null\n  br i1 %td_has, label %td_chk, label %td_fail\n")
-    if target_is_windows(target) {
+    if target_system(target).win32 {
         out.push("td_chk:\n  %td_h = call i64 @CreateFileW(ptr nonnull %td_p, i32 1073741824, i32 0, ptr null, i32 1, i32 2097280, i64 0)\n  %td_hok = icmp ne i64 %td_h, -1\n  br i1 %td_hok, label %td_w_open, label %td_fail\ntd_w_open:\n  %td_hp = inttoptr i64 %td_h to ptr\n  br label %td_w_hdr\ntd_w_hdr:\n  %td_phase = phi i1 [ false, %td_w_open ], [ %td_phase, %td_w_adv ], [ true, %td_w_next ]\n  %td_wo = phi i64 [ 0, %td_w_open ], [ %td_wo_next, %td_w_adv ], [ 0, %td_w_next ]\n  %td_base = select i1 %td_phase, ptr %body, ptr %hdr\n  %td_len = select i1 %td_phase, i64 %blen, i64 %hlen\n  %td_wmore = icmp ult i64 %td_wo, %td_len\n  br i1 %td_wmore, label %td_w_step, label %td_w_part_done\ntd_w_part_done:\n  br i1 %td_phase, label %td_w_close_ok, label %td_w_next\ntd_w_next:\n  br label %td_w_hdr\ntd_w_step:\n  %td_wrem64 = sub i64 %td_len, %td_wo\n  %td_wrem = trunc i64 %td_wrem64 to i32\n  %td_wsrc = getelementptr inbounds i8, ptr %td_base, i64 %td_wo\n  store i32 0, ptr %td_nw, align 4\n  %td_wok = call i32 @WriteFile(ptr %td_hp, ptr nonnull %td_wsrc, i32 %td_wrem, ptr nonnull %td_nw, ptr null)\n  %td_wnw = load i32, ptr %td_nw, align 4\n  %td_w_ok1 = icmp ne i32 %td_wok, 0\n  %td_w_ok2 = icmp ugt i32 %td_wnw, 0\n  %td_w_ok = and i1 %td_w_ok1, %td_w_ok2\n  br i1 %td_w_ok, label %td_w_adv, label %td_w_close_err\ntd_w_adv:\n  %td_wnw64 = zext i32 %td_wnw to i64\n  %td_wo_next = add i64 %td_wo, %td_wnw64\n  br label %td_w_hdr\ntd_w_close_ok:\n  %td_wc_ok = call i32 @CloseHandle(i64 %td_h)\n  %td_c_ok = icmp ne i32 %td_wc_ok, 0\n  %td_res = zext i1 %td_c_ok to i32\n  ret i32 %td_res\ntd_w_close_err:\n  %td_wc_err = call i32 @CloseHandle(i64 %td_h)\n  br label %td_fail\n")
     } else if target_definition(target).create_new_open_flags is .Some(oflags) {
         let errno_fn = target_errno_fn(target)
@@ -105,7 +105,7 @@ priv fn push_entry_test_done_helpers(mut out: str, target: LlvmTarget) {
 /// carries its `hidden` `blood_objc_try` guards and image info ([[push_objc_try_thunk]]).
 pub fn unit_library_metadata(target: str, llvm_target: LlvmTarget, blames: Vec<EntryBlame>, shared_objc: bool) -> str {
     let out = unit_library_metadata_linkage(target, llvm_target, blames, "hidden")
-    if shared_objc && target_is_darwin(llvm_target) {
+    if shared_objc && target_system(llvm_target).objc_runtime {
         push_objc_try_thunk(mut out, llvm_target, true, RtMode.Shared)
         out.push(unit_attrs_for(UnitUnwind.Foreign, llvm_target, TargetCpuAttrs {}))
     }
@@ -644,7 +644,7 @@ priv fn entry_dispatch_inline_hint(tests: Vec<EntryTestCase>) -> str {
 priv fn entry_emit_dispatch_body(dispatch_sym: UnitSym, blame: UnitSym, tests: Vec<EntryTestCase>, target: LlvmTarget, has_tape: bool, mut traps: TrapSiteTable) -> (str, str) fails { BodyGap } {
     let n = tests.len()
     let words = entry_batch_words(tests)?
-    let windows = target_is_windows(target)
+    let windows = target_system(target).win32
     let has_fallible: bool = for t in tests { if !(t.result is EntryTestResult.Unit) { break true } } else { false }
     let fail_line: str = if has_fallible {
         "@.chk_prop_err_fmt = hidden unnamed_addr constant [${CHK_PROP_ERR_FMT.len + 1} x i8] c\"${llvm_bytes(CHK_PROP_ERR_FMT)}\\00\", align 1\n"
@@ -779,7 +779,7 @@ priv fn push_entry_u64_parse(mut out: str, idx: u64, pal: u64) {
 /// blocks never emit a non-entry `alloca`.
 priv fn push_entry_arena_setup(mut out: str, mut traps: TrapSiteTable, oom_blame: str, target: LlvmTarget) {
     let site = intern_site(mut traps, oom_blame, Option.Some(0), target)
-    if target_is_windows(target) {
+    if target_system(target).win32 {
         out.push("  %ab_base_p = call ptr @llvm.threadlocal.address.p0(ptr @__blood_arena_base)\n  %ab_wm_p = call ptr @llvm.threadlocal.address.p0(ptr @__blood_arena_wm)\n  %cap_v = load i64, ptr @__blood_arena_cap, align 8\n  %has_cap = icmp uge i64 %cap_v, ${std.rt.ARENA_TAIL_BYTES}\n  br i1 %has_cap, label %arena_alloc, label %arena_done\narena_alloc:\n  %ab_new = call ptr @_aligned_malloc(i64 %cap_v, i64 64)\n  %ma_ok = icmp ne ptr %ab_new, null\n  br i1 %ma_ok, label %arena_ok, label %arena_fail\narena_fail:\n  call void @__blood_trap_arena_out_of_memory(ptr $site) #1\n  unreachable\narena_ok:\n  %ab_t16 = sub i64 %cap_v, 16\n  %ab_tail = getelementptr inbounds i8, ptr %ab_new, i64 %ab_t16\n  store i64 0, ptr %ab_tail, align 8\n  %ab_t8 = sub i64 %cap_v, 8\n  %ab_tail8 = getelementptr inbounds i8, ptr %ab_new, i64 %ab_t8\n  store i64 0, ptr %ab_tail8, align 8\n  store ptr %ab_new, ptr %ab_base_p, align 8\n  store i64 0, ptr %ab_wm_p, align 8\n  br label %arena_done\narena_done:\n")
     } else if target_uses_mmap_arena(target) {
         let max_cap: u64 = std.u64.MAX - ARENA_MMAP_HDR_BYTES
@@ -946,7 +946,7 @@ priv fn push_entry_prop_loop(mut out: str, dispatch_sym: UnitSym, prt: EntryProp
 /// there is no `environ` symbol to inherit, so on Windows the entry stores `%envp` in
 /// `@__blood_environ` itself: that store is the only thing `std.rt.env_at` reads.
 priv fn entry_emit_main(spec: EntryIrSpec, target: LlvmTarget, buf_flush: Option<UnitSym>, mut traps: TrapSiteTable) -> str fails { BodyGap } {
-    let win = target_is_windows(target)
+    let win = target_system(target).win32
     let out: str = "define i32 @main(i32 %argc, ptr %argv, ptr %envp) #0 {\nentry:\n"
     let frame_bytes: u64 = 0u64
     let frame_align: u64 = 16u64
@@ -974,7 +974,7 @@ priv fn entry_emit_main(spec: EntryIrSpec, target: LlvmTarget, buf_flush: Option
     }
     let has_range = spec.kind is EntryIrKind.TestBatch { .. } && nparams >= 2
     let has_batch = spec.kind is EntryIrKind.TestBatch { .. }
-    let test_done: EntryTestDone = if has_batch && !target_is_wasm(target) { .Emit } else { .Off }
+    let test_done: EntryTestDone = if has_batch && target_system(target).runs_test_batches { .Emit } else { .Off }
     let has_prop: bool = spec.prop_rt is Option.Some
     if has_batch {
         fn_frame_charge(mut frame_bytes, mut frame_align, 1u64, 1u64, "program entry")?
@@ -1141,7 +1141,7 @@ priv fn entry_emit_main(spec: EntryIrSpec, target: LlvmTarget, buf_flush: Option
         }
     }
     push_entry_main_tail(mut out, ec, spec.arena, spec.arena_sym, buf_flush, test_done, target)
-    if target is LlvmTarget.Wasm32Wasi {
+    if target_system(target).wasi_calls {
         out.push("define i32 @__main_argc_argv(i32 %argc, ptr %argv) #0 {\nentry:\n  %r = call i32 @main(i32 %argc, ptr %argv, ptr null)\n  ret i32 %r\n}\n")
         out.push("define weak void @_start() #0 {\nentry:\n  %ec = call i32 @__main_argc_argv(i32 0, ptr null)\n  %nz = icmp ne i32 %ec, 0\n  br i1 %nz, label %exit, label %ok\nexit:\n  call void @__wasi_proc_exit(i32 %ec)\n  unreachable\nok:\n  ret void\n}\n")
     }
@@ -1178,7 +1178,7 @@ priv fn emit_entry_ir_direct(spec: EntryIrSpec) -> UnitEmission fails { BodyGap 
             text
         }
     }
-    let buf_flush = if target_is_freestanding(target) { Option<UnitSym>.None } else { spec.buf_flush_sym }
+    let buf_flush = if TargetSpec.from_llvm(target).hooks().freestanding_runtime is .Some { Option<UnitSym>.None } else { spec.buf_flush_sym }
     let main_ir = entry_emit_main(spec, target, buf_flush, mut traps)?
     let meta = match spec.kind {
         EntryIrKind.Program { ret: EntryProgramRet.Fallible { support }, .. } => support.meta.clone()
@@ -1190,7 +1190,7 @@ priv fn emit_entry_ir_direct(spec: EntryIrSpec) -> UnitEmission fails { BodyGap 
     let out = "source_filename = \"blood\"\n"
     push_target_header(mut out, target, spec.target)
     push_tracked_rt_decls(mut out, spec.rt_decls, meta, target_ptr_width(target))?
-    if spec.kind is .TestBatch && !target_is_wasm(target) {
+    if spec.kind is .TestBatch && target_system(target).runs_test_batches {
         if missing_test_skip_hook_decl(spec.rt_decls, spec.rt_mode, target) is .Some(line) {
             out.push("${line}\n")
         }
@@ -1201,7 +1201,7 @@ priv fn emit_entry_ir_direct(spec: EntryIrSpec) -> UnitEmission fails { BodyGap 
         _ => ()
     }
     let decls: Vec<EmitRow> = base_unit_c_decls_for(target)
-    if target_is_windows(target) {
+    if target_system(target).win32 {
         push_c_decls(mut decls, [
             "_aligned_malloc", "_aligned_free", "_dup2", "_setmode",
             "GetStdHandle", "SetStdHandle", "SetErrorMode", "SetThreadStackGuarantee", "snprintf",
@@ -1211,9 +1211,9 @@ priv fn emit_entry_ir_direct(spec: EntryIrSpec) -> UnitEmission fails { BodyGap 
         let arena_syms: Vec<str> = if spec.arena_pre_adopt { ["mmap", "munmap"] } else { ["munmap"] }
         push_c_decls(mut decls, arena_syms, target)
     }
-    let has_test_done = spec.kind is .TestBatch && !target_is_wasm(target)
+    let has_test_done = spec.kind is .TestBatch && target_system(target).runs_test_batches
     if has_test_done {
-        if target_is_windows(target) {
+        if target_system(target).win32 {
             push_c_decls(mut decls, [
                 "CloseHandle", "CreateFileW", "GetEnvironmentVariableW",
                 "SetEnvironmentVariableW", "WriteFile", "_putenv_s",
@@ -1225,7 +1225,7 @@ priv fn emit_entry_ir_direct(spec: EntryIrSpec) -> UnitEmission fails { BodyGap 
             ], target)
         }
     }
-    if target is LlvmTarget.Wasm32Wasi {
+    if target_system(target).wasi_calls {
         decls.push(c_decl("__wasi_proc_exit", "declare void @__wasi_proc_exit(i32) noreturn nounwind \"wasm-import-module\"=\"wasi_snapshot_preview1\" \"wasm-import-name\"=\"proc_exit\""))
     }
     sort_and_dedup(mut decls)?

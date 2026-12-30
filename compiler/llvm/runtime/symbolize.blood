@@ -513,7 +513,7 @@ priv fn push_sym_lookup(mut out: str, is_darwin: bool) {
     push_blood_demangle_ir(mut out, prefix, "lk_done")
 }
 priv fn push_unwind_writer(mut out: str, link: str, target: LlvmTarget, layout: CrashTargetLayout, errno_fn: str, image: CrashImage) {
-    let is_darwin = target_is_darwin(target)
+    let is_darwin = target_system(target).obj_format is .MachO
     // Zero-alloca wrapper so `BLOOD_BACKTRACE=0` (no alternate stack on software traps) never probes
     // the symbolizer frame at `-O0`; the `noinline` body keeps allocas in `entry:` for Apple Clang AArch64 SP alignment.
     push_unwind_write_wrapper(mut out, link)

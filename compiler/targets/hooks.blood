@@ -84,6 +84,17 @@ pub fn compiler.built_in_chip(spec: TargetSpec) -> Option<ChipDescription> {
     .Some(ChipDescription { chip, startup: match spec.hooks().chip_startup { .Some(startup) => .Some(startup()), .None => .None } })
 }
 
+/// What [[TargetHooks.crash_runtime]] writes for.
+pub struct CrashInput {
+    /// The linkage of the functions, such as `hidden `, or `""`.
+    pub link: str
+    pub target: LlvmTarget
+    /// Whether the image is a library, whose host handles crashes.
+    pub library: bool
+    pub mode: RtMode
+    pub image: CrashImage
+}
+
 @derive(Copy)
 pub struct TargetHooks {
     /// Writes `@__blood_futex_wake_all(i64)`, which wakes every thread parked on an address, after
@@ -92,6 +103,9 @@ pub struct TargetHooks {
     /// The whole runtime of a target without a C library, or `None` when the runtime is built on
     /// the system's. It returns a `Result` because a stored function type can't declare `fails`.
     pub freestanding_runtime: Option<fn(RtInput) -> Result<str, BodyGap>>,
+    /// Writes the functions that report a crash with a backtrace, on the targets whose runtime is
+    /// built on the system's.
+    pub crash_runtime: fn(mut str, CrashInput) -> (),
     /// The register writes a microcontroller needs before `main`, or `None` for no writes.
     pub chip_startup: Option<fn() -> ChipStartup>,
 }

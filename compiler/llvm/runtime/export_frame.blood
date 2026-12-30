@@ -93,7 +93,7 @@ pub fn write_export_frame_runtime(mut out: str, link: str, mode: ExportFrameMode
     // slots holding `MutexUnwindNode`, scope, context-restore and export-frame records). Emitted
     // unconditionally on Darwin with zero libobjc references so any `--export-rt` host can serve a
     // `--dylib` that binds Objective-C.
-    if target_is_darwin(target) {
+    if target_system(target).objc_runtime {
         if mode is ExportFrameMode.Embedded {
             write_export_unwind_marked(mut out, "internal ", "__blood_export_unwind_marked", ty, pal, mode, depth, target)
             // Each `--cdylib` wrapper arms its own unique non-null `jmp_buf` and restores the
@@ -244,7 +244,7 @@ priv fn write_stack_cap_unwind(mut out: str, link: str, rt_mode: RtMode, target:
     let pw = target_ptr_width(target)
     push_rt_global_def(mut out, rt_mode, target, link, "@__blood_stack_cap_head", "null")
     write_stack_cap_unwind_fn(mut out, "@__blood_stack_cap_unwind", "ptr %jp", false, pw)
-    if target_is_darwin(target) {
+    if target_system(target).objc_runtime {
         write_stack_cap_unwind_fn(mut out, "@__blood_stack_cap_unwind_to", "ptr %stop", true, pw)
     }
 }
@@ -371,7 +371,7 @@ priv fn write_ctx_restore_unwind(mut out: str, link: str, rt_mode: RtMode, targe
 priv fn write_scope_unwind(mut out: str, link: str, target: LlvmTarget) {
     ensure_rt_decl(mut out, "@llvm.trap", DECL_TRAP)
     let pal = ptr_bytes(target_ptr_width(target))
-    let is_inline = target_is_wasm(target) || pal == 4
+    let is_inline = pal == 4
     let (call_pre, call_post) = if is_inline {
         (unwind_budget_suspend_ir("cl_"), unwind_budget_restore_ir("cl_"))
     } else { ("", "") }
@@ -437,7 +437,7 @@ priv fn write_scope_unwind(mut out: str, link: str, target: LlvmTarget) {
         "",
     ], "\n")
     let fallback_body = "${prof_clear}  %stop = inttoptr i64 %stop_i to ptr\n${body}"
-    if target_is_coff(target) {
+    if target_system(target).weak_strategy is .CoffComdat {
         let decl = "declare void @blood_rt_scope_unwind(i64) cold noinline nounwind"
         ensure_rt_decl(mut out, "@blood_rt_scope_unwind", decl)
         out.push(dispatch)
@@ -699,7 +699,7 @@ priv fn write_hot_unwind(mut out: str, link: str, target: LlvmTarget) {
     let w_taken = std.hot.HOT_LEASE_NODE_TAKEN / 8u64
     let w_depth = std.hot.HOT_LEASE_NODE_DEPTH / 8u64
     let owner_off = std.hot.HOT_SLOT_OWNER_OFF
-    let publish = if target_is_wasm(target) {
+    let publish = if target_system(target).park is .None {
         "store atomic i64 %tak, ptr %ep release, align 8"
     } else {
         "%cx = cmpxchg ptr %ep, i64 %exp, i64 %tak release monotonic, align 8"

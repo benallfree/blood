@@ -12,6 +12,11 @@ pub const DARWIN_CREATE_NEW: i32 = std.os.O_WRONLY | DARWIN_O_CREAT | DARWIN_O_E
 pub const SYSTEM_MACOS: TargetSystem = TargetSystem {
     os: .MacOs, env: .Darwin, obj_format: .MachO, weak_strategy: .MachOWeak,
     blame_section: .MachOText, errno: .DarwinError, nonlazy_c_calls: false,
+    has_host_process: true, objc_runtime: true, unwind_tables: false, c_functions: .Darwin,
+    thread_exit: .TlvAtexit, park: .OsSync, environ: .NsGetEnviron, win32: false, mmap_arenas: false,
+    wasi_calls: false, compact_traps: false, long_is_pointer_wide: true, nfds_bits: 32, off_bits: 64,
+    dso_local_data: true, small_memory: false,
+    tls_by_accessor: true, initial_exec_tls: true, export_mark: .None, runs_test_batches: true,
 }
 pub const SYSTEM_IOS: TargetSystem = TargetSystem { os: .Ios, ..SYSTEM_MACOS }
 pub const SYSTEM_IOS_SIMULATOR: TargetSystem = TargetSystem { os: .IosSimulator, ..SYSTEM_MACOS }
@@ -34,5 +39,5 @@ priv fn apple_futex_wake_all(mut out: str) {
 }
 
 pub fn apple_hooks() -> TargetHooks {
-    TargetHooks { futex_wake_all: apple_futex_wake_all, freestanding_runtime: .None, chip_startup: .None }
+    TargetHooks { futex_wake_all: apple_futex_wake_all, freestanding_runtime: .None, crash_runtime: push_posix_crash_runtime, chip_startup: .None }
 }

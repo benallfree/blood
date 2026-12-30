@@ -27,5 +27,5 @@ priv fn android_futex_wake_all(mut out: str) {
 }
 
 pub fn android_arm64_hooks() -> TargetHooks {
-    TargetHooks { futex_wake_all: android_futex_wake_all, freestanding_runtime: .None, chip_startup: .None }
+    TargetHooks { futex_wake_all: android_futex_wake_all, freestanding_runtime: .None, crash_runtime: push_posix_crash_runtime, chip_startup: .None }
 }

@@ -88,7 +88,7 @@ priv fn crc32_shuf_global() -> str {
 
 /// Tail-folding strategy for `Crc32Ieee`; callers return early on [[clmul_hw_disabled]] first.
 priv fn crc32_tail_mode(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs) -> CrcTailMode {
-    if target_is_apple_arm64(target) {
+    if target_definition(target).crypto_probe is .Fixed {
         return if isa is SimdIsa.NeonCrypto { CrcTailMode.ArmTbl } else { CrcTailMode.Shift128 }
     }
     if is_x86_64_target(target) {
@@ -98,8 +98,8 @@ priv fn crc32_tail_mode(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs)
             _ => CrcTailMode.Shift128
         }
     }
-    match target {
-        LlvmTarget.Aarch64Linux | LlvmTarget.Aarch64Android | LlvmTarget.Aarch64Windows => match isa {
+    match target_definition(target).crypto_probe {
+        .AuxVector | .ProcessorFeature => match isa {
             SimdIsa.Neon | SimdIsa.NeonCrypto => CrcTailMode.ArmTbl
             _ => CrcTailMode.Shift128
         }
@@ -395,13 +395,13 @@ priv fn push_crc32_ieee_helpers(target: LlvmTarget, isa: SimdIsa, attrs: TargetC
         return "@__blood_crc32_ieee_sw"
     }
     let tail = crc32_tail_mode(target, isa, attrs)
-    if target_is_apple_arm64(target) {
+    if target_definition(target).crypto_probe is .Fixed {
         if isa is SimdIsa.NeonCrypto { push_crc32_arm_helpers(attrs, tail, mut traps); return "@__blood_crc32_ieee_arm" }
         traps.allocs.push(text_def_row("@__blood_crc32_ieee_sw", crc32_sw_ir(), true))
         return "@__blood_crc32_ieee_sw"
     }
-    match target {
-        LlvmTarget.X86_64Linux | LlvmTarget.X86_64MacOs | LlvmTarget.X86_64Windows => {
+    match target_definition(target).crypto_probe {
+        .Cpuid => {
             traps.allocs.push(text_def_row("@__blood_crc32_ieee_sw", crc32_sw_ir(), true))
             push_x86_pclmul_decl(mut traps)
             traps.sites.push(target_feature_attr_row("#3", "+pclmul", attrs))
@@ -415,9 +415,9 @@ priv fn push_crc32_ieee_helpers(target: LlvmTarget, isa: SimdIsa, attrs: TargetC
             traps.allocs.push(text_def_row("@__blood_crc32_ieee_dispatch", crc32_x86_dispatch_ir(), true))
             "@__blood_crc32_ieee_dispatch"
         }
-        LlvmTarget.Aarch64Linux | LlvmTarget.Aarch64Android | LlvmTarget.Aarch64Windows => {
+        .AuxVector | .ProcessorFeature => {
             if isa is SimdIsa.NeonCrypto { push_crc32_arm_helpers(attrs, tail, mut traps); return "@__blood_crc32_ieee_arm" }
-            let (glob, probe) = if target is LlvmTarget.Aarch64Linux | LlvmTarget.Aarch64Android {
+            let (glob, probe) = if target_definition(target).crypto_probe is .AuxVector {
                 ("@__blood_hwcap_pmull", arm64_auxval_probe_ir("@__blood_hwcap_pmull", 16, "%bit", "%has"))
             } else {
                 ("@__blood_win_pmull", arm64_win_crypto_probe_ir("@__blood_win_pmull", "%ok", "%has"))

@@ -41,10 +41,10 @@ pub fn target_errno_fn(t: LlvmTarget) -> str {
 /// 64-bit-inode `struct stat` (arm64 macOS exports only the unsuffixed names). Returns `None`
 /// when no rewrite applies (zero allocation on the hot path). // kaizen:allow-compat
 pub fn target_c_symbol_alias(t: LlvmTarget, symbol: str) -> Option<str> {
-    if t is LlvmTarget.Aarch64Android && symbol == "__errno_location" {
+    if target_system(t).errno is .BionicErrno && symbol == "__errno_location" {
         return Option.Some("__errno")
     }
-    if t is .X86_64MacOs {
+    if target_definition(t).inode64_symbols {
         return match symbol {
             "stat" => .Some("stat$$INODE64")
             "lstat" => .Some("lstat$$INODE64")
@@ -61,12 +61,10 @@ pub fn target_c_symbol_alias(t: LlvmTarget, symbol: str) -> Option<str> {
 /// On Windows this traps only Darwin-only and Linux-only symbols, never POSIX symbols that a
 /// Win32 compatibility shim or MSVC CRT may supply. // kaizen:allow-compat
 pub fn target_lacks_c_symbol(t: LlvmTarget, symbol: str) -> bool {
-    if target_is_darwin(t) {
-        is_linux_only(symbol)
-    } else if target_is_windows(t) || target_is_wasm(t) || target_is_bare_metal(t) {
-        is_darwin_only(symbol) || is_linux_only(symbol)
-    } else {
-        is_darwin_only(symbol)
+    match target_system(t).c_functions {
+        .Darwin => is_linux_only(symbol)
+        .Linux => is_darwin_only(symbol)
+        .Neither => is_darwin_only(symbol) || is_linux_only(symbol)
     }
 }
 
@@ -109,7 +107,7 @@ pub fn c_extension_for(t: LlvmTarget, s: BirScalar) -> str {
 /// return full `i32` values without enforcing C extension, so incoming values stay bare and LLVM
 /// narrows them to `s`'s width; other targets match [[c_extension_for]].
 priv fn c_incoming_extension_for(t: LlvmTarget, s: BirScalar) -> str {
-    if target_is_wasm(t) { "" } else { c_extension_for(t, s) }
+    if !target_definition(t).c_callers_extend { "" } else { c_extension_for(t, s) }
 }
 
 /// Target-aware C ABI extension attribute for an outgoing `_Bool` (`i1`), projected from
@@ -126,7 +124,7 @@ pub fn c_bool_ext_for(t: LlvmTarget) -> str {
 /// incoming `i1` bare so LLVM narrows the host's `i32` to bit 0; other targets match
 /// [[c_bool_ext_for]].
 priv fn c_incoming_bool_ext_for(t: LlvmTarget) -> str {
-    if target_is_wasm(t) { "" } else { c_bool_ext_for(t) }
+    if !target_definition(t).c_callers_extend { "" } else { c_bool_ext_for(t) }
 }
 
 priv fn c_scalar_param_with(s: BirScalar, ext: str) -> str {
@@ -174,7 +172,7 @@ pub fn is_longjmp_sym(symbol: str) -> bool {
 /// 2-operand MSVC entry point with an appended frame pointer (`_setjmp` on x64, `_setjmpex` on
 /// arm64). Shared by [[extern_c_sig]] and `c_call` so declarations and calls always agree.
 pub fn windows_rewrites_setjmp(t: LlvmTarget, symbol: str, n_operands: u64, variadic: bool) -> bool {
-    target_is_windows(t) && (symbol == "_setjmp" || symbol == "_setjmpex") && !variadic && n_operands == 1u64
+    target_setjmp_abi(t).frame_intrinsic_sym is .Some && (symbol == "_setjmp" || symbol == "_setjmpex") && !variadic && n_operands == 1u64
 }
 
 /// Physical C parameters, before the variadic tail, including the implicit lengths and encodings.
@@ -253,7 +251,7 @@ pub fn extern_c_sig(m: BirModule, mut memo: EmitMemo, t: LlvmTarget, sig: CSigna
 /// Objective-C exception toward a `blood_objc_try` guard, so its declaration promises nothing; a
 /// caller whose own `#0` is `nounwind` (no Objective-C unwinder linked) emits the same call.
 pub fn c_extern_unwind_attrs(t: LlvmTarget) -> str {
-    if target_is_darwin(t) { "" } else { " nounwind" }
+    if target_system(t).objc_runtime { "" } else { " nounwind" }
 }
 
 /// Emit a structured LLVM function definition from `(label, instructions)` blocks.

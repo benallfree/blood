@@ -1,7 +1,11 @@
 /// Arm's Cortex-M4, with or without its floating-point unit.
 namespace compiler;
 
-pub const CPU_CORTEX_M4: TargetCpu = TargetCpu { arch: .Thumbv7em, ptr_width: .B32, endian: .Little }
+pub const CPU_CORTEX_M4: TargetCpu = TargetCpu {
+    arch: .Thumbv7em, ptr_width: .B32, endian: .Little,
+    frame_address: false, call_tail_bytes: 2, spin_hint: .None,
+    volatile_u64: false, vec16: .Eight, widens_f16: false, shares_loop_divisors: true,
+}
 
 /// A target for `chip`, a microcontroller with this core and no operating system.
 pub fn cortex_m4_target(target: LlvmTarget, move name: str, move triple: str, chip: TargetChip) -> TargetDefinition {
@@ -16,6 +20,8 @@ pub fn cortex_m4_core(target: LlvmTarget, move triple: str, fpu: bool) -> Target
         system: if fpu { SYSTEM_BARE_METAL_HARD_FLOAT } else { SYSTEM_BARE_METAL },
         chip: .None,
         c_abi: .Aapcs32, c_narrow_int_ext: .SignZeroExt, c_bool_ext: .ZeroExt,
+        c_callers_extend: true, stack_probe_attrs: "",
+        crypto_probe: .None, probes_avx512: false, variadic_floats_in_gprs: false, objc_stret: false, inode64_symbols: false,
         data_layout: "e-m:e-p:32:32-Fi8-i64:64-v128:64:128-a:0:32-n32-S64",
         cpu_flag: .Some(if fpu { "-mcpu=cortex-m4" } else { "-mcpu=cortex-m4+nofp" }),
         crash_layout: .None,
@@ -31,6 +37,7 @@ pub fn cortex_m_hooks(chip_startup: Option<fn() -> ChipStartup>) -> TargetHooks 
     TargetHooks {
         futex_wake_all: single_thread_futex_wake_all,
         freestanding_runtime: .Some(cortex_m_freestanding_runtime),
+        crash_runtime: push_crash_stubs,
         chip_startup,
     }
 }

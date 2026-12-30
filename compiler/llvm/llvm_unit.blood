@@ -38,7 +38,7 @@ priv const ARENA_MMAP_FLAGS_LINUX: i32 = 34i32
 /// Whether `target` (Linux or Android, matching `std.os.linux()`) backs per-thread arena blocks
 /// directly with `mmap`/`munmap` instead of `posix_memalign`/`free`.
 priv fn target_uses_mmap_arena(target: LlvmTarget) -> bool {
-    target_os_tag(target) == 0u8
+    target_system(target).mmap_arenas
 }
 
 /// IR statements freeing a non-null per-thread arena block `ptr_reg` on `target`.
@@ -46,7 +46,7 @@ pub fn arena_block_free_ir(ptr_reg: str, target: LlvmTarget) -> str {
     if target_uses_mmap_arena(target) {
         "  %abf_raw = getelementptr inbounds i8, ptr ${ptr_reg}, i64 -${ARENA_MMAP_HDR_BYTES}\n  %abf_tot = load i64, ptr %abf_raw, align 8\n  %abf_raw_i = ptrtoint ptr %abf_raw to i64\n  %abf_um = call i32 @munmap(i64 %abf_raw_i, i64 %abf_tot)\n"
     } else {
-        let free_fn: str = if target_is_windows(target) { "@_aligned_free" } else { "@free" }
+        let free_fn: str = if target_system(target).win32 { "@_aligned_free" } else { "@free" }
         "  call void ${free_fn}(ptr ${ptr_reg})\n"
     }
 }
@@ -383,19 +383,19 @@ priv fn emit_unit_body_in(
         // range, a slice extent, a disjoint-region promise) is the export's trap even when the
         // inner body has none. Under compact wasm32 release it emits the same `(fn_id, expr)` ids
         // directly, and the trap it can raise anchors `@__blood_last_trap_ptr` for the host.
-        if target is LlvmTarget.Wasm32Unknown && (input.rt_mode is RtMode.Library || input.rt_mode is RtMode.HostExport) && !run.ctx.f.signal_safe && !wasm_internal {
+        if target_system(target).compact_traps && (input.rt_mode is RtMode.Library || input.rt_mode is RtMode.HostExport) && !run.ctx.f.signal_safe && !wasm_internal {
             record_wasm_host_export_demands(mut e.traps, "@$c_name", m, mut e.memo, run.ctx.f, run.ops, e.traps.trap_interns > wrap_interns_before)
         }
         if e.md.debug {
             wrap_ir = attach_export_wrapper_debug(wrap_ir, mut e.md, input.source, c_name)
         }
         bodies.push(text_def_row("@$c_name", wrap_ir, false))
-        if target_is_wasm(target) && !wasm_internal { bodies.push(used_row("@$c_name")) }
+        if target_system(target).export_mark is .WasmName && !wasm_internal { bodies.push(used_row("@$c_name")) }
     }
     // Pin `@__blood_hot_unwind` through a retained pointer constant in `--dylib` (`RtMode.Shared`)
     // images that publish hot leases so a pre-patch `--export-rt` host fails `dlopen` eagerly
     // (even under `RTLD_LAZY`) instead of running without a TLS-word-33 unwinder.
-    if input.rt_mode is RtMode.Shared && !(target is LlvmTarget.Wasm32Unknown) && unit_name_is_hot_lease_claim(input.self_sym.unit_name) {
+    if input.rt_mode is RtMode.Shared && target_system(target).has_host_process && unit_name_is_hot_lease_claim(input.self_sym.unit_name) {
         let pal = ptr_bytes(target_ptr_width(target))
         e.traps.sites.push(decl_row("@__blood_hot_unwind", "declare void @__blood_hot_unwind(i64) cold noinline nounwind"))
         e.traps.sites.push(global_row("@__blood_require_hot_unwind", "@__blood_require_hot_unwind = internal constant ptr @__blood_hot_unwind, align $pal\n", true))
@@ -673,7 +673,7 @@ priv fn finish_fn_unit_in(input: UnitInput, m: BirModule, mut e: Emit, mut parts
     let rows: Vec<EmitRow> = Vec.with_capacity(input.rt_decls.len() + 32u64 + parts.refs.callees.len() + parts.strings.texts.len() + parts.bodies.len() + parts.glue.len() + parts.helpers.len() + e.md.nodes.len())
     let meta = tracked_meta(e.memo)
     push_tracked_rt_decl_rows(mut rows, input.rt_decls, meta, e.memo.abi.ptr)?
-    if native_checks && !target_is_wasm(target) && unit_name_is_test_skip(input.self_sym.unit_name) {
+    if native_checks && target_system(target).runs_test_batches && unit_name_is_test_skip(input.self_sym.unit_name) {
         if missing_test_skip_hook_decl(input.rt_decls, input.rt_mode, target) is .Some(line) {
             rows.push(external_global_row(TEST_SKIP_HOOK_SYM, move line))
         }

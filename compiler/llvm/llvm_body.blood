@@ -7,20 +7,17 @@ pub struct FnCtx { f: BirFunction, target: LlvmTarget, abi: FnAbi, ownership: Fn
 pub fn body_reg_ty(c: FnCtx, r: u32) -> u32 { c.f.reg_types[r.to_u64()] }
 
 /// Emits `std.rt.frame_address()` directly at its LLVM call site into `dst_ssa` so it reads
-/// the caller's own live frame on x86-64/AArch64 (and `0` on `wasm32` and Cortex-M), even when the caller
+/// the caller's own live frame (and `0` where [[TargetCpu.frame_address]] is false), even when the caller
 /// is cold or counted and skips leaf mirroring.
 priv fn emit_frame_address(mut e: Emit, mut fe: FnEmitter, target: LlvmTarget, dst_ssa: str) {
-    match target_profile(target).arch {
-        .X86_64 | .Aarch64 => {
-            let n = fresh_tmp(mut fe)
-            let fa_ir = "  %fa_~n = call ptr @llvm.frameaddress.p0(i32 0)\n"
-            fe.traps.sites.push(decl_row("@llvm.frameaddress.p0", DECL_FRAMEADDRESS.clone()))
-            emit_ir0(mut e.out, fe, fa_ir, n)
-            emit_ir1(mut e.out, fe, "  ~0 = ptrtoint ptr %fa_~n to i64\n", n, dst_ssa)
-        }
-        .Wasm32 | .Thumbv7em => {
-            emit_ir1(mut e.out, fe, "  ~0 = add i64 0, 0\n", 0, dst_ssa)
-        }
+    if target_cpu(target).frame_address {
+        let n = fresh_tmp(mut fe)
+        let fa_ir = "  %fa_~n = call ptr @llvm.frameaddress.p0(i32 0)\n"
+        fe.traps.sites.push(decl_row("@llvm.frameaddress.p0", DECL_FRAMEADDRESS.clone()))
+        emit_ir0(mut e.out, fe, fa_ir, n)
+        emit_ir1(mut e.out, fe, "  ~0 = ptrtoint ptr %fa_~n to i64\n", n, dst_ssa)
+    } else {
+        emit_ir1(mut e.out, fe, "  ~0 = add i64 0, 0\n", 0, dst_ssa)
     }
 }
 
@@ -41,7 +38,7 @@ pub fn rt_cell_global_for(mode: RtMode, target: LlvmTarget, s: RtSingleton) -> s
     let tl = rt_singleton_tls_word(mode, target, row.tls)
     let head = "${row.sym} = "
     let tail = "global [${row.bytes} x i8]"
-    if mode is RtMode.Shared || target_is_wasm(target) {
+    if mode is RtMode.Shared || !target_system(target).dso_local_data {
         "${head}external ${tl}${tail}, align ${row.align}\n"
     } else {
         "${head}external dso_local ${tl}${tail}, align ${row.align}\n"
@@ -68,7 +65,7 @@ pub fn rt_cell_row(mode: RtMode, target: LlvmTarget, s: RtSingleton) -> EmitRow 
 /// `dso_local [thread_local] global` definition per singleton; Wasm emits plain
 /// `${link}thread_local global`; Unix and Mach-O keep the initial-exec word per mode.
 pub fn rt_singletons_defined_for(mode: RtMode, link: str, target: LlvmTarget) -> str {
-    let vis: str = if target_is_coff(target) { "dso_local " } else { link }
+    let vis: str = if target_system(target).weak_strategy is .CoffComdat { "dso_local " } else { link }
     let out: str = ""
     for s in [RtSingleton.Root, RtSingleton.Tls, RtSingleton.Tid] {
         let row = rt_singleton(s)
@@ -247,16 +244,16 @@ pub fn push_scalar_op(mut e: Emit, mut fe: FnEmitter, c: FnCtx, m: BirModule, op
             let d = reg_ssa(fe, dst)
             let s = reg_ssa(fe, src)
             if c.spin_loop_hint {
-                match target_profile(c.target).arch {
-                    .X86_64 => {
+                match target_cpu(c.target).spin_hint {
+                    .X86Pause => {
                         fe.traps.sites.push(decl_row("@llvm.x86.sse2.pause", "declare void @llvm.x86.sse2.pause() nounwind"))
                         inst_push(mut e.out, fe, "  call void @llvm.x86.sse2.pause()")
                     }
-                    .Aarch64 => {
+                    .Arm64Isb => {
                         fe.traps.sites.push(decl_row("@llvm.aarch64.isb", "declare void @llvm.aarch64.isb(i32) nounwind"))
                         inst_push(mut e.out, fe, "  call void @llvm.aarch64.isb(i32 15)")
                     }
-                    .Wasm32 | .Thumbv7em => ()
+                    .None => ()
                 }
                 let t = llvm_ty(m, mut e.memo, ty)
                 emit_ir3(mut e.out, fe, "  ~0 = select i1 true, ~1 ~2, ~1 ~2\n", 0, d, t, s)
@@ -532,7 +529,7 @@ priv fn ensure_check_ebuf(mut fe: FnEmitter) {
 /// Write one check-failure diagnostic fragment to stderr: `@dprintf(2, ...)` on Unix, or stack
 /// `[512 x i8]` + `@snprintf` + `@__blood_rt_write_err` on Windows (zero `@dprintf` references).
 priv fn emit_check_print(mut out: str, mut fe: FnEmitter, id: str, fmt_args: str) {
-    if target_is_windows(fe.target) {
+    if target_system(fe.target).win32 {
         ensure_check_ebuf(mut fe)
         emit_ir2(mut out, fe, "  %cwfmt_~0 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr nonnull %chk_ebuf, i64 512, ~1)\n  %cwneg_~0 = icmp slt i32 %cwfmt_~0, 0\n  %cwpos_~0 = select i1 %cwneg_~0, i32 0, i32 %cwfmt_~0\n  %cwbig_~0 = icmp sgt i32 %cwpos_~0, 511\n  %cwcl_~0 = select i1 %cwbig_~0, i32 511, i32 %cwpos_~0\n  %cw64_~0 = zext i32 %cwcl_~0 to i64\n  call void @__blood_rt_write_err(ptr nonnull %chk_ebuf, i64 %cw64_~0)\n", 0, id, fmt_args)
     } else {
@@ -579,7 +576,7 @@ pub fn push_check_row(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, a
     if c.check_mode is .Skip && !is_text_operand(m, arm.ty) {
         fail BodyGap { reason: "std.rt.test_skip check at $at requires a text operand" }
     }
-    let emit_skip = c.check_mode is .Skip && !target_is_wasm(c.target)
+    let emit_skip = c.check_mode is .Skip && target_system(c.target).runs_test_batches
     emit_ir2(mut out, fe, "  br i1 ~0, label %chk_ok_~1, label %chk_fail_~1\nchk_fail_~1:~r  %cfl_~1 = call i32 @fflush(ptr null)\n", 0, ok, at)
     if emit_skip {
         let pal = ptr_bytes(target_ptr_width(c.target))

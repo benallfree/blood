@@ -11,7 +11,14 @@ pub const LINUX_CREATE_NEW: i32 = std.os.O_WRONLY | LINUX_O_CREAT | LINUX_O_EXCL
 pub const SYSTEM_LINUX_GNU: TargetSystem = TargetSystem {
     os: .Linux, env: .Gnu, obj_format: .Elf, weak_strategy: .ElfComdat,
     blame_section: .DotBloodBlame, errno: .GlibcLocation, nonlazy_c_calls: true,
+    has_host_process: true, objc_runtime: false, unwind_tables: false, c_functions: .Linux,
+    thread_exit: .PthreadKey, park: .Futex { nr: 202 }, environ: .Environ, win32: false, mmap_arenas: true,
+    wasi_calls: false, compact_traps: false, long_is_pointer_wide: true, nfds_bits: 64, off_bits: 64,
+    dso_local_data: true, small_memory: false,
+    tls_by_accessor: false, initial_exec_tls: true, export_mark: .None, runs_test_batches: true,
 }
+/// `SYS_futex` in Linux's generic system call table, which arm64 uses. x86-64 has a table of its own.
+pub const LINUX_FUTEX_GENERIC: ParkCalls = ParkCalls.Futex { nr: 98 }
 pub const SYSTEM_LINUX_MUSL: TargetSystem = TargetSystem { env: .Musl, ..SYSTEM_LINUX_GNU }
 
 /// `setjmp` with declarations that skip the PLT, as every other C function on Linux has.

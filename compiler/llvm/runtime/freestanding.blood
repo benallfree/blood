@@ -63,7 +63,7 @@ priv fn freestanding_rt_ir(rt: RtInput, target: LlvmTarget, pages: FreestandingP
     if rt.mode is RtMode.Shared {
         fail BodyGap { reason: "shared runtime is supplied by the host" }
     }
-    if !target_is_freestanding(target) {
+    if !(TargetSpec.from_llvm(target).hooks().freestanding_runtime is .Some) {
         fail BodyGap { reason: "freestanding runtime requires a freestanding target, got ${rt.target}" }
     }
     if !(target_ptr_width(target) is PtrWidth.B32) {
@@ -378,7 +378,7 @@ priv fn push_freestanding_alloc_libc(mut out: str, link: str) {
 }
 
 priv fn freestanding_export_attr(target: LlvmTarget, name: str) -> str {
-    if target_is_wasm(target) { "\"wasm-export-name\"=\"$name\" " } else { "" }
+    if target_system(target).export_mark is .WasmName { "\"wasm-export-name\"=\"$name\" " } else { "" }
 }
 
 priv fn push_freestanding_allocator(mut out: str, target: LlvmTarget, link: str, host_exports: FreestandingHostExports, pages: FreestandingPageSource) {

@@ -19,7 +19,27 @@ pub struct TargetCpu {
     pub arch: TargetArch,
     pub ptr_width: PtrWidth,
     pub endian: Endian,
+    /// Whether `llvm.frameaddress` gives a function its own stack frame's address. A program reads 0
+    /// where it doesn't.
+    pub frame_address: bool,
+    /// The bytes a return address is moved back to land inside the call it returns from.
+    pub call_tail_bytes: u64,
+    /// What a thread that spins on a lock runs between two reads.
+    pub spin_hint: SpinHint,
+    /// Whether a volatile 64-bit access is one instruction that never repeats. `ldrd` on a Cortex-M
+    /// may be interrupted and restarted, which would repeat a device access.
+    pub volatile_u64: bool,
+    /// The alignment of a 16-byte vector in memory.
+    pub vec16: Vec16Align,
+    /// Whether `f16` arithmetic has to be widened to `f32` and rounded back explicitly.
+    pub widens_f16: bool,
+    /// Whether two divisions by one divisor in a loop share its reciprocal.
+    pub shares_loop_divisors: bool,
 }
+
+/// The instruction a spinning thread gives the CPU.
+@derive(std.Eq, Copy)
+pub enum SpinHint { None, X86Pause, Arm64Isb }
 
 /// The system layer: an operating system with its C library, or a WebAssembly host. It holds what
 /// is true of the system on every CPU it runs on.
@@ -41,7 +61,72 @@ pub struct TargetSystem {
     /// `RtLibUseGOT` is intentionally omitted because `tools/binsec` stubs LLVM-synthesized
     /// `memcpy`, `memset`, and `memmove` via `.plt`, so synthesized libcalls remain on `.plt`.
     pub nonlazy_c_calls: bool,
+    /// Whether an image shares its process with a host that a trap can return to, and threads the
+    /// host started.
+    pub has_host_process: bool,
+    /// Whether the system has Objective-C's runtime, whose exceptions unwind through Blood's frames.
+    pub objc_runtime: bool,
+    /// Whether every function carries unwind tables, which the system's stack walk reads.
+    pub unwind_tables: bool,
+    /// Whose C functions the system has beyond the ones they all share. A call to another's traps.
+    pub c_functions: CFunctions,
+    /// How a thread's exit runs Blood's cleanup.
+    pub thread_exit: ThreadExit,
+    /// How a thread sleeps on an address.
+    pub park: ParkCalls,
+    /// Where the process keeps its environment.
+    pub environ: EnvironCell,
+    /// Whether the runtime reaches the system through Win32 and Microsoft's C library rather than
+    /// POSIX. That library has a `free` of its own for aligned blocks and no `dprintf`, and it leaves
+    /// out the 128-bit division and `f16` helpers LLVM calls.
+    pub win32: bool,
+    /// Whether the runtime reaches the host through WASI preview 1.
+    pub wasi_calls: bool,
+    /// Whether a release build's trap reports numbers, which the host looks up, in place of text.
+    pub compact_traps: bool,
+    /// Whether C's `long` is as wide as a pointer. It has 32 bits where it isn't.
+    pub long_is_pointer_wide: bool,
+    /// The bits of `nfds_t`.
+    pub nfds_bits: u64,
+    /// The bits of `off_t`.
+    pub off_bits: u64,
+    /// Whether a thread's arena blocks come from `mmap`, whose pages arrive zeroed.
+    pub mmap_arenas: bool,
+    /// Whether data another image defines can be declared `dso_local`.
+    pub dso_local_data: bool,
+    /// Whether code has to stay small, without vectors or large tables on the stack. It answers
+    /// `std.cpu.has_vectors()` and `std.cpu.has_large_stack()` with no.
+    pub small_memory: bool,
+    /// Whether an image loaded after another reads its thread-locals through a function.
+    pub tls_by_accessor: bool,
+    /// Whether a thread-local of the main program can have a fixed place, found at start-up.
+    pub initial_exec_tls: bool,
+    /// How a symbol is marked for use from outside the image.
+    pub export_mark: ExportMark,
+    /// Whether the test runner starts a test image and reads its results from a file.
+    pub runs_test_batches: bool,
 }
+
+/// The C functions that only one kernel and its C library have.
+@derive(std.Eq, Copy)
+pub enum CFunctions { Darwin, Linux, Neither }
+
+/// The system's hook for a thread that ends.
+@derive(std.Eq, Copy)
+pub enum ThreadExit { None, TlvAtexit, PthreadKey, FlsCallback }
+
+/// The system calls that wait on an address and wake its waiters. `Futex` has `SYS_futex`'s number.
+@derive(std.Eq, Copy)
+pub enum ParkCalls { None, OsSync, WaitOnAddress, Futex { nr: u32 } }
+
+/// The variable or function that leads to the environment.
+@derive(std.Eq, Copy)
+pub enum EnvironCell { NsGetEnviron, PEnviron, Environ, Own }
+
+/// How an exported symbol is marked: not at all, as COFF's `dllexport`, or with a WebAssembly export
+/// name.
+@derive(std.Eq, Copy)
+pub enum ExportMark { None, DllExport, WasmName }
 
 /// The chip layer: the memory and interrupts of a microcontroller, and what its files need. The
 /// linker script, the vector table and the UF2 file are made from it.
@@ -58,6 +143,21 @@ pub struct TargetChip {
     pub has_fpu: bool,
     /// The id that marks UF2 files for this chip, on the chips with USB.
     pub uf2_family: Option<u32>,
+}
+
+/// How a program learns which cryptography instructions it can use.
+@derive(std.Eq, Copy)
+pub enum CryptoProbe {
+    /// It uses none.
+    None
+    /// The build decides, because every CPU the target runs on has the same ones.
+    Fixed
+    /// x86-64's `cpuid`.
+    Cpuid
+    /// Linux's auxiliary vector.
+    AuxVector
+    /// `IsProcessorFeaturePresent` on Windows.
+    ProcessorFeature
 }
 
 /// One build target. Every field is required, so a new target states each fact or takes it from the
@@ -79,6 +179,22 @@ pub struct TargetDefinition {
     pub c_abi: CAbi,
     pub c_narrow_int_ext: CNarrowIntExt,
     pub c_bool_ext: CBoolExt,
+    /// Whether a C caller widens narrow integer and `_Bool` arguments as `c_narrow_int_ext` and
+    /// `c_bool_ext` say. Where it may not, the function narrows them itself.
+    pub c_callers_extend: bool,
+    /// How a program finds out which cryptography instructions the CPU has.
+    pub crypto_probe: CryptoProbe,
+    /// Whether a program may ask `cpuid` for AVX-512. Darwin turns it on lazily, so the answer there
+    /// would be a false no.
+    pub probes_avx512: bool,
+    /// Whether a variadic C call passes records of floats in integer registers.
+    pub variadic_floats_in_gprs: bool,
+    /// Whether Objective-C returns a record in memory through `objc_msgSend_stret`.
+    pub objc_stret: bool,
+    /// Whether the `stat` functions for 64-bit inodes have the suffix `$INODE64`.
+    pub inode64_symbols: bool,
+    /// The attributes that make functions touch each stack page they claim, or `""`.
+    pub stack_probe_attrs: str,
     /// The LLVM `target datalayout` string in every module header.
     pub data_layout: str,
     /// The default Clang CPU or baseline-feature flag, or `None` when the toolchain's generic
@@ -91,6 +207,14 @@ pub struct TargetDefinition {
     /// without it. Stated per target because `std.os.O_CREAT` is the compiler host's value.
     pub create_new_open_flags: Option<i32>,
 }
+
+/// The CPU layer of `t`.
+@budget(max_heap_allocs: 0)
+pub fn compiler.target_cpu(t: LlvmTarget) -> TargetCpu { target_definition(t).cpu }
+
+/// The system layer of `t`.
+@budget(max_heap_allocs: 0)
+pub fn compiler.target_system(t: LlvmTarget) -> TargetSystem { target_definition(t).system }
 
 /// The allocation-free facts of `d` that the rest of the compiler compares, hashes and stores.
 @budget(max_heap_allocs: 0)

@@ -488,10 +488,11 @@ pub fn push_runtime_op(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, 
             emit_ir4(mut out, fe, "  %vsp_~n = inttoptr i64 ~0 to ptr\n  store volatile ~1 ~2, ptr %vsp_~n, align ~3\n", n, reg_ssa(fe, addr), ity, reg_ssa(fe, val), ir_id("", al))
         }
         BirOp.Park { op: park_op, addr, expected } => {
-            if target_is_wasm(c.target) { return }
+            let park = target_system(c.target).park
+            if park is .None { return }
             let n = fresh_tmp(mut fe)
             let a = reg_ssa(fe, addr)
-            if target_is_darwin(c.target) {
+            if park is .OsSync {
                 match park_op {
                     ParkOp.Wait => {
                         push_c_decls(mut fe.traps.sites, ["os_sync_wait_on_address"], c.target)
@@ -512,7 +513,7 @@ pub fn push_runtime_op(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, 
                         emit_ir0(mut out, fe, DARWIN_PARK_WAKE_ALL_CALL_IR, n)
                     }
                 }
-            } else if target_is_windows(c.target) {
+            } else if park is .WaitOnAddress {
                 match park_op {
                     ParkOp.Wait => {
                         push_c_decls(mut fe.traps.sites, ["WaitOnAddress"], c.target)
@@ -529,9 +530,9 @@ pub fn push_runtime_op(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, 
                         emit_ir1(mut out, fe, "  %pkp_~n = inttoptr i64 ~0 to ptr\n  call void @WakeByAddressAll(ptr %pkp_~n)\n", n, a)
                     }
                 }
-            } else {
+            } else if park is .Futex { nr: number } {
                 push_c_decls(mut fe.traps.sites, ["syscall"], c.target)
-                let nr = if c.target is LlvmTarget.Aarch64Linux | LlvmTarget.Aarch64Android { "98" } else { "202" }
+                let nr = "$number"
                 match park_op {
                     ParkOp.Wait => {
                         let er = expected ?? fail BodyGap { reason: "park wait missing expected" }
@@ -661,27 +662,17 @@ priv fn atom_width_ty(w: AtomWidth) -> (str, u64) {
     match w { AtomWidth.U8 => ("i8", 1), AtomWidth.U16 => ("i16", 2), AtomWidth.U32 => ("i32", 4), AtomWidth.U64 => ("i64", 8) }
 }
 
-/// The LLVM type and natural alignment of one volatile access. Exhaustive over
-/// `target_profile(target).arch` so any future 32-bit architecture that splits `i64` must decide
-/// `U64` explicitly (`Wasm32` has native `i64.load` and `i64.store`).
+/// The LLVM type and natural alignment of one volatile access. A CPU says in
+/// [[TargetCpu.volatile_u64]] whether it has one for 64 bits.
 priv fn volatile_width_ty(target: LlvmTarget, w: AtomWidth) -> (str, u64) fails { BodyGap } {
-    if !volatile_width_ok(target_profile(target).arch, w) {
+    if !volatile_width_ok(target_cpu(target), w) {
         fail BodyGap { reason: "a 64-bit volatile access is not one instruction on this target" }
     }
     atom_width_ty(w)
 }
 
-/// Whether `arch` lowers `w` as a single volatile access (exhaustive so new arches decide `U64`).
-priv fn volatile_width_ok(arch: TargetArch, w: AtomWidth) -> bool {
-    match w {
-        .U8 | .U16 | .U32 => true
-        .U64 => match arch {
-            .Aarch64 | .X86_64 | .Wasm32 => true
-            // `ldrd` on a Cortex-M may be interrupted and restarted, so it can repeat a device access.
-            .Thumbv7em => false
-        }
-    }
-}
+/// Whether `cpu` lowers `w` as a single volatile access.
+priv fn volatile_width_ok(cpu: TargetCpu, w: AtomWidth) -> bool { !(w is .U64) || cpu.volatile_u64 }
 
 /// Stamped scratch buffers and lazy first-wins block-id index reused across [[block_dominates_with]]
 /// queries and atomic-ordering lookups for one immutable `BirFunction`.

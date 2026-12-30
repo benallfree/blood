@@ -1,4 +1,8 @@
 /// 64-bit Arm.
 namespace compiler;
 
-pub const CPU_ARM64: TargetCpu = TargetCpu { arch: .Aarch64, ptr_width: .B64, endian: .Little }
+pub const CPU_ARM64: TargetCpu = TargetCpu {
+    arch: .Aarch64, ptr_width: .B64, endian: .Little,
+    frame_address: true, call_tail_bytes: 4, spin_hint: .Arm64Isb,
+    volatile_u64: true, vec16: .Sixteen, widens_f16: false, shares_loop_divisors: true,
+}

@@ -274,7 +274,7 @@ priv fn emit_lane_fma(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, dst: Opti
             // GlobalISel (-O0) still does so without +fullfp16. In f64, every binary16 triple's
             // fmul+fadd rounds once to f16 (22-bit exact product; midpoint span <= 41 <= 53 bits).
             let vtd = lane_ty_text("<", ">", "double", ctx.parts.width)
-            let (src_ty, sa, sb, sc) = if target_is_wasm(ctx.c.target) {
+            let (src_ty, sa, sb, sc) = if target_cpu(ctx.c.target).widens_f16 {
                 // push_lane_op_decls declares @__extendhfsf2 for wasm (avoids i64.load16_u).
                 let vtf = lane_ty_text("<", ">", "float", ctx.parts.width)
                 let af = emit_wasm_f16_to_f32_vec(mut out, fe, ctx, n, "a", av)
@@ -917,7 +917,7 @@ priv fn push_lane_op_decls(m: BirModule, target: LlvmTarget, isa: SimdIsa, dotpr
     let vt = lane_ty_text("<", ">", t, parts.width)
     match kind {
         .Fma => if parts.scalar is .F16 && !target_has_f16_fma(target, attrs, w * 2u64) {
-            if target_is_wasm(target) {
+            if target_cpu(target).widens_f16 {
                 set.push(c_decl("__extendhfsf2", "declare float @__extendhfsf2(i32) nounwind readnone"))
             }
         } else {

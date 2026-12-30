@@ -168,16 +168,16 @@ test "op_memory_class classifies volatile accesses as Impure" {
     }
 }
 
-test "volatile_width_ok checks every TargetArch exhaustively" {
-    let arches: Vec<TargetArch> = [.Aarch64, .X86_64, .Wasm32]
+test "a CPU says whether it has one 64-bit volatile access" {
+    let cpus: Vec<TargetCpu> = [CPU_ARM64, CPU_X64, CPU_WASM32]
     let widths: Vec<AtomWidth> = [.U8, .U16, .U32, .U64]
-    for arch in arches {
+    for cpu in cpus {
         for w in widths {
-            assert volatile_width_ok(arch, w)
+            assert volatile_width_ok(cpu, w)
         }
     }
     // No Cortex-M4 instruction makes one 64-bit access to a device register.
-    for w in widths { assert volatile_width_ok(.Thumbv7em, w) == !(w is .U64) }
+    for w in widths { assert volatile_width_ok(CPU_CORTEX_M4, w) == !(w is .U64) }
     let targets: Vec<LlvmTarget> = [.Aarch64Linux, .X86_64Linux, .Wasm32Unknown]
     for t in targets {
         for w in VolatileWidth.all() {

@@ -28,12 +28,12 @@ priv enum Sha1Mode { Off, Direct, ProbeArm, ProbeX86 }
 
 priv fn sha1_mode(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs) -> Sha1Mode {
     if !target_crypto_state(target, attrs).sha1 { return .Off }
-    if target_is_apple_arm64(target) {
+    if target_definition(target).crypto_probe is .Fixed {
         return if isa is SimdIsa.NeonCrypto { Sha1Mode.Direct } else { Sha1Mode.Off }
     }
     if is_x86_64_target(target) { return .ProbeX86 }
     if isa is SimdIsa.Generic { return Sha1Mode.Off }
-    if target is LlvmTarget.Aarch64Linux | LlvmTarget.Aarch64Android { return Sha1Mode.ProbeArm }
+    if target_definition(target).crypto_probe is .AuxVector { return Sha1Mode.ProbeArm }
     Sha1Mode.Off
 }
 

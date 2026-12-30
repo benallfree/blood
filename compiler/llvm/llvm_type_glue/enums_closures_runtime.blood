@@ -140,7 +140,7 @@ priv struct CellDropSpec {
 /// Unix cells use `malloc`/`posix_memalign` and plain `@free`. `tracking.target` is read only while
 /// `tracking.on` holds.
 priv fn cell_free_sym(memo: EmitMemo) -> str {
-    if memo_is_windows(memo) { "@__blood_cell_free" } else { "@free" }
+    if memo_uses_win32(memo) { "@__blood_cell_free" } else { "@free" }
 }
 
 /// Emit a specialized iterative drop for a single-cell-variant self-recursive tagged or cell-niche
@@ -861,7 +861,7 @@ priv fn push_cell_alloc_ok(mut out: str) {
 }
 
 pub fn write_cell_runtime(mut out: str, link: str, mode: RtMode, target: LlvmTarget, pal: u64) {
-    let windows = target_is_windows(target)
+    let windows = target_system(target).win32
     let tls = rt_tls_model(mode, target)
     let zero_dead: str = if pal == 4 { "  store i64 0, ptr %dead, align 8\n" } else { "" }
     out.push("; Per-thread growable side stack of { ptr, len, cap, dispose } (32 B/entry). An entry\n")

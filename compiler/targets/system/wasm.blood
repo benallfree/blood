@@ -5,7 +5,12 @@ namespace compiler;
 pub const SYSTEM_WASM_FREESTANDING: TargetSystem = TargetSystem {
     os: .Unknown, env: .Wasm, obj_format: .Wasm, weak_strategy: .WasmWeak,
     blame_section: .Omitted, errno: .FreestandingStub, nonlazy_c_calls: false,
+    has_host_process: false, objc_runtime: false, unwind_tables: false, c_functions: .Neither,
+    thread_exit: .None, park: .None, environ: .Own, win32: false, mmap_arenas: false,
+    wasi_calls: false, compact_traps: true, long_is_pointer_wide: true, nfds_bits: 32, off_bits: 64,
+    dso_local_data: false, small_memory: false,
+    tls_by_accessor: false, initial_exec_tls: false, export_mark: .WasmName, runs_test_batches: false,
 }
 pub const SYSTEM_WASI: TargetSystem = TargetSystem {
-    os: .Wasi, blame_section: .DotBloodBlame, errno: .WasiWeakLocation, ..SYSTEM_WASM_FREESTANDING
+    os: .Wasi, blame_section: .DotBloodBlame, errno: .WasiWeakLocation, wasi_calls: true, compact_traps: false, ..SYSTEM_WASM_FREESTANDING
 }
