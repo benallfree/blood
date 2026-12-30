@@ -244,17 +244,8 @@ pub fn push_scalar_op(mut e: Emit, mut fe: FnEmitter, c: FnCtx, m: BirModule, op
             let d = reg_ssa(fe, dst)
             let s = reg_ssa(fe, src)
             if c.spin_loop_hint {
-                match target_cpu(c.target).spin_hint {
-                    .X86Pause => {
-                        fe.traps.sites.push(decl_row("@llvm.x86.sse2.pause", "declare void @llvm.x86.sse2.pause() nounwind"))
-                        inst_push(mut e.out, fe, "  call void @llvm.x86.sse2.pause()")
-                    }
-                    .Arm64Isb => {
-                        fe.traps.sites.push(decl_row("@llvm.aarch64.isb", "declare void @llvm.aarch64.isb(i32) nounwind"))
-                        inst_push(mut e.out, fe, "  call void @llvm.aarch64.isb(i32 15)")
-                    }
-                    .None => ()
-                }
+                let spin = target_hooks(c.target).spin_hint
+                spin(mut e.out, mut fe)
                 let t = llvm_ty(m, mut e.memo, ty)
                 emit_ir3(mut e.out, fe, "  ~0 = select i1 true, ~1 ~2, ~1 ~2\n", 0, d, t, s)
             } else if m.types[ty.to_u64()] is BirTypeNode.Bool {
@@ -518,7 +509,7 @@ pub fn push_interrupt_set(mut out: str, mut fe: FnEmitter, c: FnCtx) {
     emit_ir1(mut out, fe, "  store i64 ~0, ptr %its_p_~n, align 8\n", n, CONT_STATE_INTERRUPTED_IR)
 }
 
-/// Reserve one 512-byte stack buffer in the function's entry block for Windows check diagnostics.
+/// Reserve one 512-byte stack buffer in the function's entry block for check diagnostics on a system without `dprintf`.
 priv fn ensure_check_ebuf(mut fe: FnEmitter) {
     for i in 0..fe.allocas.len() {
         if fe.allocas[i].name == "%chk_ebuf" { return }
@@ -526,10 +517,10 @@ priv fn ensure_check_ebuf(mut fe: FnEmitter) {
     fe.allocas.push(IrAlloca { name: "%chk_ebuf", ty: "[512 x i8]", align: 16 })
 }
 
-/// Write one check-failure diagnostic fragment to stderr: `@dprintf(2, ...)` on Unix, or stack
-/// `[512 x i8]` + `@snprintf` + `@__blood_rt_write_err` on Windows (zero `@dprintf` references).
+/// Write one check-failure diagnostic fragment to stderr: `@dprintf(2, ...)`, or stack
+/// `[512 x i8]` + `@snprintf` + `@__blood_rt_write_err` on a system without it.
 priv fn emit_check_print(mut out: str, mut fe: FnEmitter, id: str, fmt_args: str) {
-    if target_system(fe.target).win32 {
+    if !target_system(fe.target).posix_c_library {
         ensure_check_ebuf(mut fe)
         emit_ir2(mut out, fe, "  %cwfmt_~0 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr nonnull %chk_ebuf, i64 512, ~1)\n  %cwneg_~0 = icmp slt i32 %cwfmt_~0, 0\n  %cwpos_~0 = select i1 %cwneg_~0, i32 0, i32 %cwfmt_~0\n  %cwbig_~0 = icmp sgt i32 %cwpos_~0, 511\n  %cwcl_~0 = select i1 %cwbig_~0, i32 511, i32 %cwpos_~0\n  %cw64_~0 = zext i32 %cwcl_~0 to i64\n  call void @__blood_rt_write_err(ptr nonnull %chk_ebuf, i64 %cw64_~0)\n", 0, id, fmt_args)
     } else {

@@ -80,8 +80,6 @@ test "TargetSpec covers all 27 distinct targets with zero-alloc projections and 
     }
     let free = TargetSpec.wasm32(.Freestanding)
     let wasi = TargetSpec.wasm32(.WasiP1)
-    assert free.profile().errno == .FreestandingStub
-    assert wasi.profile().errno == .WasiWeakLocation
-    assert free.profile().errno_fn_name() == "__errno_location"
-    assert wasi.profile().errno_fn_name() == "__errno_location"
+    assert target_errno_fn(free.profile().target) == "__errno_location"
+    assert target_errno_fn(wasi.profile().target) == "__errno_location"
 }

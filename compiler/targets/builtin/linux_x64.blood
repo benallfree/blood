@@ -12,7 +12,7 @@ pub const TARGET_LINUX_X64: TargetDefinition = TargetDefinition {
     c_callers_extend: true, stack_probe_attrs: STACK_PROBE_NATIVE_ATTRS,
     c_ignores_record_align: false, c_packs_stack_args: false,
     clang_triple: .None, std_archive: true,
-    crypto_probe: .Cpuid, probes_avx512: true, variadic_floats_in_gprs: false, objc_stret: false, inode64_symbols: false,
+    arm_crypto_baseline: false, arm_sha512_baseline: false, probes_avx512: true, variadic_floats_in_gprs: false, objc_stret: false,
     data_layout: "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128",
     cpu_flag: .Some("-march=x86-64-v3"),
     crash_layout: .Some(CrashTargetLayout {
@@ -34,6 +34,6 @@ priv fn linux_x64_futex_wake_all(mut out: str) {
     push_futex_syscall_wake_all(mut out, DECL_LINUX_SYSCALL_LINE, "202")
 }
 
-pub fn linux_x64_hooks() -> TargetHooks {
-    TargetHooks { futex_wake_all: linux_x64_futex_wake_all, freestanding_runtime: .None, crash_runtime: push_posix_crash_runtime, chip_startup: .None }
-}
+priv fn linux_x64_park(mut out: str, mut fe: FnEmitter, on: ParkCall) { push_futex_park(mut out, mut fe, on, "202") }
+
+pub fn linux_x64_hooks() -> TargetHooks { linux_hooks(linux_x64_park, linux_x64_futex_wake_all, x64_spin_hint) }

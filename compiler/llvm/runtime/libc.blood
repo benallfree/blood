@@ -25,63 +25,22 @@ pub fn target_blame_section(t: LlvmTarget) -> str {
 
 /// The C function that returns the calling thread's `errno` address.
 pub fn target_errno_fn(t: LlvmTarget) -> str {
-    target_profile(t).errno_fn_name()
+    let name = target_hooks(t).errno_function
+    name().clone()
 }
 
-/// Rewrites a libc symbol name to its target equivalent when two targets share an `os_tag`:
-/// Android shares `os_tag == 0` with Linux while Bionic exports `__errno` instead of glibc's
-/// `__errno_location`, and x86_64 macOS shares `os_tag == 1` with arm64 macOS while libSystem
-/// requires the `$INODE64` suffix on `stat`, `lstat`, `fstat`, and `fstatat` for the 144-byte
-/// 64-bit-inode `struct stat` (arm64 macOS exports only the unsuffixed names). Returns `None`
-/// when no rewrite applies (zero allocation on the hot path). // kaizen:allow-compat
+/// The name `t`'s C library exports `symbol` under, or `None` when it is the same.
 pub fn target_c_symbol_alias(t: LlvmTarget, symbol: str) -> Option<str> {
-    if target_system(t).errno is .BionicErrno && symbol == "__errno_location" {
-        return Option.Some("__errno")
-    }
-    if target_definition(t).inode64_symbols {
-        return match symbol {
-            "stat" => .Some("stat$$INODE64")
-            "lstat" => .Some("lstat$$INODE64")
-            "fstat" => .Some("fstat$$INODE64")
-            "fstatat" => .Some("fstatat$$INODE64")
-            _ => .None
-        }
-    }
-    Option.None
+    let alias = target_hooks(t).c_symbol_alias
+    match alias(symbol) { .Some(name) => .Some(name.clone()), .None => .None }
 }
 
-/// Whether `symbol` is a C function only another OS's kernel/libc has: the head defines it as a
-/// trap instead of declaring it, so the link succeeds and a call that does run stops loudly.
-/// On Windows this traps only Darwin-only and Linux-only symbols, never POSIX symbols that a
-/// Win32 compatibility shim or MSVC CRT may supply. // kaizen:allow-compat
+/// Whether `t`'s C library has no function `symbol` because it belongs to another system: the head
+/// defines it as a trap instead of declaring it, so the link succeeds and a call that does run stops
+/// loudly.
 pub fn target_lacks_c_symbol(t: LlvmTarget, symbol: str) -> bool {
-    match target_system(t).c_functions {
-        .Darwin => is_linux_only(symbol)
-        .Linux => is_darwin_only(symbol)
-        .Neither => is_darwin_only(symbol) || is_linux_only(symbol)
-    }
-}
-
-/// Darwin's own entry points (XNU/libSystem and Objective-C runtime). The emitter stubs each of
-/// these on non-Darwin targets so a declaration reached only behind a Darwin target guard links.
-pub fn is_darwin_only(symbol: str) -> bool {
-    symbol == "kqueue" || symbol == "kevent64" || symbol == "__getdirentries64" || symbol == "_NSGetExecutablePath" || symbol == "_NSGetEnviron" || symbol == "clock_gettime_nsec_np" || symbol == "mach_msg" || symbol == "pthread_main_np" || symbol == "issetugid"
-        || symbol == "objc_msgSend" || symbol == "objc_msgSendSuper2" || symbol == "objc_autoreleasePoolPush" || symbol == "objc_autoreleasePoolPop" || symbol == "objc_getClass" || symbol == "objc_retain" || symbol == "objc_release"
-        || symbol == "objc_allocateClassPair" || symbol == "objc_registerClassPair" || symbol == "objc_disposeClassPair" || symbol == "objc_getProtocol"
-        || symbol == "sel_registerName" || symbol == "sel_getName"
-        || symbol == "class_addMethod" || symbol == "class_addProtocol" || symbol == "class_getInstanceMethod" || symbol == "class_getClassMethod" || symbol == "class_conformsToProtocol" || symbol == "class_respondsToSelector" || symbol == "class_getName" || symbol == "class_copyProtocolList"
-        || symbol == "class_addIvar" || symbol == "class_getInstanceVariable" || symbol == "class_getInstanceSize" || symbol == "object_getClass" || symbol == "ivar_getOffset"
-        || symbol == "protocol_copyMethodDescriptionList" || symbol == "protocol_getName"
-        || symbol == "_Block_copy" || symbol == "_Block_release"
-        || symbol == "objc_exception_throw" || is_objc_try_symbol(symbol)
-}
-
-/// The Linux-only half: `pipe2` (the atomic CLOEXEC pipe) has no `_pipe2` in an older macOS SDK,
-/// and `sched_getaffinity` and `getdents64` (bulk directory read; Darwin uses `__getdirentries64`)
-/// have no Darwin entry points at all, so a Darwin unit traps on them instead of failing to link
-/// (a test run is `-O0`, which keeps the call in the body).
-pub fn is_linux_only(symbol: str) -> bool {
-    symbol == "epoll_create1" || symbol == "epoll_ctl" || symbol == "epoll_wait" || symbol == "timerfd_create" || symbol == "timerfd_settime" || symbol == "signalfd" || symbol == "pipe2" || symbol == "eventfd" || symbol == "sched_getaffinity" || symbol == "getdents64" || symbol == "getauxval"
+    let lacks = target_hooks(t).lacks_c_function
+    lacks(symbol)
 }
 
 /// Target-aware C ABI integer extension attribute for an outgoing scalar `s` (arguments passed to

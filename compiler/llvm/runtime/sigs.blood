@@ -740,7 +740,7 @@ pub fn push_rt_global_def(mut out: str, mode: RtMode, target: LlvmTarget, link: 
     if rt_global_def(mode, target, link, sym, init) is Option.Some(line) { out.push("${line}\n") }
 }
 
-pub fn runtime_decls(mode: RtMode) -> Vec<UnitRtDecl> { runtime_decls_for(mode, PtrWidth.B64) }
+priv fn runtime_decls(mode: RtMode) -> Vec<UnitRtDecl> { runtime_decls_for(mode, PtrWidth.B64) }
 
 /// Target-aware runtime declarations: the TLS model word depends on `mode` and `target`.
 pub fn runtime_decls_for_target(mode: RtMode, target: LlvmTarget) -> Vec<UnitRtDecl> {
@@ -748,7 +748,7 @@ pub fn runtime_decls_for_target(mode: RtMode, target: LlvmTarget) -> Vec<UnitRtD
 }
 
 /// Target pointer-width and TLS-model variant of [[runtime_decls]].
-pub fn runtime_decls_for(mode: RtMode, ptr: PtrWidth) -> Vec<UnitRtDecl> {
+priv fn runtime_decls_for(mode: RtMode, ptr: PtrWidth) -> Vec<UnitRtDecl> {
     runtime_decls_at(mode, ptr, LlvmTarget.X86_64Linux)
 }
 

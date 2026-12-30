@@ -251,17 +251,6 @@ pub enum BlameSection {
     Omitted,
 }
 
-/// The C entry point returning the calling thread's `errno` address.
-@derive(std.Eq, std.Ord, std.Hash, std.Show, bind.Pack, Copy)
-pub enum ErrnoKind {
-    DarwinError,
-    GlibcLocation,
-    MsvcErrno,
-    BionicErrno,
-    WasiWeakLocation,
-    FreestandingStub,
-}
-
 /// Byte order of words in memory.
 @derive(std.Eq, std.Ord, std.Hash, std.Show, bind.Pack, Copy)
 pub enum Endian {
@@ -309,7 +298,6 @@ pub struct TargetProfile {
     obj_format: ObjFormat,
     weak_strategy: WeakStrategy,
     blame_section: BlameSection,
-    errno: ErrnoKind,
     endian: Endian,
 }
 
@@ -393,7 +381,7 @@ pub fn TargetProfile.is_darwin(p: TargetProfile) -> bool { p.os_tag() == 1u8 }
 /// Whether this target runs on Windows: Win32 and UCRT symbols, MSVC driver flags and system
 /// libraries. The container format is [[TargetProfile.is_coff]]'s question.
 @budget(max_heap_allocs: 0)
-pub fn TargetProfile.is_windows(p: TargetProfile) -> bool { target_system(p.target).win32 }
+pub fn TargetProfile.is_windows(p: TargetProfile) -> bool { p.os is .Windows }
 
 /// Whether this target emits COFF objects and PE images, whatever OS loads them: COMDAT,
 /// `/alternatename` linkage and `lld-link` syntax. Never implies Win32.
@@ -402,12 +390,6 @@ pub fn TargetProfile.is_coff(p: TargetProfile) -> bool { p.obj_format is .Coff }
 /// Whether this target emits WebAssembly.
 @budget(max_heap_allocs: 0)
 pub fn TargetProfile.is_wasm(p: TargetProfile) -> bool { p.obj_format is ObjFormat.Wasm }
-
-/// Whether this target is freestanding (no host OS libc; emits the freestanding runtime unit).
-@budget(max_heap_allocs: 0)
-pub fn TargetProfile.is_freestanding(p: TargetProfile) -> bool {
-    target_system(p.target).freestanding
-}
 
 /// Whether this target is an Apple app destination (everything Apple except macOS).
 @budget(max_heap_allocs: 0)
@@ -425,9 +407,6 @@ pub fn TargetProfile.is_apple_arm64(p: TargetProfile) -> bool {
 @budget(max_heap_allocs: 0)
 pub fn compiler.target_is_arm64(t: LlvmTarget) -> bool { target_profile(t).arch is TargetArch.Aarch64 }
 
-/// Whether `t` emits COFF objects (see [[TargetProfile.is_coff]]).
-pub fn compiler.target_is_coff(t: LlvmTarget) -> bool { target_profile(t).is_coff() }
-
 /// Whether `t` emits WebAssembly.
 @budget(max_heap_allocs: 0)
 pub fn compiler.target_is_wasm(t: LlvmTarget) -> bool { target_profile(t).is_wasm() }
@@ -439,21 +418,6 @@ pub fn TargetProfile.blame_section_name(p: TargetProfile) -> str {
         BlameSection.DotBloodBlame => ".blood_blame",
         BlameSection.Omitted => "",
     }
-}
-
-/// The C function name returning the calling thread's `errno` address for `kind`.
-priv fn errno_kind_name(kind: ErrnoKind) -> str {
-    match kind {
-        ErrnoKind.DarwinError => "__error",
-        ErrnoKind.MsvcErrno => "_errno",
-        .GlibcLocation | .WasiWeakLocation | .FreestandingStub => "__errno_location",
-        ErrnoKind.BionicErrno => "__errno",
-    }
-}
-
-/// The C function name returning the calling thread's `errno` address.
-pub fn TargetProfile.errno_fn_name(p: TargetProfile) -> str {
-    errno_kind_name(p.errno)
 }
 
 /// Whether glue definitions emit COMDAT sections.

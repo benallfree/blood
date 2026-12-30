@@ -399,7 +399,7 @@ test "unit_stack_probe_attrs covers every LlvmTarget and lowers to real probes i
             for opt in ["-O2", "-O0"] {
                 let asm = probe_compile_asm(cc, triple, opt, ll_path)?
                 assert !asm.contains("\"inline-asm\"")
-                if target_system(tgt).win32 {
+                if target_system(tgt).msvc_link {
                     assert asm.contains("__chkstk")
                 } else if tgt is LlvmTarget.Aarch64MacOs {
                     assert asm.contains("16384") || asm.contains("0x4000") || asm.contains("#4, lsl #12")
@@ -1048,7 +1048,7 @@ test "C_RT_SIGS renders valid declarations and target TLS across Linux, Windows,
         }
         assert rows[3].text == "declare ptr @GetCurrentProcess() nounwind${nonlazy_attr}\n"
 
-        let want_tls = if target_system(target).win32 || target_is_wasm(target) { "thread_local" } else { "thread_local(initialexec)" }
+        let want_tls = if target_system(target).msvc_link || target_is_wasm(target) { "thread_local" } else { "thread_local(initialexec)" }
         let Option.Some(host_decl) = rt_export_global_decl_for(RtMode.HostExport, target, "@__blood_export_err") else { assert false; return }
         assert host_decl == "@__blood_export_err = external ${want_tls} global ${want_export_ty}, align 16"
         let Option.Some(lib_def) = rt_global_def(RtMode.Library, target, "hidden ", "@__blood_export_err", "zeroinitializer") else { assert false; return }
@@ -1306,7 +1306,7 @@ test "base_unit_c_decls_for matches canonical C_RT_SIGS and DECL_* across all 25
     let rebuilt: Vec<EmitRow> = Vec.with_capacity(23u64)
     for i in 0..TARGET_PROFILES.len {
         let target = TARGET_PROFILES[i].target
-        let win = target_system(target).win32
+        let win = target_system(target).msvc_link
         let ptr = target_ptr_width(target)
         let got = base_unit_c_decls_for(target)
         let want_len: u64 = if win { 20u64 } else { 23u64 }

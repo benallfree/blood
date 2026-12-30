@@ -711,7 +711,10 @@ pub fn PkgNativeResolver.resolve(mut r: PkgNativeResolver, mut disk: Disk, entry
 priv fn PkgNativeResolver.resolve_scoped(mut r: PkgNativeResolver, mut disk: Disk, entry_path: str, target: str, scope: NativeResolveScope) -> LinkSpec needs { std.os.Libc } fails { WorkspaceFault } {
     let takes_tests = scope is .LinkTests
     let gate_tests = !(scope is .Ordinary)
-    let on = try { Target.parse(target)?.system().ffi_section } catch { TargetInvalid.Unrecognized { text } => fail WorkspaceFault.Malformed { path: r.root.clone(), at: unrecognized_target_message(text) } }
+    let system = try { Target.parse(target)?.system() } catch { TargetInvalid.Unrecognized { text } => fail WorkspaceFault.Malformed { path: r.root.clone(), at: unrecognized_target_message(text) } }
+    let on = system.ffi_section
+    // Only a Windows program file has a place for an icon.
+    let holds_icon = system.obj_format is .Coff
     if !r.loaded {
         let clean = pkg_root_above(mut disk, pkg_clean(r.root)) ?? pkg_clean(r.root)
         let shape = try { pkg_shape(mut disk, clean)? } catch {
@@ -762,7 +765,7 @@ priv fn PkgNativeResolver.resolve_scoped(mut r: PkgNativeResolver, mut disk: Dis
                 }
             }
         }
-        if on is .Windows && !takes_tests {
+        if holds_icon && !takes_tests {
             let _ = pkg_win_res_validate_icon(mut disk, r.found[home], r.clean, r.package_cache)?
         }
         return cached
@@ -816,7 +819,7 @@ priv fn PkgNativeResolver.resolve_scoped(mut r: PkgNativeResolver, mut disk: Dis
         }
         out.native_callbacks = lock_names_sorted(cb_raw)
     }
-    if on is .Windows && !takes_tests {
+    if holds_icon && !takes_tests {
         out.win_res = pkg_win_res_for_home(mut disk, r.found[home], r.clean, r.vouched, r.package_cache)?
     }
     if compiler.packaged_chip_name(target) is .Some(name) {

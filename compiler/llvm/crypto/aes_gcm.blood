@@ -494,17 +494,13 @@ pub fn push_aes_gcm_decls(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttr
     }
     if disabled { return }
     let is_arm = target_is_arm64(target)
-    let apple_off = target_definition(target).crypto_probe is .Fixed && !(isa is SimdIsa.NeonCrypto)
-    if (op is .AesCtr) && (is_x86_64_target(target) || (is_arm && !apple_off)) {
+    let probe: Option<ArmFeatureProbe> = if is_arm && !(isa is .NeonCrypto) {
+        target_arm_feature(target, match op { .AesCtr => .Aes, .Ghash => .Pmull })
+    } else { .None }
+    if (op is .AesCtr) && (is_x86_64_target(target) || (is_arm && (isa is .NeonCrypto || probe.is_some()))) {
         set.push(c_decl("llvm.bswap.i32", DECL_BSWAP_I32))
     }
-    if !(isa is SimdIsa.NeonCrypto) {
-        match target {
-            .Aarch64Linux | .Aarch64Android => push_c_decls(mut set, ["getauxval"], target)
-            .Aarch64Windows => push_c_decls(mut set, ["IsProcessorFeaturePresent"], target)
-            _ => ()
-        }
-    }
+    if probe is .Some(p) { push_c_decls(mut set, [p.c_function.clone()], target) }
 }
 
 /// Emits `BirOp.CryptoAesCtrXor`.
@@ -523,8 +519,6 @@ pub fn emit_crypto_aes_ctr_xor(mut out: str, mut fe: FnEmitter, c: FnCtx, m: Bir
     let rr = reg_ssa(fe, dst_ok)
     let mode_sym: str = if fe.monotonic_contracts || aes_hw_disabled(c.target, c.target_attrs) {
         "none"
-    } else if target_definition(c.target).crypto_probe is .Fixed {
-        if c.simd_isa is SimdIsa.NeonCrypto { push_aes_arm_helpers(c.target_attrs, mut fe.traps); "direct:@__blood_aes_ctr_arm" } else { "none" }
     } else if is_x86_64_target(c.target) {
         fe.traps.sites.push(c_decl("llvm.x86.aesni.aesenc", "declare <2 x i64> @llvm.x86.aesni.aesenc(<2 x i64>, <2 x i64>) nounwind readnone"))
         fe.traps.sites.push(c_decl("llvm.x86.aesni.aesenclast", "declare <2 x i64> @llvm.x86.aesni.aesenclast(<2 x i64>, <2 x i64>) nounwind readnone"))
@@ -535,22 +529,17 @@ pub fn emit_crypto_aes_ctr_xor(mut out: str, mut fe: FnEmitter, c: FnCtx, m: Bir
         fe.traps.allocs.push(text_def_row("@__blood_aes_ctr_x86", aes_ctr_x86_ir(), true))
         fe.traps.allocs.push(text_def_row("@__blood_try_aes_ctr", aes_ctr_dispatch_ir("@__blood_has_aesni", "@__blood_aes_ctr_x86"), true))
         "@__blood_try_aes_ctr"
-    } else if target_definition(c.target).crypto_probe is .AuxVector {
+    } else if !target_is_arm64(c.target) {
+        "none"
+    } else if c.simd_isa is .NeonCrypto {
         push_aes_arm_helpers(c.target_attrs, mut fe.traps)
-        if c.simd_isa is SimdIsa.NeonCrypto { "direct:@__blood_aes_ctr_arm" } else {
-            fe.traps.sites.push(global_row("@__blood_hwcap_aes", "@__blood_hwcap_aes = internal global i8 0, align 1\n", true))
-            fe.traps.allocs.push(text_def_row("@__blood_has_hwcap_aes", arm_hwcap_probe_ir("@__blood_has_hwcap_aes", "@__blood_hwcap_aes", 8u64), true))
-            fe.traps.allocs.push(text_def_row("@__blood_try_aes_ctr", aes_ctr_dispatch_ir("@__blood_has_hwcap_aes", "@__blood_aes_ctr_arm"), true))
-            "@__blood_try_aes_ctr"
-        }
-    } else if target_definition(c.target).crypto_probe is .ProcessorFeature {
+        "direct:@__blood_aes_ctr_arm"
+    } else if target_arm_feature(c.target, .Aes) is .Some(probe) {
         push_aes_arm_helpers(c.target_attrs, mut fe.traps)
-        if c.simd_isa is SimdIsa.NeonCrypto { "direct:@__blood_aes_ctr_arm" } else {
-            fe.traps.sites.push(global_row("@__blood_win_pmull", "@__blood_win_pmull = internal global i8 0, align 1\n", true))
-            fe.traps.allocs.push(text_def_row("@__blood_has_win_arm_crypto", arm_win_crypto_probe_ir(), true))
-            fe.traps.allocs.push(text_def_row("@__blood_try_aes_ctr", aes_ctr_dispatch_ir("@__blood_has_win_arm_crypto", "@__blood_aes_ctr_arm"), true))
-            "@__blood_try_aes_ctr"
-        }
+        fe.traps.sites.push(probe.flag_row())
+        fe.traps.allocs.push(probe.function_row())
+        fe.traps.allocs.push(text_def_row("@__blood_try_aes_ctr", aes_ctr_dispatch_ir(probe.has_fn, "@__blood_aes_ctr_arm"), true))
+        "@__blood_try_aes_ctr"
     } else { "none" }
     if mode_sym == "none" {
         emit_ir1(mut out, fe, "  ~0 = or i1 false, false\n", n, rr)
@@ -579,8 +568,6 @@ pub fn emit_crypto_ghash_blocks(mut out: str, mut fe: FnEmitter, c: FnCtx, m: Bi
     let rr = reg_ssa(fe, dst_ok)
     let (raw_sym, pows_sym, is_direct): (str, str, bool) = if fe.monotonic_contracts || clmul_hw_disabled(c.target, c.target_attrs) {
         ("", "", false)
-    } else if target_definition(c.target).crypto_probe is .Fixed {
-        if c.simd_isa is SimdIsa.NeonCrypto { push_ghash_arm_helpers(c.target_attrs, mut fe.traps); ("@__blood_ghash_arm", "@__blood_ghash_pows_arm", true) } else { ("", "", false) }
     } else if is_x86_64_target(c.target) {
         push_x86_pclmul_decl(mut fe.traps)
         fe.traps.sites.push(target_feature_attr_row("#3", "+pclmul", c.target_attrs))
@@ -589,22 +576,17 @@ pub fn emit_crypto_ghash_blocks(mut out: str, mut fe: FnEmitter, c: FnCtx, m: Bi
         push_ghash_common_helpers("@__blood_ghash_x86", "@__blood_ghash_pows_x86", "@__blood_crc32_x86_clmul", false, mut fe.traps)
         push_ghash_dispatch_pair("@__blood_has_pclmul", "@__blood_ghash_x86", "@__blood_ghash_pows_x86", mut fe.traps)
         ("@__blood_try_ghash", "@__blood_try_ghash_pows", false)
-    } else if target_definition(c.target).crypto_probe is .AuxVector {
+    } else if !target_is_arm64(c.target) {
+        ("", "", false)
+    } else if c.simd_isa is .NeonCrypto {
         push_ghash_arm_helpers(c.target_attrs, mut fe.traps)
-        if c.simd_isa is SimdIsa.NeonCrypto { ("@__blood_ghash_arm", "@__blood_ghash_pows_arm", true) } else {
-            fe.traps.sites.push(global_row("@__blood_hwcap_pmull", "@__blood_hwcap_pmull = internal global i8 0, align 1\n", true))
-            fe.traps.allocs.push(text_def_row("@__blood_has_hwcap_pmull", arm_hwcap_probe_ir("@__blood_has_hwcap_pmull", "@__blood_hwcap_pmull", 16u64), true))
-            push_ghash_dispatch_pair("@__blood_has_hwcap_pmull", "@__blood_ghash_arm", "@__blood_ghash_pows_arm", mut fe.traps)
-            ("@__blood_try_ghash", "@__blood_try_ghash_pows", false)
-        }
-    } else if target_definition(c.target).crypto_probe is .ProcessorFeature {
+        ("@__blood_ghash_arm", "@__blood_ghash_pows_arm", true)
+    } else if target_arm_feature(c.target, .Pmull) is .Some(probe) {
         push_ghash_arm_helpers(c.target_attrs, mut fe.traps)
-        if c.simd_isa is SimdIsa.NeonCrypto { ("@__blood_ghash_arm", "@__blood_ghash_pows_arm", true) } else {
-            fe.traps.sites.push(global_row("@__blood_win_pmull", "@__blood_win_pmull = internal global i8 0, align 1\n", true))
-            fe.traps.allocs.push(text_def_row("@__blood_has_win_arm_crypto", arm_win_crypto_probe_ir(), true))
-            push_ghash_dispatch_pair("@__blood_has_win_arm_crypto", "@__blood_ghash_arm", "@__blood_ghash_pows_arm", mut fe.traps)
-            ("@__blood_try_ghash", "@__blood_try_ghash_pows", false)
-        }
+        fe.traps.sites.push(probe.flag_row())
+        fe.traps.allocs.push(probe.function_row())
+        push_ghash_dispatch_pair(probe.has_fn, "@__blood_ghash_arm", "@__blood_ghash_pows_arm", mut fe.traps)
+        ("@__blood_try_ghash", "@__blood_try_ghash_pows", false)
     } else { ("", "", false) }
     if raw_sym == "" {
         emit_ir1(mut out, fe, "  ~0 = or i1 false, false\n", n, rr)

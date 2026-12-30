@@ -2,7 +2,7 @@
 namespace compiler;
 
 pub const SYSTEM_ANDROID: TargetSystem = TargetSystem {
-    os: .Android, env: .Android, errno: .BionicErrno, nonlazy_c_calls: false, nfds_bits: 32, park: LINUX_FUTEX_GENERIC,
+    os: .Android, env: .Android, nonlazy_c_calls: false, nfds_bits: 32,
     ffi_section: .None, ndk: true, jni_entry_points: true, library_soname: true,
     // Android 15 loads images on 16 KiB pages, and NDK r27's linker defaults to 4096.
     max_page_bytes: 16384, ..SYSTEM_LINUX_GNU

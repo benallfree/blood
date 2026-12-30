@@ -12,7 +12,7 @@ pub const TARGET_MACOS_ARM64: TargetDefinition = TargetDefinition {
     c_callers_extend: true, stack_probe_attrs: STACK_PROBE_APPLE_ARM64_ATTRS,
     c_ignores_record_align: false, c_packs_stack_args: true,
     clang_triple: .Some("arm64-apple-macosx15.0"), std_archive: true,
-    crypto_probe: .Fixed, probes_avx512: false, variadic_floats_in_gprs: false, objc_stret: false, inode64_symbols: false,
+    arm_crypto_baseline: true, arm_sha512_baseline: true, probes_avx512: false, variadic_floats_in_gprs: false, objc_stret: false,
     data_layout: "e-m:o-i64:64-i128:128-n32:64-S128",
     cpu_flag: .Some("-mcpu=apple-m1"),
     crash_layout: .Some(CrashTargetLayout {

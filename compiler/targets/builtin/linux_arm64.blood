@@ -6,13 +6,13 @@ pub const TARGET_LINUX_ARM64: TargetDefinition = TargetDefinition {
     name: .Some("linux-arm64"),
     triple: "aarch64-unknown-linux-gnu",
     cpu: CPU_ARM64,
-    system: TargetSystem { park: LINUX_FUTEX_GENERIC, ..SYSTEM_LINUX_GNU },
+    system: SYSTEM_LINUX_GNU,
     chip: .None,
     c_abi: .Aapcs64, c_narrow_int_ext: .None, c_bool_ext: .None,
     c_callers_extend: true, stack_probe_attrs: STACK_PROBE_NATIVE_ATTRS,
     c_ignores_record_align: true, c_packs_stack_args: false,
     clang_triple: .None, std_archive: true,
-    crypto_probe: .AuxVector, probes_avx512: false, variadic_floats_in_gprs: false, objc_stret: false, inode64_symbols: false,
+    arm_crypto_baseline: false, arm_sha512_baseline: false, probes_avx512: false, variadic_floats_in_gprs: false, objc_stret: false,
     data_layout: "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128",
     cpu_flag: .Some("-march=armv8.2-a+dotprod+lse"),
     crash_layout: .Some(CrashTargetLayout {
@@ -27,7 +27,7 @@ pub const TARGET_LINUX_ARM64: TargetDefinition = TargetDefinition {
 }
 
 pub const TARGET_LINUX_ARM64_MUSL: TargetDefinition = TargetDefinition {
-    name: .None, triple: "aarch64-unknown-linux-musl", system: TargetSystem { park: LINUX_FUTEX_GENERIC, ..SYSTEM_LINUX_MUSL }, ..TARGET_LINUX_ARM64
+    name: .None, triple: "aarch64-unknown-linux-musl", system: SYSTEM_LINUX_MUSL, ..TARGET_LINUX_ARM64
 }
 
 /// `SYS_futex` is 98 in Linux's generic table, which arm64 uses.
@@ -35,6 +35,6 @@ priv fn linux_arm64_futex_wake_all(mut out: str) {
     push_futex_syscall_wake_all(mut out, DECL_LINUX_SYSCALL_LINE, "98")
 }
 
-pub fn linux_arm64_hooks() -> TargetHooks {
-    TargetHooks { futex_wake_all: linux_arm64_futex_wake_all, freestanding_runtime: .None, crash_runtime: push_posix_crash_runtime, chip_startup: .None }
-}
+pub fn linux_arm64_park(mut out: str, mut fe: FnEmitter, on: ParkCall) { push_futex_park(mut out, mut fe, on, "98") }
+
+pub fn linux_arm64_hooks() -> TargetHooks { linux_hooks(linux_arm64_park, linux_arm64_futex_wake_all, arm64_spin_hint) }

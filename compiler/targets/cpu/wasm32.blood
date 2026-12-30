@@ -3,6 +3,6 @@ namespace compiler;
 
 pub const CPU_WASM32: TargetCpu = TargetCpu {
     arch: .Wasm32, ptr_width: .B32, endian: .Little,
-    frame_address: false, call_tail_bytes: 1, spin_hint: .None,
+    frame_address: false, call_tail_bytes: 1,
     volatile_u64: true, vec16: .Sixteen, widens_f16: true, shares_loop_divisors: false,
 }

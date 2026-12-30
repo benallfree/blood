@@ -134,22 +134,12 @@ priv const CRASH_DECL_GET_MODULE_HANDLE_EX_A: str = base_c_decl_for("GetModuleHa
 priv const CRASH_DECL_GET_MODULE_FILE_NAME_A: str = base_c_decl_for("GetModuleFileNameA", .B64)
 priv const CRASH_DECL_GET_MODULE_FILE_NAME_W: str = base_c_decl_for("GetModuleFileNameW", .B64)
 
-priv fn push_crash_globals(mut out: str, target: LlvmTarget, globals: CrashGlobalsMode, tls: str) {
-    let is_darwin = target_system(target).c_functions is .Darwin
+priv fn push_crash_globals(mut out: str, target: LlvmTarget, globals: CrashGlobalsMode, tls: str, sys: PosixCrash) {
     let nonlazy = target_uses_nonlazybind(target)
-    if !is_darwin {
-        out.push(if nonlazy { CRASH_DECL_READ_LINE_NONLAZY } else { CRASH_DECL_READ_LINE })
-    }
+    let declare = sys.declare
+    declare(mut out, target, globals is .Library)
     if !(globals is .Library) {
-        if is_darwin {
-            out.push(CRASH_DECL_MUNMAP_LINE)
-            ensure_rt_decl(mut out, "@issetugid", "declare i32 @issetugid() nounwind")
-        } else {
-            let aux = if nonlazy { CRASH_DECL_GETAUXVAL_NONLAZY } else { CRASH_DECL_GETAUXVAL }
-            ensure_rt_decl(mut out, "@getauxval", aux)
-        }
-        let key_ty: str = if is_darwin { "i64" } else { "i32" }
-        let key_al: u64 = if is_darwin { 8 } else { 4 }
+        let (key_ty, key_al) = sys.thread_key_ir()
         let nonlazy_attr = if nonlazy { NONLAZYBIND_ATTR } else { "" }
         let open_decl = if nonlazy { CRASH_DECL_OPEN_NONLAZY } else { CRASH_DECL_OPEN }
         let close_decl = if nonlazy { CRASH_DECL_CLOSE_NONLAZY } else { CRASH_DECL_CLOSE }
@@ -214,12 +204,10 @@ priv fn push_crash_altstack_dtor(mut out: str, layout: CrashTargetLayout, librar
 /// Idempotent and safe for worker pthreads; a failed mapping or `sigaltstack` leaves installation
 /// retryable without leaking VMAs, and pthread exit `SS_DISABLE`s + `munmap`s worker altstacks.
 /// Library builds add 0 B to host TLS and `BLOOD_BACKTRACE=0` skips the mapping.
-priv fn push_crash_thread_init(mut out: str, link: str, target: LlvmTarget, layout: CrashTargetLayout, library: bool) {
+priv fn push_crash_thread_init(mut out: str, link: str, layout: CrashTargetLayout, library: bool, sys: PosixCrash) {
     out.push("define ${link}void @__blood_rt_thread_init() cold noinline #0 {\nentry:\n")
     if library { out.push("  ret void\n}\n\n"); return }
-    let is_darwin = target_system(target).c_functions is .Darwin
-    let key_ty: str = if is_darwin { "i64" } else { "i32" }
-    let key_al: u64 = if is_darwin { 8 } else { 4 }
+    let (key_ty, key_al) = sys.thread_key_ir()
     push_ir_lines(mut out, [
         "  %ss = alloca [24 x i8], align 8",
         "  %en = load atomic i8, ptr @__blood_crash_enabled acquire, align 1",
@@ -331,7 +319,7 @@ priv fn push_reserve_stdio_fds(mut out: str, errno_fn: str) {
     ])
 }
 
-priv fn push_crash_init(mut out: str, link: str, target: LlvmTarget, layout: CrashTargetLayout, library: bool) {
+priv fn push_crash_init(mut out: str, link: str, layout: CrashTargetLayout, library: bool, sys: PosixCrash) {
     out.push("define ${link}void @__blood_rt_init() cold noinline #0 {\nentry:\n")
     if library { out.push("  ret void\n}\n\n"); return }
     assert_valid_posix_crash_layout(layout)
@@ -340,11 +328,8 @@ priv fn push_crash_init(mut out: str, link: str, target: LlvmTarget, layout: Cra
     // Reserve closed 0/1/2 before any early return (privileged or BLOOD_BACKTRACE=0) or file open.
     out.push("  call void @__blood_reserve_stdio_fds()\n")
     // Share the explicit opt-out path: software traps must omit addresses too.
-    if target_system(target).c_functions is .Darwin {
-        out.push("  %privileged = call i32 @issetugid()\n  %secure = icmp ne i32 %privileged, 0\n")
-    } else {
-        out.push("  %privileged = call i64 @getauxval(i64 23)\n  %secure = icmp ne i64 %privileged, 0\n")
-    }
+    let is_secure = sys.is_secure
+    is_secure(mut out)
     out.push("  br i1 %secure, label %disable, label %read_env\nread_env:\n")
     let sigs: [i32; 6] = [11, layout.sigbus, 4, 8, 5, 6]
     let sa_store: str = if layout.sa_handler_off == 0u64 {
@@ -701,7 +686,7 @@ priv fn push_win_pdata_fn_start(mut out: str, target: LlvmTarget) {
         "  br label %rf_entry\nrf_entry:\n  br i1 %rf_ok, label %rf_read, label %rf_done",
         "rf_read:\n  %beg32 = load i32, ptr %rf, align 4\n  %beg64 = zext i32 %beg32 to i64\n  %cand_fs = add i64 %ib0, %beg64",
     ])
-    if target is .Aarch64Windows {
+    if target_cpu(target).arch is .Aarch64 {
         push_ir_lines(mut out, [
             "  %uwd_p = getelementptr inbounds i8, ptr %rf, i64 4\n  %uwd32 = load i32, ptr %uwd_p, align 4",
             "  %uwd_fl = and i32 %uwd32, 3\n  %is_pk = icmp eq i32 %uwd_fl, 1",
@@ -1229,23 +1214,40 @@ pub fn push_windows_crash_runtime(mut out: str, on: CrashInput) {
 
 /// Emit the target's crash runtime ([[TargetHooks.crash_runtime]]) into `rt.ll`.
 pub fn push_crash_unwind_runtime(mut out: str, link: str, target: LlvmTarget, library: bool, mode: RtMode, image: CrashImage) {
-    let write = TargetSpec.from_llvm(target).hooks().crash_runtime
+    let write = target_hooks(target).crash_runtime
     write(mut out, CrashInput { link: link.clone(), target, library, mode, image })
 }
 
+/// What POSIX systems do differently in the crash runtime.
+@derive(Copy)
+pub struct PosixCrash {
+    /// The bits of `pthread_key_t`.
+    pub thread_key_bits: u64
+    /// Writes the C declarations that only this system needs. The flag says whether the image is a
+    /// library.
+    pub declare: fn(mut str, LlvmTarget, bool) -> ()
+    /// Sets `%secure`: whether the program runs with more rights than the user who started it.
+    pub is_secure: fn(mut str) -> ()
+}
+
+/// The LLVM type and the alignment of `pthread_key_t`.
+priv fn PosixCrash.thread_key_ir(p: PosixCrash) -> (str, u64) {
+    ("i${p.thread_key_bits}", p.thread_key_bits / 8)
+}
+
 /// The crash runtime over POSIX signals: `sigaltstack`, `sigaction` and a walk of the frame pointers.
-pub fn push_posix_crash_runtime(mut out: str, on: CrashInput) {
+pub fn push_posix_crash_runtime(mut out: str, on: CrashInput, sys: PosixCrash) {
     let (link, target, library, mode, image) = (on.link.clone(), on.target, on.library, on.mode, on.image)
     let layout = crash_target_layout(target)
     assert_valid_posix_crash_layout(layout)
     let globals_mode: CrashGlobalsMode = if library { CrashGlobalsMode.Library } else if image is .Resident { CrashGlobalsMode.Resident } else { CrashGlobalsMode.Eager }
-    push_crash_globals(mut out, target, globals_mode, rt_tls_model(mode, target))
+    push_crash_globals(mut out, target, globals_mode, rt_tls_model(mode, target), sys)
     push_unwind_writer(mut out, link, target, layout, target_errno_fn(target), image)
     push_crash_handler(mut out, link, layout)
     push_crash_altstack_dtor(mut out, layout, library)
-    push_crash_thread_init(mut out, link, target, layout, library)
+    push_crash_thread_init(mut out, link, layout, library, sys)
     if !library { push_reserve_stdio_fds(mut out, target_errno_fn(target)) }
-    push_crash_init(mut out, link, target, layout, library)
+    push_crash_init(mut out, link, layout, library, sys)
 }
 
 /// The fields of an `@export` entry's frame, a `[N x i64]` the wrapper allocates: what a trap that

@@ -1007,11 +1007,11 @@ pub fn c_call(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut memo:
     } else {
         target_c_symbol_alias(c.target, sig.symbol) ?? ""
     }
-    let missing_sym: view str = if sig.kind is FfiKind.Indirect { "" }
+    let missing_sym: str = if sig.kind is FfiKind.Indirect { "" }
         else if objc_super_sel is Option.Some { "objc_msgSendSuper2" }
         else if objc_sel is Option.Some { "objc_msgSend" }
-        else if alias_ov.len() > 0 { alias_ov }
-        else { sig.symbol }
+        else if alias_ov.len() > 0 { alias_ov.clone() }
+        else { sig.symbol.clone() }
     if missing_sym.len() > 0 && target_lacks_c_symbol(c.target, missing_sym) {
         c_emit_missing_sym(mut out, mut fe, c, m, mut memo, dst, errno, sig.ret, missing_sym); return
     }

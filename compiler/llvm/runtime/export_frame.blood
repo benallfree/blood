@@ -582,7 +582,7 @@ priv fn scope_unwind_cleanup_ir(call_pre: str, call_post: str) -> str {
 /// retry, read the poison and trap instead of sleeping forever. Every slot, field offset and the
 /// poison word are `std/sync/mutex.blood`'s published protocol.
 priv fn write_mutex_unwind(mut out: str, link: str, target: LlvmTarget) {
-    let hooks = TargetSpec.from_llvm(target).hooks()
+    let hooks = target_hooks(target)
     (hooks.futex_wake_all)(mut out)
     let head_w = std.sync.TLS_HELD_MUTEX / 8u64
     let depth_w = std.sync.TLS_EXPORT_DEPTH / 8u64
@@ -699,7 +699,7 @@ priv fn write_hot_unwind(mut out: str, link: str, target: LlvmTarget) {
     let w_taken = std.hot.HOT_LEASE_NODE_TAKEN / 8u64
     let w_depth = std.hot.HOT_LEASE_NODE_DEPTH / 8u64
     let owner_off = std.hot.HOT_SLOT_OWNER_OFF
-    let publish = if target_system(target).park is .None {
+    let publish = if target_hooks(target).park is .None {
         "store atomic i64 %tak, ptr %ep release, align 8"
     } else {
         "%cx = cmpxchg ptr %ep, i64 %exp, i64 %tak release monotonic, align 8"

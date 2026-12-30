@@ -241,11 +241,11 @@ test "ty_struct_at, is_transparent_u64_struct, and foreign-tag helpers live in c
 }
 
 test "system facts and target_is_wasm match TargetProfile predicates across all profiles" {
-    assert target_system(LlvmTarget.X86_64Windows).win32
-    assert target_system(LlvmTarget.Aarch64Windows).win32
-    assert !target_system(LlvmTarget.X86_64Linux).win32
-    assert !target_system(LlvmTarget.Aarch64MacOs).win32
-    assert !target_system(LlvmTarget.Wasm32Unknown).win32
+    assert target_system(LlvmTarget.X86_64Windows).msvc_link
+    assert target_system(LlvmTarget.Aarch64Windows).msvc_link
+    assert !target_system(LlvmTarget.X86_64Linux).msvc_link
+    assert !target_system(LlvmTarget.Aarch64MacOs).msvc_link
+    assert !target_system(LlvmTarget.Wasm32Unknown).msvc_link
     assert target_is_wasm(LlvmTarget.Wasm32Unknown)
     assert target_is_wasm(LlvmTarget.Wasm32Wasi)
     assert !target_is_wasm(LlvmTarget.X86_64Linux)

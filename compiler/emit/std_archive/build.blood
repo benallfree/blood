@@ -146,7 +146,7 @@ priv fn std_archive_check_pack_host(target: compiler.LlvmTarget, triple: str) fa
     if std.os.windows() || !std_archive_supported_target(target) {
         fail .InvalidTarget(triple.clone())
     }
-    if target is .Aarch64MacOs && !std.os.macos() {
+    if compiler.target_definition(target).system.apple_sdk is .Some && !std.os.macos() {
         fail .BodyGap { item: "std-archive", reason: "packing $triple requires a macOS host (Apple libtool)" }
     }
 }

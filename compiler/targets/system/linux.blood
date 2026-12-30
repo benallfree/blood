@@ -10,17 +10,16 @@ pub const LINUX_CREATE_NEW: i32 = std.os.O_WRONLY | LINUX_O_CREAT | LINUX_O_EXCL
 
 pub const SYSTEM_LINUX_GNU: TargetSystem = TargetSystem {
     os: .Linux, env: .Gnu, obj_format: .Elf, weak_strategy: .ElfComdat,
-    blame_section: .DotBloodBlame, errno: .GlibcLocation, nonlazy_c_calls: true,
-    has_host_process: true, objc_runtime: false, unwind_tables: false, c_functions: .Linux,
-    thread_exit: .PthreadKey, park: .Futex { nr: 202 }, environ: .Environ, win32: false, mmap_arenas: true,
-    wasi_calls: false, compact_traps: false, long_is_pointer_wide: true, nfds_bits: 64, off_bits: 64,
+    blame_section: .DotBloodBlame, nonlazy_c_calls: true,
+    has_host_process: true, objc_runtime: false, unwind_tables: false,
+    posix_c_library: true, aligned_free: false, environ_from_main: false, msvc_link: false,
+    mmap_arenas: true,
+    starts_at_start: false, compact_traps: false, long_is_pointer_wide: true, nfds_bits: 64, off_bits: 64,
     dso_local_data: true, small_memory: false,
     tls_by_accessor: false, initial_exec_tls: true, export_mark: .None, runs_test_batches: true,
     std_os: .Linux, freestanding: false, apple_sdk: .None, macho_platform: 0, runs_on_mac: false,
     ndk: false, jni_entry_points: false, library_soname: false, max_page_bytes: 0, ffi_section: .Linux,
 }
-/// `SYS_futex` in Linux's generic system call table, which arm64 uses. x86-64 has a table of its own.
-pub const LINUX_FUTEX_GENERIC: ParkCalls = ParkCalls.Futex { nr: 98 }
 pub const SYSTEM_LINUX_MUSL: TargetSystem = TargetSystem { env: .Musl, ..SYSTEM_LINUX_GNU }
 
 /// `setjmp` with declarations that skip the PLT, as every other C function on Linux has.
@@ -30,3 +29,129 @@ pub const SETJMP_LINUX: TargetSetjmpAbi = TargetSetjmpAbi {
 
 /// Declares `syscall` for the futex hooks.
 pub const DECL_LINUX_SYSCALL_LINE: str = base_c_decl_line_nonlazy("syscall")
+
+/// The Linux-only half: `pipe2` (the atomic CLOEXEC pipe) has no `_pipe2` in an older macOS SDK,
+/// and `sched_getaffinity` and `getdents64` (bulk directory read; Darwin uses `__getdirentries64`)
+/// have no Darwin entry points at all, so a Darwin unit traps on them instead of failing to link
+/// (a test run is `-O0`, which keeps the call in the body).
+pub fn is_linux_only(symbol: str) -> bool {
+    symbol == "epoll_create1" || symbol == "epoll_ctl" || symbol == "epoll_wait" || symbol == "timerfd_create" || symbol == "timerfd_settime" || symbol == "signalfd" || symbol == "pipe2" || symbol == "eventfd" || symbol == "sched_getaffinity" || symbol == "getdents64" || symbol == "getauxval"
+}
+
+priv fn linux_runtime_c_functions(mut out: str, mut decls: Vec<EmitRow>, target: LlvmTarget) {
+    push_posix_runtime_c_functions(mut decls, target)
+    push_c_decls(
+        mut decls, ["open", "fstat", "mmap", "munmap", "close", "getauxval"], target,
+    )
+    decls.push(external_global_row("@environ", "@environ = external global ptr"))
+}
+
+priv fn linux_environ_cell(mut out: str, mut arms: str) -> str { "@environ" }
+
+/// Waits and wakes through `SYS_futex`, number `nr`.
+pub fn push_futex_park(mut out: str, mut fe: FnEmitter, on: ParkCall, nr: str) {
+    let n = fresh_tmp(mut fe)
+    push_c_decls(mut fe.traps.sites, ["syscall"], on.target)
+    match on.op {
+        .Wait => emit_ir3(mut out, fe, "  %pkr_~n = call i64 (i64, ...) @syscall(i64 ~0, i64 ~1, i32 128, i32 ~2, i64 0, i64 0, i32 0)\n", n, nr, on.addr, on.expected)
+        .WakeOne => emit_ir2(mut out, fe, "  %pkr_~n = call i64 (i64, ...) @syscall(i64 ~0, i64 ~1, i32 129, i32 1, i64 0, i64 0, i32 0)\n", n, nr, on.addr)
+        .WakeAll => emit_ir2(mut out, fe, "  %pkr_~n = call i64 (i64, ...) @syscall(i64 ~0, i64 ~1, i32 129, i32 2147483647, i64 0, i64 0, i32 0)\n", n, nr, on.addr)
+    }
+}
+
+/// The process keeps one `pthread_key_t`, with the 0/1/2 create latch that keeps exactly one thread
+/// creating it (`@__blood_altstack_key_ok` reads the same way).
+priv fn linux_thread_exit_globals(mut out: str, link: str, target: LlvmTarget) {
+    out.push("@__blood_arena_key = ${link}global i32 0, align 4\n@__blood_arena_key_ok = ${link}global i8 0, align 1\n")
+    let nonlazy_attr = c_nonlazybind_attr(target)
+    ensure_rt_decl(
+        mut out,
+        "@pthread_key_create",
+        "declare i32 @pthread_key_create(ptr, ptr) nounwind${nonlazy_attr}",
+    )
+    ensure_rt_decl(
+        mut out,
+        "@pthread_setspecific",
+        "declare i32 @pthread_setspecific(i32, ptr) nounwind${nonlazy_attr}",
+    )
+}
+
+/// A thread that loses the create race reads again rather than giving up, so every thread that ever
+/// adopts a block also ends up bound to the key and its exit frees that block. Giving up on a lost
+/// race leaked one block per racing thread. The key's value only has to be other than null for the
+/// destructor to run.
+priv fn linux_thread_exit_attach(mut out: str, link: str) {
+    let tok: str = "inttoptr (i64 1 to ptr)"
+    out.push("define ${link}void @__blood_arena_thread_attach() noinline #0 {\nentry:\n  br label %retry\n")
+    out.push("retry:\n  %st = load atomic i8, ptr @__blood_arena_key_ok acquire, align 1\n  %ready = icmp eq i8 %st, 2\n  br i1 %ready, label %bind, label %claim\n")
+    out.push("claim:\n  %kx = cmpxchg ptr @__blood_arena_key_ok, i8 0, i8 1 acq_rel acquire\n  %won = extractvalue { i8, i1 } %kx, 1\n  br i1 %won, label %create, label %retry\n")
+    out.push("create:\n  %rc = call i32 @pthread_key_create(ptr @__blood_arena_key, ptr @__blood_arena_thread_dtor)\n  %ok = icmp eq i32 %rc, 0\n  br i1 %ok, label %created, label %fail\ncreated:\n  store atomic i8 2, ptr @__blood_arena_key_ok release, align 1\n  br label %bind\nfail:\n  store atomic i8 0, ptr @__blood_arena_key_ok release, align 1\n  br label %done\n")
+    out.push("bind:\n  %key = load i32, ptr @__blood_arena_key, align 4\n  %sr = call i32 @pthread_setspecific(i32 %key, ptr $tok)\n  br label %done\n")
+    out.push("done:\n  ret void\n}\n\n")
+}
+
+priv fn linux_thread_exit_after_flush(mut out: str) {}
+
+/// What a flag for `feature` is called and which bits of `AT_HWCAP` it needs.
+priv fn linux_arm_feature(feature: ArmFeature) -> Option<ArmFeatureProbe> {
+    let (flag, has_fn): (str, str) = match feature {
+        .Aes => ("@__blood_hwcap_aes", "@__blood_has_hwcap_aes")
+        .Pmull => ("@__blood_hwcap_pmull", "@__blood_has_hwcap_pmull")
+        .Sha1 => ("@__blood_hwcap_sha1", "@__blood_has_hwcap_sha1")
+        .Sha2 => ("@__blood_hwcap_sha2", "@__blood_has_hwcap_sha2")
+        .Sha512 => ("@__blood_hwcap_sha512", "@__blood_has_hwcap_sha512")
+    }
+    .Some(ArmFeatureProbe { feature, c_function: "getauxval", flag, has_fn, ask: linux_ask_arm_feature })
+}
+
+/// Reads `AT_HWCAP` (16). `HWCAP_SHA3` (bit 17) and `HWCAP_SHA512` (bit 21) have to be set together,
+/// because the SHA-512 code uses both.
+priv fn linux_ask_arm_feature(feature: ArmFeature, whole_function: bool) -> str {
+    let (mask, bit): (u64, str) = match feature {
+        .Aes => (8, "%bit")
+        .Pmull => (16, "%bit")
+        .Sha1 => (32, "%bit")
+        .Sha2 => (64, "%shab")
+        .Sha512 => (2228224, "%bit")
+    }
+    let bits: str = if whole_function { "%b" } else { bit }
+    let has = feature.found_name()
+    let found = if feature is .Sha512 { "eq i64 $bits, $mask" } else { "ne i64 $bits, 0" }
+    "  %hwcap = call i64 @getauxval(i64 16)\n  $bits = and i64 %hwcap, $mask\n  $has = icmp $found\n"
+}
+
+priv fn linux_crash_declare(mut out: str, target: LlvmTarget, library: bool) {
+    let nonlazy = target_uses_nonlazybind(target)
+    out.push(if nonlazy { CRASH_DECL_READ_LINE_NONLAZY } else { CRASH_DECL_READ_LINE })
+    if library { return }
+    ensure_rt_decl(mut out, "@getauxval", if nonlazy { CRASH_DECL_GETAUXVAL_NONLAZY } else { CRASH_DECL_GETAUXVAL })
+}
+
+/// `AT_SECURE` is 23.
+priv fn linux_is_secure(mut out: str) {
+    out.push("  %privileged = call i64 @getauxval(i64 23)\n  %secure = icmp ne i64 %privileged, 0\n")
+}
+
+priv fn linux_crash_runtime(mut out: str, on: CrashInput) {
+    push_posix_crash_runtime(mut out, on, PosixCrash { thread_key_bits: 32, declare: linux_crash_declare, is_secure: linux_is_secure })
+}
+
+/// The hooks that every CPU shares. `park` and `futex_wake_all` need a CPU's system call number.
+pub fn linux_hooks(
+    park: fn(mut str, mut FnEmitter, ParkCall) -> (), futex_wake_all: fn(mut str) -> (),
+    spin_hint: fn(mut str, mut FnEmitter) -> (),
+) -> TargetHooks {
+    TargetHooks {
+        main_start: .None, entry_c_functions: no_c_functions, start_function: no_start_function,
+        arena_setup: posix_arena_setup, test_done: posix_test_done_hooks(), err_write: posix_err_write,
+        stdout_to_stderr: posix_stdout_to_stderr, cell_alloc: posix_cell_alloc,
+        compiler_builtins: .None, weak_c_library: .None,
+        lacks_c_function: is_darwin_only, c_symbol_alias: same_c_symbol, errno_function: errno_location,
+        runtime_c_functions: linux_runtime_c_functions, environ_cell: linux_environ_cell, park: .Some(park),
+        thread_exit: .Some(ThreadExitHooks {
+            globals: linux_thread_exit_globals, attach: linux_thread_exit_attach, after_flush: linux_thread_exit_after_flush,
+        }),
+        arm_feature: linux_arm_feature, spin_hint, futex_wake_all,
+        freestanding_runtime: .None, crash_runtime: linux_crash_runtime, chip_startup: .None,
+    }
+}

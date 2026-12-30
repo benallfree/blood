@@ -3,6 +3,58 @@ namespace compiler;
 
 pub const CPU_ARM64: TargetCpu = TargetCpu {
     arch: .Aarch64, ptr_width: .B64, endian: .Little,
-    frame_address: true, call_tail_bytes: 4, spin_hint: .Arm64Isb,
+    frame_address: true, call_tail_bytes: 4,
     volatile_u64: true, vec16: .Sixteen, widens_f16: false, shares_loop_divisors: true,
+}
+
+/// A cryptography feature that some 64-bit Arm CPUs have. Aes and Pmull are the two halves of
+/// `FEAT_AES`, and Sha512 includes `FEAT_SHA3`.
+@derive(std.Eq, Copy)
+pub enum ArmFeature { Aes, Pmull, Sha1, Sha2, Sha512 }
+
+/// The register a probe leaves its answer in.
+pub fn ArmFeature.found_name(f: ArmFeature) -> str { if f is .Sha2 { "%has_sha" } else { "%has" } }
+
+/// How a program finds out at run time whether the CPU has `feature`.
+pub struct ArmFeatureProbe {
+    pub feature: ArmFeature
+    /// The C function the probe calls.
+    pub c_function: str
+    /// The global that keeps the answer.
+    pub flag: str
+    /// The name of the function that returns the answer.
+    pub has_fn: str
+    /// Writes the instructions that ask the system. The flag says whether they are for the function
+    /// `has_fn` or for the start of one that picks between two versions.
+    pub ask: fn(ArmFeature, bool) -> str
+}
+
+/// The probe that `t`'s system has for `feature`.
+pub fn compiler.target_arm_feature(t: LlvmTarget, feature: ArmFeature) -> Option<ArmFeatureProbe> {
+    let probe = target_hooks(t).arm_feature
+    match probe(feature) { .Some(p) => .Some(p.clone()), .None => .None }
+}
+
+/// The global that keeps the answer.
+pub fn ArmFeatureProbe.flag_row(p: ArmFeatureProbe) -> EmitRow {
+    global_row(p.flag, "${p.flag} = internal global i8 0, align 1\n", true)
+}
+
+/// The start of a function that picks between two versions. It leaves 2 in `%cur` when the CPU has the
+/// feature.
+pub fn ArmFeatureProbe.dispatch_ir(p: ArmFeatureProbe) -> str {
+    let ask = p.ask
+    arm64_cached_probe_ir(p.flag, ask(p.feature, false), p.feature.found_name())
+}
+
+/// The function `has_fn`, which returns whether the CPU has the feature.
+pub fn ArmFeatureProbe.function_row(p: ArmFeatureProbe) -> EmitRow {
+    let ask = p.ask
+    let probe = arm64_cached_probe_ir(p.flag, ask(p.feature, true), p.feature.found_name())
+    text_def_row(p.has_fn, "define internal fastcc i1 ${p.has_fn}() #0 {\n${probe}  %ok = icmp eq i8 %cur, 2\n  ret i1 %ok\n}\n", true)
+}
+
+pub fn arm64_spin_hint(mut out: str, mut fe: FnEmitter) {
+    fe.traps.sites.push(decl_row("@llvm.aarch64.isb", "declare void @llvm.aarch64.isb(i32) nounwind"))
+    inst_push(mut out, fe, "  call void @llvm.aarch64.isb(i32 15)")
 }

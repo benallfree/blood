@@ -3,6 +3,11 @@ namespace compiler;
 
 pub const CPU_X64: TargetCpu = TargetCpu {
     arch: .X86_64, ptr_width: .B64, endian: .Little,
-    frame_address: true, call_tail_bytes: 1, spin_hint: .X86Pause,
+    frame_address: true, call_tail_bytes: 1,
     volatile_u64: true, vec16: .Sixteen, widens_f16: false, shares_loop_divisors: true,
+}
+
+pub fn x64_spin_hint(mut out: str, mut fe: FnEmitter) {
+    fe.traps.sites.push(decl_row("@llvm.x86.sse2.pause", "declare void @llvm.x86.sse2.pause() nounwind"))
+    inst_push(mut out, fe, "  call void @llvm.x86.sse2.pause()")
 }

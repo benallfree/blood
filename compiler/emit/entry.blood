@@ -416,8 +416,8 @@ priv fn emit_entry_unit_labeled(prog: blood.query.ClosedBundle, const_by_hash: M
     let arena_sym = if inp.flags.arena is ArenaUse.Used { emit_rt_sym(prog, labels, "std.rt.arena_release")? } else { Option<compiler.UnitSym>.None }
     let blames = if inp.omit_blames { [] } else { emit_entry_blames(prog, labels)? }
     if prog.entry_abi is compiler.EntryAbi.Library {
-        let ir = if prog.rt_mode is compiler.RtMode.Shared && compiler.target_system(target).win32 {
-            compiler.unit_shared_windows_library_metadata(prog.target, target, blames)
+        let ir = if prog.rt_mode is compiler.RtMode.Shared && compiler.target_hooks(target).compiler_builtins is .Some(builtins) {
+            compiler.unit_shared_library_metadata_with(prog.target, target, blames, builtins)
         } else {
             let shared_objc = prog.rt_mode is compiler.RtMode.Shared && inp.apple_objc
             emit_library_metadata_mode(prog.target, target, blames, false, shared_objc)

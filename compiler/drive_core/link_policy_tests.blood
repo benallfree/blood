@@ -63,7 +63,7 @@ test "drive test_runner: an ELF link keeps lld and --gc-sections, and a Darwin t
 test "drive test_runner: a wasm32 link names wasm-ld's flags, never the ELF or Darwin ones" {
     assert link_is_wasm(WASM32_UNKNOWN) && link_is_wasm(WASM32_WASI) && link_is_wasm(Target.parse(" wasm32-wasip1\n")?)
     assert !link_is_wasm(LINUX_X64) && !link_is_wasm(MACOS_ARM64) && !link_is_wasm(WINDOWS_X64)
-    assert WASM32_WASI.os() is compiler.TargetOsKind.Wasi && !(WASM32_UNKNOWN.os() is compiler.TargetOsKind.Wasi)
+    assert WASM32_WASI.system().os is compiler.TargetOsKind.Wasi && !(WASM32_UNKNOWN.system().os is compiler.TargetOsKind.Wasi)
     let plan = LinkPlan { objects: ["/o/a.o"], out_path: "out/demo.wasm", kind: LinkKind.CDylib, target: WASM32_UNKNOWN }
     let argv = link_wasm_argv(plan, LinkInputs {}, "out/demo.rsp", "out/demo.tmp")
     assert argv[0] == "--rsp-quoting=posix" && argv[1] == "@out/demo.rsp" && argv.contains("-o") && argv.contains("out/demo.tmp")

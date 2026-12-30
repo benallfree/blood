@@ -231,7 +231,7 @@ test "simd_isa_for maps target triples and clang CPU flags accurately" {
     assert simd_isa_for(LlvmTarget.Aarch64Windows, arm9.view_of()) == SimdIsa.Neon
     assert simd_isa_for(LlvmTarget.Aarch64Linux, arm9c.view_of()) == SimdIsa.NeonCrypto
     let no_attrs = TargetCpuAttrs {}
-    assert clmul_u64_mode(.Aarch64Linux, simd_isa_for(.Aarch64Linux, arm9.view_of()), no_attrs) is .ArmPmullLinuxProbe
+    assert clmul_u64_mode(.Aarch64Linux, simd_isa_for(.Aarch64Linux, arm9.view_of()), no_attrs) is .ArmPmullProbe
     assert clmul_u64_mode(.Aarch64Linux, simd_isa_for(.Aarch64Linux, arm9c.view_of()), no_attrs) is .ArmPmull
     assert simd_isa_for(LlvmTarget.Aarch64Linux, neo.view_of()) == SimdIsa.NeonCrypto
     assert simd_isa_for(LlvmTarget.Aarch64Linux, neono.view_of()) == SimdIsa.Neon
@@ -239,8 +239,8 @@ test "simd_isa_for maps target triples and clang CPU flags accurately" {
     // Armv9 Neoverse leaves crypto/PMULL optional in Clang; bare n2/v2 stay Neon, +crypto opts in.
     assert simd_isa_for(LlvmTarget.Aarch64Linux, neo_n2.view_of()) == SimdIsa.Neon
     assert simd_isa_for(LlvmTarget.Aarch64Linux, neo_v2.view_of()) == SimdIsa.Neon
-    assert clmul_u64_mode(.Aarch64Linux, simd_isa_for(.Aarch64Linux, neo_n2.view_of()), no_attrs) is .ArmPmullLinuxProbe
-    assert clmul_u64_mode(.Aarch64Linux, simd_isa_for(.Aarch64Linux, neo_v2.view_of()), no_attrs) is .ArmPmullLinuxProbe
+    assert clmul_u64_mode(.Aarch64Linux, simd_isa_for(.Aarch64Linux, neo_n2.view_of()), no_attrs) is .ArmPmullProbe
+    assert clmul_u64_mode(.Aarch64Linux, simd_isa_for(.Aarch64Linux, neo_v2.view_of()), no_attrs) is .ArmPmullProbe
     assert simd_isa_for(LlvmTarget.Aarch64Linux, neo_n2c.view_of()) == SimdIsa.NeonCrypto
     assert simd_isa_for(LlvmTarget.Aarch64Linux, neo_v2c.view_of()) == SimdIsa.NeonCrypto
     assert clmul_u64_mode(.Aarch64Linux, simd_isa_for(.Aarch64Linux, neo_n2c.view_of()), no_attrs) is .ArmPmull
@@ -285,10 +285,10 @@ test "simd_isa_for maps target triples and clang CPU flags accurately" {
     assert clmul_u64_mode(.Aarch64MacOs, .Neon, no_attrs) is .Software
     assert clmul_u64_mode(.Aarch64MacOs, .Generic, no_attrs) is .Software
     assert clmul_u64_mode(.Aarch64Linux, .NeonCrypto, no_attrs) is .ArmPmull
-    assert clmul_u64_mode(.Aarch64Linux, .Neon, no_attrs) is .ArmPmullLinuxProbe
+    assert clmul_u64_mode(.Aarch64Linux, .Neon, no_attrs) is .ArmPmullProbe
     assert clmul_u64_mode(.Aarch64Linux, .Generic, no_attrs) is .Software
     assert clmul_u64_mode(.Aarch64Windows, .NeonCrypto, no_attrs) is .ArmPmull
-    assert clmul_u64_mode(.Aarch64Windows, .Neon, no_attrs) is .ArmPmullWinProbe
+    assert clmul_u64_mode(.Aarch64Windows, .Neon, no_attrs) is .ArmPmullProbe
     assert clmul_u64_mode(.Aarch64Windows, .Generic, no_attrs) is .Software
     assert clmul_u64_mode(.Wasm32Unknown, .WasmSimd128, no_attrs) is .Software
     assert clmul_u64_mode(.Wasm32Unknown, .X86Avx2, no_attrs) is .Software

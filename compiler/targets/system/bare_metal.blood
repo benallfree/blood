@@ -4,10 +4,11 @@ namespace compiler;
 /// `std.os.target()` answers WebAssembly here: both run one thread and call no operating system.
 pub const SYSTEM_BARE_METAL: TargetSystem = TargetSystem {
     os: .BareMetal, env: .Eabi, obj_format: .BareElf, weak_strategy: .ElfComdat,
-    blame_section: .Omitted, errno: .FreestandingStub, nonlazy_c_calls: false,
-    has_host_process: false, objc_runtime: false, unwind_tables: false, c_functions: .Neither,
-    thread_exit: .None, park: .None, environ: .Own, win32: false, mmap_arenas: false,
-    wasi_calls: false, compact_traps: false, long_is_pointer_wide: true, nfds_bits: 32, off_bits: 64,
+    blame_section: .Omitted, nonlazy_c_calls: false,
+    has_host_process: false, objc_runtime: false, unwind_tables: false,
+    posix_c_library: true, aligned_free: false, environ_from_main: false, msvc_link: false,
+    mmap_arenas: false,
+    starts_at_start: false, compact_traps: false, long_is_pointer_wide: true, nfds_bits: 32, off_bits: 64,
     dso_local_data: true, small_memory: true,
     tls_by_accessor: false, initial_exec_tls: true, export_mark: .None, runs_test_batches: false,
     std_os: .Wasm, freestanding: true, apple_sdk: .None, macho_platform: 0, runs_on_mac: false,

@@ -180,9 +180,9 @@ test "Windows MSVC targets emit valid Win64/AAPCS64 IR with _errno and pass clan
         assert target_from_triple("x86_64-windows-msvc") is Option.Some(LlvmTarget.X86_64Windows)
         assert target_from_triple("aarch64-pc-windows-msvc") is Option.Some(LlvmTarget.Aarch64Windows)
         assert target_from_triple("arm64-pc-windows-msvc") is Option.Some(LlvmTarget.Aarch64Windows)
-        assert target_system(LlvmTarget.X86_64Windows).win32 && target_system(LlvmTarget.Aarch64Windows).win32
+        assert target_system(LlvmTarget.X86_64Windows).msvc_link && target_system(LlvmTarget.Aarch64Windows).msvc_link
         assert !target_system(LlvmTarget.X86_64Windows).objc_runtime && !target_system(LlvmTarget.Aarch64Windows).objc_runtime
-        assert !target_system(LlvmTarget.X86_64Linux).win32 && !target_system(LlvmTarget.Aarch64MacOs).win32
+        assert !target_system(LlvmTarget.X86_64Linux).msvc_link && !target_system(LlvmTarget.Aarch64MacOs).msvc_link
         assert target_stores_le(LlvmTarget.X86_64Windows) && target_stores_le(LlvmTarget.Aarch64Windows)
         assert target_blame_section(LlvmTarget.X86_64Windows) == ""
         assert target_blame_section(LlvmTarget.Aarch64Windows) == ""
@@ -1192,8 +1192,8 @@ test "Windows COFF runtime and shared dylib metadata supply exact IEEE-754 f16 l
             assert !rt_ir.contains("dllexport half @__trunc") && !rt_ir.contains("dllexport float @__extend") && !rt_ir.contains("dllexport double @__extend")
         }
     }
-    let shared_x64 = unit_shared_windows_library_metadata("x86_64-pc-windows-msvc", LlvmTarget.X86_64Windows, [])
-    let shared_arm = unit_shared_windows_library_metadata("aarch64-pc-windows-msvc", LlvmTarget.Aarch64Windows, [])
+    let shared_x64 = unit_shared_library_metadata_with("x86_64-pc-windows-msvc", LlvmTarget.X86_64Windows, [], windows_compiler_builtins)
+    let shared_arm = unit_shared_library_metadata_with("aarch64-pc-windows-msvc", LlvmTarget.Aarch64Windows, [], windows_compiler_builtins)
     assert shared_x64.contains("define weak_odr hidden half @__truncdfhf2(double %a) #0 comdat {\n") && shared_x64.contains("attributes #0 =")
     assert shared_arm.contains("define weak_odr hidden half @__truncdfhf2(double %a) #0 comdat {\n") && shared_arm.contains("attributes #0 =")
 

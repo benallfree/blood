@@ -919,7 +919,7 @@ test "cc_identity_flags pins Darwin and passes --target= for ELF cross-targets a
     let empty_target = cc_identity_flags(blood.drive_core.EmitPurpose.Test, "  ", "", blood.drive_core.LtoMode.Thin)
     let (host_extra, host_addrsig): (u64, bool) = match cc_target_resolved("") {
         .Some(pt) => {
-            let extra = target_forward_flags(pt.profile()).len()
+            let extra = target_forward_flags(pt.system()).len()
             if pt.is_elf() { (extra + 1, true) }
             else { (extra, !pt.is_apple()) }
         }
@@ -2249,7 +2249,7 @@ test "non-COFF compilation-dir flags and library_metadata source_filename stay p
     for ir in [
         compiler.unit_library_metadata(lx, .X86_64Linux, blames, false),
         compiler.unit_library_metadata_weak(lx, .X86_64Linux, blames),
-        compiler.unit_shared_windows_library_metadata("x86_64-pc-windows-msvc", .X86_64Windows, blames),
+        compiler.unit_shared_library_metadata_with("x86_64-pc-windows-msvc", .X86_64Windows, blames, compiler.windows_compiler_builtins),
     ] {
         assert ir.starts_with("source_filename = \"blood\"\n")
     }
@@ -5624,20 +5624,20 @@ test "a retargeted identity carries the target-forwarded flags of a direct probe
     }
 }
 
-/// No shipped target is COFF without being Windows, so the test builds that profile.
+/// No shipped target is COFF without Microsoft's linker, so the test builds that system.
 test "a COFF target of another OS takes the COFF timestamp flag without the UCRT" {
-    let win = compiler.target_profile(.X86_64Windows)
+    let win = compiler.target_system(.X86_64Windows)
     assert cc_flags_eq(
         target_forward_flags(win),
         ["-fms-runtime-lib=dll", "-ffile-compilation-dir=.", "-fdebug-compilation-dir=.", "-mno-incremental-linker-compatible"],
     )
-    let coff_only = compiler.TargetProfile { os: .Unknown, ..win }
+    let coff_only = compiler.TargetSystem { msvc_link: false, ..win }
     assert cc_flags_eq(
         target_forward_flags(coff_only),
         ["-ffile-compilation-dir=.", "-fdebug-compilation-dir=.", "-mno-incremental-linker-compatible"],
     )
     assert cc_flags_eq(
-        target_forward_flags(compiler.target_profile(.X86_64Linux)),
+        target_forward_flags(compiler.target_system(.X86_64Linux)),
         ["-ffile-compilation-dir=.", "-fdebug-compilation-dir=."],
     )
 }
@@ -8607,7 +8607,7 @@ priv fn cc_emit_all_crypto_ir_for(triple: str, flags: Vec<str>) -> str fails { c
     let self_sym = compiler.symbol_fn_syms(compiler.SymbolHash { a: 0xC120, b: 1, c: 0, d: 0 }, .Infallible)?
     let uin = compiler.UnitInput {
         target: triple.clone(), self_sym, function: f, steps: .Off, located: false, unchecked_bounds: false, recoverable_handles: false,
-        types: tys, structs: [], enums: [], callees: [], runtime: [], services: [], consts: [], rt_decls: compiler.runtime_decls(.Program), leaves: [],
+        types: tys, structs: [], enums: [], callees: [], runtime: [], services: [], consts: [], rt_decls: compiler.runtime_decls_for_target(.Program, .X86_64Linux), leaves: [],
         simd_isa: isa, target_attrs: attrs,
     }
     let shard_md = compiler.ShardMetadata.new()

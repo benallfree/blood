@@ -1707,7 +1707,7 @@ priv fn link_platform_args(target: Target, kind: LinkKind, purpose: EmitPurpose,
             // Skips the entire Windows lld-link block (`-fms-runtime-lib=dll`, `-fuse-ld=lld`,
             // `/Brepro`, `/NODEFAULTLIB:libcmt`, `/STACK:*`, `/OPT:*`, `/INCREMENTAL:NO`,
             // `/DEBUG*` and PDB flags), not just UCRT, stack reserve and PDB policy.
-            if !target.system().win32 { return out }
+            if !target.system().msvc_link { return out }
             out.push("-fms-runtime-lib=dll")
             out.push("-fuse-ld=lld")
             out.push("-Wl,/Brepro")
@@ -1796,7 +1796,7 @@ priv fn link_release_strips(kind: LinkKind) -> bool {
 /// for `target`, derived from `link_platform_args` and `WINDOWS_SYSTEM_LIBS` so `blood build --emit-ir`'s
 /// `bootstrap.ps1` shares one source of truth with `link_argv`.
 pub fn link_win_bootstrap_args(target: Target) -> (Vec<str>, Vec<str>) {
-    let win_target: Target = if target.system().win32 {
+    let win_target: Target = if target.system().msvc_link {
         target
     } else if target.arch() is compiler.TargetArch.Aarch64 {
         WINDOWS_ARM64
@@ -2067,7 +2067,7 @@ pub fn link_argv_with_ver(plan: LinkPlan, inputs: LinkInputs, rsp: str, tmp: str
     for a in link_pgo_layout_args_for(plan, lld, knobs) { out.push(a.clone()) }
     for a in san_args { out.push(a.clone()) }
     for a in relocs { out.push(a.clone()) }
-    if keep_syms && WinPdbMode.for_profile(target.profile(), inputs.ld_flags) is .Managed {
+    if keep_syms && WinPdbMode.for_system(target.system(), inputs.ld_flags) is .Managed {
         out.push("-Xlinker")
         out.push("/PDB:${windows_pdb_path(plan.out_path, tmp, plan.kind)}")
     }
@@ -2145,7 +2145,7 @@ pub fn link_argv_with_ver(plan: LinkPlan, inputs: LinkInputs, rsp: str, tmp: str
         for a in rt_prefix_link_args(target, plan.rt_prefix) { out.push(a.clone()) }
     }
     for a in link_plan_args(inputs) { out.push(a.clone()) }
-    if target.system().win32 {
+    if target.system().msvc_link {
         // `lld-link` and `link.exe` reference `__delayLoadHelper2` for `/DELAYLOAD:` imports;
         // append `delayimp` after user objects and libs so a custom helper definition still wins.
         if win_ld_flags_has_delayload(inputs.ld_flags) && !out.contains(WINDOWS_DELAYIMP_LIB_FLAG) {
@@ -2182,7 +2182,7 @@ priv const WASM_DEFAULT_LTO_FEATURES: str = "+simd128,+bulk-memory,+mutable-glob
 /// and drops the name section, unless keeping symbols.
 pub fn link_wasm_args(target: Target, kind: LinkKind, purpose: EmitPurpose, keep_syms: bool, opt: Option<OptLevel>) -> Vec<str> {
     let out: Vec<str> = ["--gc-sections", "--stack-first", "-z", WASM_STACK_SIZE_ARG]
-    let wasi = target.system().wasi_calls
+    let wasi = target.system().starts_at_start
     if !(wasi && kind is LinkKind.Executable) { out.push("--no-entry") }
     out.push("--export-if-defined=__wasm_call_ctors")
     if kind is LinkKind.Executable && !wasi { out.push("--export-if-defined=main") }

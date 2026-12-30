@@ -63,7 +63,7 @@ priv fn freestanding_rt_ir(rt: RtInput, target: LlvmTarget, pages: FreestandingP
     if rt.mode is RtMode.Shared {
         fail BodyGap { reason: "shared runtime is supplied by the host" }
     }
-    if !(TargetSpec.from_llvm(target).hooks().freestanding_runtime is .Some) {
+    if !(target_hooks(target).freestanding_runtime is .Some) {
         fail BodyGap { reason: "freestanding runtime requires a freestanding target, got ${rt.target}" }
     }
     if !(target_ptr_width(target) is PtrWidth.B32) {

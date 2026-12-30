@@ -56,7 +56,7 @@ priv fn emit_cc_cpu_flag_for(target: str, cpu_override: str) -> Option<str> {
 priv fn cc_emit_target_spec(target: str) -> Option<compiler.TargetSpec> {
     if compiler.target_from_name_or_triple(target) is .Some(spec) { return .Some(spec) }
     if compiler.apple_triple_rejection(target) is .BelowFloor { target: lt, .. }
-        && (lt is .Aarch64MacOs || lt is .X86_64MacOs)
+        && compiler.target_system(lt).apple_sdk is .Some(.MacOsx)
     {
         return .Some(compiler.TargetSpec.from_llvm(lt))
     }
@@ -133,7 +133,7 @@ priv fn cc_identity_for_target(cc: CcIdentity, target: blood.drive_core.Target) 
             i += 1u64
         }
     }
-    for f in target_forward_flags(target.profile()) {
+    for f in target_forward_flags(target.system()) {
         if !native_flags_has_option(flags, f) { flags.push(f.clone()) }
     }
     CcIdentity { version: cc.version.clone(), target: target.triple(), flags, backend: cc.backend, trust: cc.trust }
@@ -152,15 +152,15 @@ priv fn cc_flag_is_target_bound(f: str) -> bool {
         || f == "-fPIC"
 }
 
-/// The flags `p`'s OS and object format require of every `.ll` and C compile, in argv order:
-/// [[WINDOWS_UCRT_FLAG]] on Windows, [[REPRO_COMP_DIR_FLAGS]] on every resolved target, and
+/// The flags system `on` requires of every `.ll` and C compile, in argv order:
+/// [[WINDOWS_UCRT_FLAG]] with Microsoft's linker, [[REPRO_COMP_DIR_FLAGS]] on every resolved target, and
 /// [[COFF_ZERO_TIMESTAMP_FLAG]] on COFF. Probed and retargeted identities both read it, so they
 /// cannot disagree.
-priv fn target_forward_flags(p: compiler.TargetProfile) -> Vec<str> {
+priv fn target_forward_flags(on: compiler.TargetSystem) -> Vec<str> {
     let out: Vec<str> = []
-    if compiler.target_system(p.target).win32 { out.push(WINDOWS_UCRT_FLAG.clone()) }
+    if on.msvc_link { out.push(WINDOWS_UCRT_FLAG.clone()) }
     for f in REPRO_COMP_DIR_FLAGS { out.push(f.clone()) }
-    if p.is_coff() { out.push(COFF_ZERO_TIMESTAMP_FLAG.clone()) }
+    if on.obj_format is .Coff { out.push(COFF_ZERO_TIMESTAMP_FLAG.clone()) }
     out
 }
 

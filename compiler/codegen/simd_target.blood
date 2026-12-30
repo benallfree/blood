@@ -967,7 +967,7 @@ priv fn simd_isa_wasm(cc_flags: [str]) -> SimdIsa {
 pub fn simd_isa_for(target: LlvmTarget, cc_flags: [str]) -> SimdIsa {
     // Every Apple arm64 destination (macOS, iOS, Mac Catalyst, tvOS, visionOS, watchOS) has
     // NEON and the ARMv8 crypto extensions as its baseline unless explicitly masked off.
-    if target_definition(target).crypto_probe is .Fixed {
+    if target_definition(target).arm_crypto_baseline {
         return simd_isa_arm(cc_flags, ArmBaseline.Apple)
     }
     match target_cpu(target).arch {

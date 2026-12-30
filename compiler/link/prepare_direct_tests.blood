@@ -49,7 +49,7 @@ test "runtime type deps close transitively at every depth" {
 }
 
 test "the runtime table keeps %ArenaDropNode, omits FailTrace, and gives a string row no deps" {
-    let table = compiler.runtime_decls(compiler.RtMode.Program)
+    let table = compiler.runtime_decls_for_target(compiler.RtMode.Program, .X86_64Linux)
     let (idx, deps) = direct_env_build_rt_index(table)
     assert idx.lookup("@__blood_fail") is .None && idx.lookup("%FailTrace") is .None
     let .Some(node) = idx.lookup("%ArenaDropNode") else { assert false; return }

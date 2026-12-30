@@ -24,8 +24,6 @@ pub struct TargetCpu {
     pub frame_address: bool,
     /// The bytes a return address is moved back to land inside the call it returns from.
     pub call_tail_bytes: u64,
-    /// What a thread that spins on a lock runs between two reads.
-    pub spin_hint: SpinHint,
     /// Whether a volatile 64-bit access is one instruction that never repeats. `ldrd` on a Cortex-M
     /// may be interrupted and restarted, which would repeat a device access.
     pub volatile_u64: bool,
@@ -37,10 +35,6 @@ pub struct TargetCpu {
     pub shares_loop_divisors: bool,
 }
 
-/// The instruction a spinning thread gives the CPU.
-@derive(std.Eq, Copy)
-pub enum SpinHint { None, X86Pause, Arm64Isb }
-
 /// The system layer: an operating system with its C library, or a WebAssembly host. It holds what
 /// is true of the system on every CPU it runs on.
 @derive(Eq, Copy)
@@ -50,7 +44,6 @@ pub struct TargetSystem {
     pub obj_format: ObjFormat,
     pub weak_strategy: WeakStrategy,
     pub blame_section: BlameSection,
-    pub errno: ErrnoKind,
     /// Whether C functions are declared `nonlazybind`, which calls them without a PLT stub.
     ///
     /// 64-bit Linux ELF images link with `-Wl,-z,relro,-z,now` (immediate binding), so PLT stubs
@@ -68,20 +61,17 @@ pub struct TargetSystem {
     pub objc_runtime: bool,
     /// Whether every function carries unwind tables, which the system's stack walk reads.
     pub unwind_tables: bool,
-    /// Whose C functions the system has beyond the ones they all share. A call to another's traps.
-    pub c_functions: CFunctions,
-    /// How a thread's exit runs Blood's cleanup.
-    pub thread_exit: ThreadExit,
-    /// How a thread sleeps on an address.
-    pub park: ParkCalls,
-    /// Where the process keeps its environment.
-    pub environ: EnvironCell,
-    /// Whether the runtime reaches the system through Win32 and Microsoft's C library rather than
-    /// POSIX. That library has a `free` of its own for aligned blocks and no `dprintf`, and it leaves
-    /// out the 128-bit division and `f16` helpers LLVM calls.
-    pub win32: bool,
-    /// Whether the runtime reaches the host through WASI preview 1.
-    pub wasi_calls: bool,
+    /// Whether the C library has POSIX's `dprintf`, `dup2` and `posix_memalign`. Without `dprintf` a
+    /// diagnostic is formatted on the stack first.
+    pub posix_c_library: bool,
+    /// Whether the C library frees aligned blocks with a function of its own, `_aligned_free`.
+    pub aligned_free: bool,
+    /// Whether the environment reaches the runtime only as the third argument of `main`.
+    pub environ_from_main: bool,
+    /// Whether programs link with Microsoft's linker, or LLVM's in its place, and Microsoft's libraries.
+    pub msvc_link: bool,
+    /// Whether the host starts a program at `_start` instead of `main`.
+    pub starts_at_start: bool,
     /// Whether a release build's trap reports numbers, which the host looks up, in place of text.
     pub compact_traps: bool,
     /// Whether C's `long` is as wide as a pointer. It has 32 bits where it isn't.
@@ -127,22 +117,6 @@ pub struct TargetSystem {
     pub max_page_bytes: u64,
 }
 
-/// The C functions that only one kernel and its C library have.
-@derive(std.Eq, Copy)
-pub enum CFunctions { Darwin, Linux, Neither }
-
-/// The system's hook for a thread that ends.
-@derive(std.Eq, Copy)
-pub enum ThreadExit { None, TlvAtexit, PthreadKey, FlsCallback }
-
-/// The system calls that wait on an address and wake its waiters. `Futex` has `SYS_futex`'s number.
-@derive(std.Eq, Copy)
-pub enum ParkCalls { None, OsSync, WaitOnAddress, Futex { nr: u32 } }
-
-/// The variable or function that leads to the environment.
-@derive(std.Eq, Copy)
-pub enum EnvironCell { NsGetEnviron, PEnviron, Environ, Own }
-
 /// How an exported symbol is marked: not at all, as COFF's `dllexport`, or with a WebAssembly export
 /// name.
 @derive(std.Eq, Copy)
@@ -169,21 +143,6 @@ pub struct TargetChip {
 @derive(std.Eq, Copy)
 pub enum FfiSection { None, Linux, MacOs, Windows, BareMetal }
 
-/// How a program learns which cryptography instructions it can use.
-@derive(std.Eq, Copy)
-pub enum CryptoProbe {
-    /// It uses none.
-    None
-    /// The build decides, because every CPU the target runs on has the same ones.
-    Fixed
-    /// x86-64's `cpuid`.
-    Cpuid
-    /// Linux's auxiliary vector.
-    AuxVector
-    /// `IsProcessorFeaturePresent` on Windows.
-    ProcessorFeature
-}
-
 /// One build target. Every field is required, so a new target states each fact or takes it from the
 /// definition it is based on.
 pub struct TargetDefinition {
@@ -206,8 +165,11 @@ pub struct TargetDefinition {
     /// Whether a C caller widens narrow integer and `_Bool` arguments as `c_narrow_int_ext` and
     /// `c_bool_ext` say. Where it may not, the function narrows them itself.
     pub c_callers_extend: bool,
-    /// How a program finds out which cryptography instructions the CPU has.
-    pub crypto_probe: CryptoProbe,
+    /// Whether every CPU the target runs on has Arm's AES, PMULL, SHA-1 and SHA-2 instructions, so a
+    /// program uses them unless the build turns them off.
+    pub arm_crypto_baseline: bool,
+    /// Whether every CPU the target runs on also has Arm's SHA-512 instructions.
+    pub arm_sha512_baseline: bool,
     /// The triple clang takes, where it differs from `triple`: macOS names its oldest version there.
     pub clang_triple: Option<str>,
     /// Whether a build can link `std` from an archive made once.
@@ -223,8 +185,6 @@ pub struct TargetDefinition {
     pub c_packs_stack_args: bool,
     /// Whether Objective-C returns a record in memory through `objc_msgSend_stret`.
     pub objc_stret: bool,
-    /// Whether the `stat` functions for 64-bit inodes have the suffix `$INODE64`.
-    pub inode64_symbols: bool,
     /// The attributes that make functions touch each stack page they claim, or `""`.
     pub stack_probe_attrs: str,
     /// The LLVM `target datalayout` string in every module header.
@@ -255,7 +215,7 @@ pub fn TargetDefinition.profile(d: TargetDefinition) -> TargetProfile {
         target: d.target, arch: d.cpu.arch, os: d.system.os, ptr_width: d.cpu.ptr_width,
         c_abi: d.c_abi, c_narrow_int_ext: d.c_narrow_int_ext, c_bool_ext: d.c_bool_ext,
         obj_format: d.system.obj_format, weak_strategy: d.system.weak_strategy,
-        blame_section: d.system.blame_section, errno: d.system.errno, endian: d.cpu.endian,
+        blame_section: d.system.blame_section, endian: d.cpu.endian,
     }
 }
 

@@ -77,12 +77,6 @@ pub fn Target.arch(t: Target) -> compiler.TargetArch {
     t.spec.arch()
 }
 
-/// The operating system (or WebAssembly runtime) `t` compiles and links for.
-@budget(max_heap_allocs: 0)
-pub fn Target.os(t: Target) -> compiler.TargetOsKind {
-    t.profile().os
-}
-
 /// What `t`'s operating system, or its absence, offers a program and expects of a build.
 pub fn Target.system(t: Target) -> compiler.TargetSystem { compiler.target_system(t.llvm_target()) }
 

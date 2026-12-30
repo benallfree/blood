@@ -42,13 +42,18 @@ pub fn TargetSpec.definition(s: TargetSpec) -> TargetDefinition {
 @budget(max_heap_allocs: 0)
 pub fn compiler.target_definition(t: LlvmTarget) -> TargetDefinition { TargetSpec.from_llvm(t).definition() }
 
+/// The hooks of `t`, which the emitter calls instead of asking which target it has.
+pub fn compiler.target_hooks(t: LlvmTarget) -> TargetHooks { TargetSpec.from_llvm(t).hooks() }
+
 /// The hooks of `s`.
 pub fn TargetSpec.hooks(s: TargetSpec) -> TargetHooks {
     match s {
+        .Darwin(.MacOs(.X86_64)) => macos_x64_hooks(),
         .Darwin => apple_hooks(),
         .Linux { arch: .X86_64, .. } => linux_x64_hooks(),
         .Linux { arch: .Aarch64, .. } => linux_arm64_hooks(),
-        .Windows => windows_hooks(),
+        .Windows(.X86_64) => windows_hooks(),
+        .Windows(.Aarch64) => windows_arm64_hooks(),
         .Android => android_arm64_hooks(),
         .Wasm32(.Freestanding) => wasm32_unknown_hooks(),
         .Wasm32(.WasiP1) => wasm32_wasi_hooks(),

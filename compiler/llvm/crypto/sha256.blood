@@ -127,8 +127,7 @@ priv enum Sha256Decl {
     Arm,
     X86Avx2,
     X86Dispatch { avx2: bool },
-    ArmLinuxDispatch,
-    ArmWinDispatch,
+    ArmDispatch,
     WasmV128,
 }
 
@@ -136,11 +135,8 @@ priv enum Sha256Decl {
 /// Shared by [[emit_crypto_sha256_blocks]] and [[push_sha256_decls]] so call sites and decls stay paired.
 priv fn sha256_plan(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs) -> (str, Sha256Decl) {
     let crypto = target_crypto_state(target, attrs)
-    match target_definition(target).crypto_probe {
-        .Fixed => {
-            if isa is .NeonCrypto && crypto.sha256 { ("@__blood_sha256_arm", .Arm) } else { ("@__blood_sha256_scalar", .Scalar) }
-        }
-        .Cpuid => {
+    match target_cpu(target).arch {
+        .X86_64 => {
             let avx2 = (isa is .X86Avx2 || isa is .X86Avx512Bw) && crypto.avx2
             if !crypto.sha256 {
                 if avx2 { ("@__blood_sha256_avx2", .X86Avx2) } else { ("@__blood_sha256_scalar", .Scalar) }
@@ -148,17 +144,13 @@ priv fn sha256_plan(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs) -> 
                 ("@__blood_sha256_dispatch", .X86Dispatch { avx2 })
             }
         }
-        .AuxVector => {
+        .Aarch64 => {
             if !crypto.sha256 { ("@__blood_sha256_scalar", .Scalar) }
             else if isa is .NeonCrypto { ("@__blood_sha256_arm", .Arm) }
-            else { ("@__blood_sha256_dispatch", .ArmLinuxDispatch) }
+            else if target_arm_feature(target, .Sha2).is_some() { ("@__blood_sha256_dispatch", .ArmDispatch) }
+            else { ("@__blood_sha256_scalar", .Scalar) }
         }
-        .ProcessorFeature => {
-            if !crypto.sha256 { ("@__blood_sha256_scalar", .Scalar) }
-            else if isa is .NeonCrypto { ("@__blood_sha256_arm", .Arm) }
-            else { ("@__blood_sha256_dispatch", .ArmWinDispatch) }
-        }
-        .None => {
+        .Wasm32 | .Thumbv7em => {
             if isa is .WasmSimd128 && crypto.wasm_simd128 { ("@__blood_sha256_wasm_v128", .WasmV128) } else { ("@__blood_sha256_scalar", .Scalar) }
         }
     }
@@ -249,17 +241,12 @@ pub fn push_sha256_decls(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs
             set.push(text_def_row("@__blood_sha256_shani", sha256_shani_ir(), true))
             set.push(text_def_row("@__blood_sha256_dispatch", sha256_x86_dispatch_ir(sw_sym), true))
         }
-        .ArmLinuxDispatch | .ArmWinDispatch => {
-            let (c_fn, glob, probe) = if decl is .ArmLinuxDispatch {
-                ("getauxval", "@__blood_hwcap_sha2", arm64_auxval_probe_ir("@__blood_hwcap_sha2", 64, "%shab", "%has_sha"))
-            } else {
-                ("IsProcessorFeaturePresent", "@__blood_win_sha2", arm64_win_crypto_probe_ir("@__blood_win_sha2", "%ok", "%has_sha"))
-            }
-            push_c_decls(mut set, [c_fn], target)
+        .ArmDispatch => if target_arm_feature(target, .Sha2) is .Some(probe) {
+            push_c_decls(mut set, [probe.c_function.clone()], target)
             push_sha256_scalar_decls(ptr, mut set)
             push_sha256_arm_decls(attrs, mut set)
-            set.push(global_row(glob, "${glob} = internal global i8 0, align 1\n", true))
-            set.push(text_def_row("@__blood_sha256_dispatch", sha256_arm_dispatch_ir(probe), true))
+            set.push(probe.flag_row())
+            set.push(text_def_row("@__blood_sha256_dispatch", sha256_arm_dispatch_ir(probe.dispatch_ir()), true))
         }
         .WasmV128 => {
             push_sha256_scalar_decls(ptr, mut set)
@@ -275,39 +262,27 @@ pub enum ClmulMode {
     X86Pclmul,
     X86PclmulDirect,
     ArmPmull,
-    ArmPmullLinuxProbe,
-    ArmPmullWinProbe,
+    ArmPmullProbe,
 }
 
 pub fn clmul_u64_mode(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs) -> ClmulMode {
     if clmul_hw_disabled(target, attrs) { return .Software }
-    if target_definition(target).crypto_probe is .Fixed {
-        if isa is SimdIsa.NeonCrypto { return ClmulMode.ArmPmull }
-        return ClmulMode.Software
-    }
     if is_x86_64_target(target) {
         if target_has_pclmul(target, attrs) { return .X86PclmulDirect }
         // Every x86-64 tier supports CPUID; runtime dispatch matches crc32.blood and aes_gcm.blood.
         return .X86Pclmul
     }
-    match target_definition(target).crypto_probe {
-        // Keep SimdIsa.Generic on Software (matching sha1_mode) for an explicit non-SIMD opt-out.
-        .AuxVector | .ProcessorFeature => match isa {
-            SimdIsa.NeonCrypto => ClmulMode.ArmPmull
-            SimdIsa.Generic => ClmulMode.Software
-            _ => if target_definition(target).crypto_probe is .AuxVector { ClmulMode.ArmPmullLinuxProbe } else { ClmulMode.ArmPmullWinProbe }
-        }
-        _ => ClmulMode.Software,
-    }
+    // Keep SimdIsa.Generic on Software (matching sha1_mode) for an explicit non-SIMD opt-out.
+    if !target_is_arm64(target) || isa is .Generic { return .Software }
+    if isa is .NeonCrypto { return .ArmPmull }
+    if target_arm_feature(target, .Pmull).is_some() { .ArmPmullProbe } else { .Software }
 }
 
 /// Emits external C probe declarations needed by [[push_clmul_u64_helper]] on AArch64 targets
 /// without static `NeonCrypto`, deduplicating with `push_crc32_ieee_decls` and `push_sha256_decls`.
 pub fn push_clmul_u64_decls(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs, mut set: Vec<EmitRow>) {
-    match clmul_u64_mode(target, isa, attrs) {
-        .ArmPmullLinuxProbe => push_c_decls(mut set, ["getauxval"], target)
-        .ArmPmullWinProbe => push_c_decls(mut set, ["IsProcessorFeaturePresent"], target)
-        _ => ()
+    if clmul_u64_mode(target, isa, attrs) is .ArmPmullProbe && target_arm_feature(target, .Pmull) is .Some(probe) {
+        push_c_decls(mut set, [probe.c_function.clone()], target)
     }
 }
 
@@ -357,19 +332,20 @@ priv fn clmul_u64_pclmul_ir() -> str {
 /// Non-inline `clmul_u64` helper modes (`ClmulMode.X86PclmulDirect` lowers inline in
 /// `emit_clmul_u64` without a helper).
 @derive(Copy)
-priv enum ClmulHelperMode { Software, X86Pclmul, ArmPmull, ArmPmullLinuxProbe, ArmPmullWinProbe }
+priv enum ClmulHelperMode { Software, X86Pclmul, ArmPmull, ArmPmullProbe }
 
 /// Registers the carry-less multiply helper and declarations for `mode`, returning the symbol.
 /// `X86Pclmul` gates `PCLMULQDQ` behind the cached `@__blood_has_pclmul` probe because the
 /// x86-64-v3 psABI does not promise it; the hardware helper keeps its `+pclmul` attribute group #3
 /// and no `inlinehint` (matching `@__blood_sha256_shani`), so LLVM never inlines it into a caller
 /// compiled without `-mpclmul`. `ArmPmull` wraps `pmull` under #3 (static `NeonCrypto`);
-/// `ArmPmullLinuxProbe` and `ArmPmullWinProbe` guard `pmull` (without `inlinehint`) behind shared
-/// cached `@__blood_hwcap_pmull` / `@__blood_win_pmull` probes; `Software` runs the portable 64-bit
+/// `ArmPmullProbe` guards `pmull` (without `inlinehint`) behind the cached probe `target`'s system
+/// has for it ([[ArmFeatureProbe]]); `Software` runs the portable 64-bit
 /// GF(2) shift-XOR loop with no target features (wasm32, masked Apple ARM64, `SimdIsa.Generic`
 /// ARM64, and any target, including x86-64, whose target attributes disable the required carry-less
 /// multiply, crypto, or SIMD features).
 priv fn push_clmul_u64_helper(
+    target: LlvmTarget,
     mode: ClmulHelperMode,
     attrs: TargetCpuAttrs,
     mut traps: TrapSiteTable,
@@ -394,18 +370,14 @@ priv fn push_clmul_u64_helper(
             traps.allocs.push(text_def_row("@__blood_clmul_u64_pmull", clmul_u64_pmull_ir(true), true))
             "@__blood_clmul_u64_pmull"
         }
-        .ArmPmullLinuxProbe | .ArmPmullWinProbe => {
-            let (glob, probe) = if mode is .ArmPmullLinuxProbe {
-                ("@__blood_hwcap_pmull", arm64_auxval_probe_ir("@__blood_hwcap_pmull", 16, "%bit", "%has"))
-            } else {
-                ("@__blood_win_pmull", arm64_win_crypto_probe_ir("@__blood_win_pmull", "%ok", "%has"))
-            }
+        .ArmPmullProbe => {
+            let .Some(probe) = target_arm_feature(target, .Pmull) else { return push_clmul_u64_helper(target, .Software, attrs, mut traps) }
             traps.sites.push(c_decl("llvm.aarch64.neon.pmull64", "declare <16 x i8> @llvm.aarch64.neon.pmull64(i64, i64) nounwind readnone"))
             traps.sites.push(target_feature_attr_row("#3", "+aes", attrs))
-            traps.sites.push(global_row(glob, "${glob} = internal global i8 0, align 1\n", true))
+            traps.sites.push(probe.flag_row())
             traps.allocs.push(text_def_row("@__blood_clmul_u64_pmull", clmul_u64_pmull_ir(false), true))
             traps.allocs.push(text_def_row("@__blood_clmul_u64_sw", clmul_u64_sw_ir(), true))
-            traps.allocs.push(text_def_row("@__blood_clmul_u64_arm", clmul_u64_arm_dispatch_ir(probe), true))
+            traps.allocs.push(text_def_row("@__blood_clmul_u64_arm", clmul_u64_arm_dispatch_ir(probe.dispatch_ir()), true))
             "@__blood_clmul_u64_arm"
         }
         .Software => {

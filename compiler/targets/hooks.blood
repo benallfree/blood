@@ -95,8 +95,97 @@ pub struct CrashInput {
     pub image: CrashImage
 }
 
+/// One operation on a word that threads wait on.
+pub struct ParkCall {
+    pub op: ParkOp
+    /// The register with the word's address, an `i64`.
+    pub addr: str
+    /// The register with the `i32` a waiting thread expects there, or `""` for a wake.
+    pub expected: str
+    pub target: LlvmTarget
+}
+
+/// How a system runs Blood's cleanup when a thread ends. Each function gets the linkage of what it
+/// writes, such as `hidden `.
 @derive(Copy)
+pub struct ThreadExitHooks {
+    /// Writes the globals and C declarations the registration needs.
+    pub globals: fn(mut str, str, LlvmTarget) -> ()
+    /// Writes `@__blood_arena_thread_attach()`, which registers the calling thread once.
+    pub attach: fn(mut str, str) -> ()
+    /// Writes what `@__blood_arena_thread_dtor` does last.
+    pub after_flush: fn(mut str) -> ()
+}
+
+/// What the system needs at the start of `main`, before the program's own code.
+@derive(Copy)
+pub struct MainStart {
+    /// The size and alignment of the stack slot `slots` reserves.
+    pub slot_bytes: u64
+    pub slots: fn(mut str) -> ()
+    /// Writes the calls that set up the process.
+    pub begin: fn(mut str) -> ()
+}
+
+/// How a test image reports in a file, which the runner names in the environment, that a test ended
+/// or was skipped.
+pub struct TestDoneHooks {
+    /// Declares the C functions the others call.
+    pub c_functions: fn(mut Vec<EmitRow>, LlvmTarget) -> ()
+    /// Writes the globals `capture` and `write` use besides the file's path.
+    pub globals: fn(mut str) -> ()
+    /// Reads the path at the start of `main` and takes it out of the environment. It gets the
+    /// alignment of a pointer.
+    pub capture: fn(mut str, u64) -> ()
+    /// Writes the stack slots of `write`.
+    pub slots: fn(mut str) -> ()
+    /// Writes the block `td_chk`, which creates the file and stores the record.
+    pub write: fn(mut str, LlvmTarget) -> ()
+}
+
 pub struct TargetHooks {
+    /// `None` when `main` starts with the program's own code.
+    pub main_start: Option<MainStart>,
+    /// Declares the C functions that `main` calls on this system besides the usual ones.
+    pub entry_c_functions: fn(mut Vec<EmitRow>, LlvmTarget) -> (),
+    /// Writes the function the host starts the image at, where that isn't `main`.
+    pub start_function: fn(mut str) -> (),
+    /// Writes the code in `main` that gives the first thread its arena. The text names the place an
+    /// allocation failure reports.
+    pub arena_setup: fn(mut str, str, LlvmTarget) -> (),
+    pub test_done: TestDoneHooks,
+    /// Writes `@__blood_rt_write_err(ptr, i64)`, which sends bytes to stderr during a crash, with the
+    /// linkage given.
+    pub err_write: fn(mut str, str, LlvmTarget) -> (),
+    /// Writes the calls that send a failing program's standard output to stderr.
+    pub stdout_to_stderr: fn(mut str) -> (),
+    /// Writes `@__blood_cell_alloc` and `@__blood_cell_free`, with the linkage and pointer size given.
+    pub cell_alloc: fn(mut str, str, u64) -> (),
+    /// Writes helpers LLVM calls that the system's libraries leave out, or `None` when they have all.
+    pub compiler_builtins: Option<fn(mut str, LlvmTarget) -> ()>,
+    /// Writes C functions the host may lack, for the linker to use if nothing else defines them. The
+    /// runtime is then compiled so that LLVM can't turn their bodies into calls of themselves.
+    pub weak_c_library: Option<fn(mut str) -> ()>,
+    /// Whether the C library has no function of this name because only another system does. A name
+    /// that no system owns gets `false`, since a package may supply the function.
+    pub lacks_c_function: fn(str) -> bool,
+    /// The name the C library exports a function under, or `None` when it is the usual one.
+    pub c_symbol_alias: fn(str) -> Option<str>,
+    /// The C function that returns the address of the calling thread's `errno`.
+    pub errno_function: fn() -> str,
+    /// Declares the C functions the runtime calls, or writes the ones the host lacks.
+    pub runtime_c_functions: fn(mut str, mut Vec<EmitRow>, LlvmTarget) -> (),
+    /// The address that holds the pointer to the environment. The first text takes declarations and
+    /// the second the instructions that find the address.
+    pub environ_cell: fn(mut str, mut str) -> str,
+    /// Writes a wait or a wake, or `None` for a target with one thread.
+    pub park: Option<fn(mut str, mut FnEmitter, ParkCall) -> ()>,
+    /// `None` for a target whose threads never end or whose host doesn't say when they do.
+    pub thread_exit: Option<ThreadExitHooks>,
+    /// How a program asks whether an Arm CPU has a cryptography feature, or `None` where it can't.
+    pub arm_feature: fn(ArmFeature) -> Option<ArmFeatureProbe>,
+    /// Writes the instruction a spinning thread runs between two reads.
+    pub spin_hint: fn(mut str, mut FnEmitter) -> (),
     /// Writes `@__blood_futex_wake_all(i64)`, which wakes every thread parked on an address, after
     /// the C declaration it calls.
     pub futex_wake_all: fn(mut str) -> (),
@@ -110,6 +199,41 @@ pub struct TargetHooks {
     pub chip_startup: Option<fn() -> ChipStartup>,
 }
 
+/// The hooks of a target with one thread and no C library to call.
+pub fn single_thread_hooks() -> TargetHooks {
+    TargetHooks {
+        main_start: .None, entry_c_functions: no_c_functions, start_function: no_start_function,
+        arena_setup: posix_arena_setup, test_done: posix_test_done_hooks(), err_write: posix_err_write,
+        stdout_to_stderr: posix_stdout_to_stderr, cell_alloc: posix_cell_alloc,
+        compiler_builtins: .None, weak_c_library: .None,
+        lacks_c_function: is_system_c_function, c_symbol_alias: same_c_symbol, errno_function: errno_location,
+        runtime_c_functions: no_runtime_c_functions, environ_cell: own_environ_cell, park: .None,
+        thread_exit: .None, arm_feature: no_arm_feature, spin_hint: no_spin_hint,
+        futex_wake_all: single_thread_futex_wake_all, freestanding_runtime: .None,
+        crash_runtime: push_crash_stubs, chip_startup: .None,
+    }
+}
+
+/// Whether `symbol` belongs to one system, for the targets that are none of those systems.
+pub fn is_system_c_function(symbol: str) -> bool { is_darwin_only(symbol) || is_linux_only(symbol) }
+
+/// Every C function has its usual name.
+pub fn same_c_symbol(symbol: str) -> Option<str> { .None }
+
+/// glibc's name, which the runtimes without a C library use too.
+pub fn errno_location() -> str { "__errno_location" }
+
+/// The runtime keeps the environment itself.
+pub fn own_environ_cell(mut out: str, mut arms: str) -> str { "@__blood_environ" }
+
+/// The build decides which Arm instructions a program uses.
+pub fn no_arm_feature(feature: ArmFeature) -> Option<ArmFeatureProbe> { .None }
+
+/// The CPU has no instruction for it.
+pub fn no_spin_hint(mut out: str, mut fe: FnEmitter) {}
+
+priv fn no_runtime_c_functions(mut out: str, mut decls: Vec<EmitRow>, target: LlvmTarget) {}
+
 /// `@__blood_futex_wake_all` for a target with one thread, where nothing waits.
 pub fn single_thread_futex_wake_all(mut out: str) {
     out.push("define internal void @__blood_futex_wake_all(i64 %a) cold noinline #0 {\nentry:\n  ret void\n}\n\n")
@@ -121,3 +245,20 @@ pub fn push_futex_syscall_wake_all(mut out: str, decl: str, nr: str) {
     out.push(decl)
     out.push("\ndefine internal void @__blood_futex_wake_all(i64 %a) cold noinline #0 {\nentry:\n  %r = call i64 (i64, ...) @syscall(i64 $nr, i64 %a, i32 129, i32 2147483647, i64 0, i64 0, i32 0)\n  ret void\n}\n\n")
 }
+
+/// Declares the C functions that the runtime calls on every POSIX system.
+pub fn push_posix_runtime_c_functions(mut decls: Vec<EmitRow>, target: LlvmTarget) {
+    push_c_decls(
+        mut decls,
+        [
+            "printf", "dprintf", "fflush", "_exit", "malloc", "posix_memalign", "free",
+            "dup2", "snprintf", "_longjmp", "getenv", "write", "sigaltstack", "sigaction",
+            "sigprocmask", "raise", target_errno_fn(target),
+        ],
+        target,
+    )
+}
+
+priv fn no_c_functions(mut decls: Vec<EmitRow>, target: LlvmTarget) {}
+
+priv fn no_start_function(mut out: str) {}

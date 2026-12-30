@@ -5,10 +5,10 @@ namespace compiler;
 
 pub const TARGET_IOS: TargetDefinition = TargetDefinition {
     target: .Aarch64Ios, name: .Some("ios-arm64"), triple: "arm64-apple-ios17.4",
-    system: SYSTEM_IOS, cpu_flag: .None, clang_triple: .None, std_archive: false, ..TARGET_MACOS_ARM64
+    system: SYSTEM_IOS, cpu_flag: .None, clang_triple: .None, std_archive: false, arm_sha512_baseline: false, ..TARGET_MACOS_ARM64
 }
 
 pub const TARGET_IOS_SIMULATOR: TargetDefinition = TargetDefinition {
     target: .Aarch64IosSimulator, name: .Some("ios-sim-arm64"), triple: "arm64-apple-ios17.4-simulator",
-    system: SYSTEM_IOS_SIMULATOR, clang_triple: .None, std_archive: false, ..TARGET_MACOS_ARM64
+    system: SYSTEM_IOS_SIMULATOR, clang_triple: .None, std_archive: false, arm_sha512_baseline: false, ..TARGET_MACOS_ARM64
 }

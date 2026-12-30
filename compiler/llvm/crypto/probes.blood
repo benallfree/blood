@@ -15,29 +15,8 @@ priv fn aes_hw_disabled(target: LlvmTarget, attrs: TargetCpuAttrs) -> bool {
 
 /// Cache an ARM64 feature in one byte: 0 unknown, 1 absent, 2 present. The probe
 /// defines `has_var` in `%probe`; both paths leave the cached value in `%cur`.
-priv fn arm64_cached_probe_ir(global_sym: str, probe: str, has_var: str) -> str {
+pub fn arm64_cached_probe_ir(global_sym: str, probe: str, has_var: str) -> str {
     "entry:\n  %flag = load atomic i8, ptr $global_sym monotonic, align 1\n  %uninit = icmp eq i8 %flag, 0\n  br i1 %uninit, label %probe, label %check\nprobe:\n${probe}  %fv = select i1 $has_var, i8 2, i8 1\n  store atomic i8 %fv, ptr $global_sym monotonic, align 1\n  br label %check\ncheck:\n  %cur = phi i8 [ %flag, %entry ], [ %fv, %probe ]\n"
-}
-
-pub fn arm64_auxval_probe_ir(global_sym: str, mask: u64, bit_var: str, has_var: str) -> str {
-    let probe = "  %hwcap = call i64 @getauxval(i64 16)\n  $bit_var = and i64 %hwcap, $mask\n  $has_var = icmp ne i64 $bit_var, 0\n"
-    arm64_cached_probe_ir(global_sym, probe, has_var)
-}
-
-/// Windows reports SHA-2, AES and PMULL together as PF_ARM_V8_CRYPTO_INSTRUCTIONS_AVAILABLE.
-pub fn arm64_win_crypto_probe_ir(global_sym: str, result_var: str, has_var: str) -> str {
-    let probe = "  $result_var = call i32 @IsProcessorFeaturePresent(i32 30)\n  $has_var = icmp ne i32 $result_var, 0\n"
-    arm64_cached_probe_ir(global_sym, probe, has_var)
-}
-
-priv fn arm_hwcap_probe_ir(fn_sym: str, glob: str, bit: u64) -> str {
-    let probe = arm64_auxval_probe_ir(glob, bit, "%b", "%has")
-    "define internal fastcc i1 ${fn_sym}() #0 {\n${probe}  %ok = icmp eq i8 %cur, 2\n  ret i1 %ok\n}\n"
-}
-
-priv fn arm_win_crypto_probe_ir() -> str {
-    let probe = arm64_win_crypto_probe_ir("@__blood_win_pmull", "%ok0", "%has")
-    "define internal fastcc i1 @__blood_has_win_arm_crypto() #0 {\n${probe}  %ok = icmp eq i8 %cur, 2\n  ret i1 %ok\n}\n"
 }
 
 /// One inline `cpuid` call writing `{ eax, ebx, ecx, edx }` into `dst` for `eax` with subleaf 0.

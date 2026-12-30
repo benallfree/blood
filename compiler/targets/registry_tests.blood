@@ -25,7 +25,7 @@ test "musl Linux differs from glibc only in its triple, name and C library" {
 test "only a target without a C library brings its own runtime" {
     for p in TARGET_PROFILES {
         let hooks = TargetSpec.from_llvm(p.target).hooks()
-        assert hooks.freestanding_runtime.is_some() == p.is_freestanding()
+        assert hooks.freestanding_runtime.is_some() == target_system(p.target).freestanding
         let ir: str = ""
         (hooks.futex_wake_all)(mut ir)
         assert ir.contains("define internal void @__blood_futex_wake_all(i64 %a)")

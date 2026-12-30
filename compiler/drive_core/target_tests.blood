@@ -135,7 +135,7 @@ test "every target's short name and canonical triple parse back to the same targ
         assert c.target.profile() == row
         assert c.target.profile().spelling() == c.short
         assert c.target.arch() == c.arch
-        assert c.target.os() == c.os
+        assert c.target.system().os == c.os
         assert c.target.obj_format() == c.obj_format
         assert c.target.env() == c.env
     }
@@ -168,7 +168,7 @@ test "projects Linux, macOS, Windows and WebAssembly x64 and arm64 targets from 
         let t = Target.parse(spell)?
         assert t == LINUX_X64
         assert t.arch() == compiler.TargetArch.X86_64 && t.arch().llvm_name() == "x86_64"
-        assert t.os() == compiler.TargetOsKind.Linux && t.obj_format() == compiler.ObjFormat.Elf
+        assert t.system().os == compiler.TargetOsKind.Linux && t.obj_format() == compiler.ObjFormat.Elf
         assert t.env() == compiler.ParsedEnv.Gnu && t.triple() == "x86_64-unknown-linux-gnu"
         assert t.profile() == compiler.target_profile(compiler.LlvmTarget.X86_64Linux)
     }
@@ -176,14 +176,14 @@ test "projects Linux, macOS, Windows and WebAssembly x64 and arm64 targets from 
         let t = Target.parse(spell)?
         assert t == LINUX_ARM64
         assert t.arch() == compiler.TargetArch.Aarch64 && t.arch().llvm_name() == "aarch64"
-        assert t.os() == compiler.TargetOsKind.Linux && t.obj_format() == compiler.ObjFormat.Elf
+        assert t.system().os == compiler.TargetOsKind.Linux && t.obj_format() == compiler.ObjFormat.Elf
         assert t.env() == compiler.ParsedEnv.Gnu && t.triple() == "aarch64-unknown-linux-gnu"
         assert t.profile() == compiler.target_profile(compiler.LlvmTarget.Aarch64Linux)
     }
     for spell in ["x86_64-unknown-linux-musl", "x86_64-linux-musl", "amd64-unknown-linux-musl", "amd64-linux-musl", "x86_64-pc-linux-musl"] {
         let t = Target.parse(spell)?
         assert t == LINUX_X64_MUSL && t != LINUX_X64
-        assert t.arch() == compiler.TargetArch.X86_64 && t.os() == compiler.TargetOsKind.Linux
+        assert t.arch() == compiler.TargetArch.X86_64 && t.system().os == compiler.TargetOsKind.Linux
         assert t.obj_format() == compiler.ObjFormat.Elf && t.env() == compiler.ParsedEnv.Musl
         assert t.profile() == LINUX_X64.profile()
         assert t.triple() == "x86_64-unknown-linux-musl"
@@ -191,7 +191,7 @@ test "projects Linux, macOS, Windows and WebAssembly x64 and arm64 targets from 
     for spell in ["aarch64-unknown-linux-musl", "aarch64-linux-musl", "arm64-unknown-linux-musl", "arm64-linux-musl", "aarch64-pc-linux-musl"] {
         let t = Target.parse(spell)?
         assert t == LINUX_ARM64_MUSL && t != LINUX_ARM64
-        assert t.arch() == compiler.TargetArch.Aarch64 && t.os() == compiler.TargetOsKind.Linux
+        assert t.arch() == compiler.TargetArch.Aarch64 && t.system().os == compiler.TargetOsKind.Linux
         assert t.obj_format() == compiler.ObjFormat.Elf && t.env() == compiler.ParsedEnv.Musl
         assert t.profile() == LINUX_ARM64.profile()
         assert t.triple() == "aarch64-unknown-linux-musl"
@@ -201,7 +201,7 @@ test "projects Linux, macOS, Windows and WebAssembly x64 and arm64 targets from 
     for spell in ["macos-x64", "x86_64-apple-darwin", "amd64-apple-darwin", "x86_64-apple-darwin24.0.0", "x86_64-apple-macosx15.0", "x86_64-apple-macos"] {
         let t = Target.parse(spell)?
         assert t == MACOS_X64
-        assert t.arch() == compiler.TargetArch.X86_64 && t.os() == compiler.TargetOsKind.MacOs
+        assert t.arch() == compiler.TargetArch.X86_64 && t.system().os == compiler.TargetOsKind.MacOs
         assert t.obj_format() == compiler.ObjFormat.MachO && t.env() == compiler.ParsedEnv.Darwin
         assert t.profile().dylib_ext() == ".dylib" && t.profile().exe_ext() == ""
         assert t.triple() == "x86_64-apple-darwin"
@@ -209,7 +209,7 @@ test "projects Linux, macOS, Windows and WebAssembly x64 and arm64 targets from 
     for spell in ["macos-arm64", "aarch64-apple-darwin", "arm64-apple-darwin", "arm64-apple-darwin27.0.0", "arm64-apple-macosx15.0", "aarch64-apple-macos"] {
         let t = Target.parse(spell)?
         assert t == MACOS_ARM64
-        assert t.arch() == compiler.TargetArch.Aarch64 && t.os() == compiler.TargetOsKind.MacOs
+        assert t.arch() == compiler.TargetArch.Aarch64 && t.system().os == compiler.TargetOsKind.MacOs
         assert t.obj_format() == compiler.ObjFormat.MachO && t.env() == compiler.ParsedEnv.Darwin
         assert t.profile().dylib_ext() == ".dylib" && t.profile().exe_ext() == ""
         assert t.triple() == "aarch64-apple-darwin"
@@ -219,7 +219,7 @@ test "projects Linux, macOS, Windows and WebAssembly x64 and arm64 targets from 
     for spell in ["windows-x64", "x86_64-pc-windows-msvc", "amd64-pc-windows-msvc", "x86_64-windows-msvc", "x86_64-unknown-windows-msvc"] {
         let t = Target.parse(spell)?
         assert t == WINDOWS_X64
-        assert t.arch() == compiler.TargetArch.X86_64 && t.os() == compiler.TargetOsKind.Windows
+        assert t.arch() == compiler.TargetArch.X86_64 && t.system().os == compiler.TargetOsKind.Windows
         assert t.obj_format() == compiler.ObjFormat.Coff && t.env() == compiler.ParsedEnv.Msvc
         assert t.profile().exe_ext() == ".exe" && t.profile().dylib_ext() == ".dll"
         assert t.triple() == "x86_64-pc-windows-msvc"
@@ -227,7 +227,7 @@ test "projects Linux, macOS, Windows and WebAssembly x64 and arm64 targets from 
     for spell in ["windows-arm64", "aarch64-pc-windows-msvc", "arm64-pc-windows-msvc", "aarch64-windows-msvc", "arm64-windows-msvc", "aarch64-unknown-windows-msvc"] {
         let t = Target.parse(spell)?
         assert t == WINDOWS_ARM64
-        assert t.arch() == compiler.TargetArch.Aarch64 && t.os() == compiler.TargetOsKind.Windows
+        assert t.arch() == compiler.TargetArch.Aarch64 && t.system().os == compiler.TargetOsKind.Windows
         assert t.obj_format() == compiler.ObjFormat.Coff && t.env() == compiler.ParsedEnv.Msvc
         assert t.profile().exe_ext() == ".exe" && t.profile().dylib_ext() == ".dll"
         assert t.triple() == "aarch64-pc-windows-msvc"
@@ -238,14 +238,14 @@ test "projects Linux, macOS, Windows and WebAssembly x64 and arm64 targets from 
         let t = Target.parse(spell)?
         assert t == WASM32_UNKNOWN
         assert t.arch() == compiler.TargetArch.Wasm32 && t.arch().llvm_name() == "wasm32"
-        assert t.os() == compiler.TargetOsKind.Unknown && t.obj_format() == compiler.ObjFormat.Wasm
+        assert t.system().os == compiler.TargetOsKind.Unknown && t.obj_format() == compiler.ObjFormat.Wasm
         assert t.env() == compiler.ParsedEnv.Wasm && t.profile().ptr_width == compiler.PtrWidth.B32
         assert t.profile().exe_ext() == ".wasm" && t.triple() == "wasm32-unknown-unknown"
     }
     for spell in ["wasm32-wasi", "wasi", "wasip1", "wasm32-wasip1", "wasm32-wasip2", "wasm32-unknown-wasi"] {
         let t = Target.parse(spell)?
         assert t == WASM32_WASI
-        assert t.arch() == compiler.TargetArch.Wasm32 && t.os() == compiler.TargetOsKind.Wasi
+        assert t.arch() == compiler.TargetArch.Wasm32 && t.system().os == compiler.TargetOsKind.Wasi
         assert t.obj_format() == compiler.ObjFormat.Wasm && t.env() == compiler.ParsedEnv.Wasm
         assert t.profile().ptr_width == compiler.PtrWidth.B32 && t.triple() == "wasm32-wasip1"
     }

@@ -160,10 +160,11 @@ priv fn push_fail_exit(mut out: str, m: BirModule, mut memo: EmitMemo, mut glue:
     out.push("define $linkage void ${fe_sym}(ptr %res) cold noreturn noinline #0 {\nentry:\n")
     let payload = push_result_tag(mut out, m, mut memo, "%res", def)?
     out.push("  %fs_fl = call i32 @fflush(ptr null)\n")
-    if memo_uses_win32(memo) {
-        out.push("  %fs_dup = call i32 @_dup2(i32 2, i32 1)\n  %fs_herr = call ptr @GetStdHandle(i32 -12)\n  %fs_sh = call i32 @SetStdHandle(i32 -11, ptr %fs_herr)\n")
+    if memo_target(memo) is .Some(target) {
+        let redirect = target_hooks(target).stdout_to_stderr
+        redirect(mut out)
     } else {
-        out.push("  %fs_dup = call i32 @dup2(i32 2, i32 1)\n")
+        posix_stdout_to_stderr(mut out)
     }
     out.push("  %fs_hd = call i32 (ptr, ...) @printf(ptr nonnull @.fail_head)\n  switch ")
     out.push(tag)

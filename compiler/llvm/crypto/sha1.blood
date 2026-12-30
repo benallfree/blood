@@ -20,21 +20,15 @@ namespace compiler;
 /// FIPS 180-4 §4.2.1 round constants; formatted into the IR so the splats cannot drift.
 priv const LLVM_SHA1_K: [u32; 4] = [0x5A82_7999, 0x6ED9_EBA1, 0x8F1B_BCDC, 0xCA62_C1D6]
 
-/// `HWCAP_SHA1` (bit 5) in `AT_HWCAP` (16).
-priv const SHA1_HWCAP_MASK: u64 = 32
-
 @derive(Copy)
 priv enum Sha1Mode { Off, Direct, ProbeArm, ProbeX86 }
 
 priv fn sha1_mode(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs) -> Sha1Mode {
     if !target_crypto_state(target, attrs).sha1 { return .Off }
-    if target_definition(target).crypto_probe is .Fixed {
-        return if isa is SimdIsa.NeonCrypto { Sha1Mode.Direct } else { Sha1Mode.Off }
-    }
     if is_x86_64_target(target) { return .ProbeX86 }
-    if isa is SimdIsa.Generic { return Sha1Mode.Off }
-    if target_definition(target).crypto_probe is .AuxVector { return Sha1Mode.ProbeArm }
-    Sha1Mode.Off
+    if isa is SimdIsa.Generic || !target_is_arm64(target) { return .Off }
+    if target_arm_feature(target, .Sha1).is_some() { return .ProbeArm }
+    if isa is .NeonCrypto && target_definition(target).arm_crypto_baseline { .Direct } else { .Off }
 }
 
 priv fn sha1_k_splat(g: u64) -> str {
@@ -83,8 +77,8 @@ priv fn sha1_arm_ir() -> str {
 }
 
 /// Shared AArch64 runtime-dispatch wrapper calling `@__blood_has_hwcap_<name>` and `@__blood_<name>_arm`.
-priv fn sha_arm_dispatch_ir(name: str) -> str {
-    let entry_br = "  %hw = call fastcc i1 @__blood_has_hwcap_${name}()\n  br i1 %hw, label %run, label %no\n"
+priv fn sha_arm_dispatch_ir(name: str, has_fn: str) -> str {
+    let entry_br = "  %hw = call fastcc i1 ${has_fn}()\n  br i1 %hw, label %run, label %no\n"
     let fn_sym = "@__blood_try_${name}"
     let hw_sym = "@__blood_${name}_arm"
     crypto_dispatch_ir(CryptoDispatch { fn_sym, params: "ptr %state, ptr %blocks, i64 %nblocks", entry_br, count_var: "%nblocks", hw_sym })
@@ -197,12 +191,12 @@ pub fn push_sha1_decls(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs, 
     match sha1_mode(target, isa, attrs) {
         Sha1Mode.Off => ()
         Sha1Mode.Direct => push_sha1_arm_decls(attrs, mut set)
-        Sha1Mode.ProbeArm => {
-            push_c_decls(mut set, ["getauxval"], target)
+        Sha1Mode.ProbeArm => if target_arm_feature(target, .Sha1) is .Some(probe) {
+            push_c_decls(mut set, [probe.c_function.clone()], target)
             push_sha1_arm_decls(attrs, mut set)
-            set.push(global_row("@__blood_hwcap_sha1", "@__blood_hwcap_sha1 = internal global i8 0, align 1\n", true))
-            set.push(text_def_row("@__blood_has_hwcap_sha1", arm_hwcap_probe_ir("@__blood_has_hwcap_sha1", "@__blood_hwcap_sha1", SHA1_HWCAP_MASK), true))
-            set.push(text_def_row("@__blood_try_sha1", sha_arm_dispatch_ir("sha1"), true))
+            set.push(probe.flag_row())
+            set.push(probe.function_row())
+            set.push(text_def_row("@__blood_try_sha1", sha_arm_dispatch_ir("sha1", probe.has_fn), true))
         }
         Sha1Mode.ProbeX86 => push_sha1_x86_decls(attrs, mut set)
     }

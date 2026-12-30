@@ -110,13 +110,13 @@ test "drive test_runner: Windows HostExport, Dylib, and CDylib flags and final-b
     }
 }
 
-/// No shipped target is COFF without being Windows, so the test builds that profile.
+/// No shipped target is COFF without Microsoft's linker, so the test builds that system.
 test "Blood manages a sibling .pdb only for Windows and only when ld_flags name none" {
-    let win = compiler.target_profile(.X86_64Windows)
-    assert WinPdbMode.for_profile(win, []) is .Managed
-    assert WinPdbMode.for_profile(win, ["-Wl,/PDB:custom.pdb"]) is .External
-    let coff_only = compiler.TargetProfile { os: .Unknown, ..win }
-    assert coff_only.is_coff() && WinPdbMode.for_profile(coff_only, []) is .External
+    let win = compiler.target_system(.X86_64Windows)
+    assert WinPdbMode.for_system(win, []) is .Managed
+    assert WinPdbMode.for_system(win, ["-Wl,/PDB:custom.pdb"]) is .External
+    let coff_only = compiler.TargetSystem { msvc_link: false, ..win }
+    assert coff_only.obj_format is .Coff && WinPdbMode.for_system(coff_only, []) is .External
 }
 
 test "drive test_runner: parse_win_clang_dry_run extracts lld-link and deduplicated /LIBPATH: entries" {

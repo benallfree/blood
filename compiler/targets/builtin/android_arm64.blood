@@ -26,6 +26,16 @@ priv fn android_futex_wake_all(mut out: str) {
     push_futex_syscall_wake_all(mut out, DECL_ANDROID_SYSCALL_LINE, "98")
 }
 
+priv fn android_errno_function() -> str { "__errno" }
+
+/// `std` asks for glibc's name, since Android and Linux are one system to it.
+priv fn android_c_symbol_alias(symbol: str) -> Option<str> {
+    if symbol == "__errno_location" { .Some("__errno") } else { .None }
+}
+
 pub fn android_arm64_hooks() -> TargetHooks {
-    TargetHooks { futex_wake_all: android_futex_wake_all, freestanding_runtime: .None, crash_runtime: push_posix_crash_runtime, chip_startup: .None }
+    TargetHooks {
+        c_symbol_alias: android_c_symbol_alias, errno_function: android_errno_function,
+        ..linux_hooks(linux_arm64_park, android_futex_wake_all, arm64_spin_hint)
+    }
 }

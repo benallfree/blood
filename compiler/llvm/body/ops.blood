@@ -198,11 +198,10 @@ pub fn emit_clmul_u64(mut out: str, mut fe: FnEmitter, l: str, r: str, d: str) {
         }
         .X86Pclmul => .X86Pclmul
         .ArmPmull => .ArmPmull
-        .ArmPmullLinuxProbe => .ArmPmullLinuxProbe
-        .ArmPmullWinProbe => .ArmPmullWinProbe
+        .ArmPmullProbe => .ArmPmullProbe
         .Software => .Software
     }
-    let helper = push_clmul_u64_helper(helper_mode, fe.target_attrs, mut fe.traps)
+    let helper = push_clmul_u64_helper(fe.target, helper_mode, fe.target_attrs, mut fe.traps)
     inst_ir4(mut out, fe, "  ~0 = call fastcc i64 ~1(i64 ~2, i64 ~3)", d, helper, l, r)
 }
 

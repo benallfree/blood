@@ -35,21 +35,18 @@ priv const LLVM_SHA512_K: [u64; 80] = [
     0x28db77f523047d84, 0x32caab7b40c72493, 0x3c9ebe0a15c9bebc, 0x431d67c49c100d4c, 0x4cc5d4becb3e42b6, 0x597f299cfc657e2a, 0x5fcb6fab3ad6faec, 0x6c44198c4a475817,
 ]
 
-/// `HWCAP_SHA3` (bit 17) | `HWCAP_SHA512` (bit 21) in `AT_HWCAP` (16).
-priv const SHA512_HWCAP_MASK: u64 = 2228224
-
 @derive(Copy)
 priv enum Sha512Mode { Off, Direct, Probe }
 
 priv fn sha512_mode(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs) -> Sha512Mode {
     let crypto = target_crypto_state(target, attrs)
     if !crypto.sha512 || isa is .Generic { return .Off }
+    if !target_is_arm64(target) { return .Off }
     let neon_crypto = isa is .NeonCrypto
-    match target {
-        .Aarch64MacOs => if neon_crypto { .Direct } else { .Off }
-        .Aarch64Linux | .Aarch64Android => if neon_crypto && crypto.sha3 is .Enabled { .Direct } else { .Probe }
-        _ => .Off
+    if target_arm_feature(target, .Sha512).is_some() {
+        return if neon_crypto && crypto.sha3 is .Enabled { .Direct } else { .Probe }
     }
+    if neon_crypto && target_definition(target).arm_sha512_baseline { .Direct } else { .Off }
 }
 
 priv fn sha512_k_global() -> str {
@@ -101,12 +98,6 @@ priv fn sha512_arm_ir() -> str {
     out
 }
 
-/// Cached `getauxval(AT_HWCAP)` probe: 0 = unprobed, 1 = absent, 2 = both SHA-3 and SHA-512 present.
-priv fn sha512_hwcap_probe_ir() -> str {
-    let probe = arm64_cached_probe_ir("@__blood_hwcap_sha512", "  %hwcap = call i64 @getauxval(i64 16)\n  %b = and i64 %hwcap, ${SHA512_HWCAP_MASK}\n  %has = icmp eq i64 %b, ${SHA512_HWCAP_MASK}\n", "%has")
-    "define internal fastcc i1 @__blood_has_hwcap_sha512() #0 {\n${probe}  %ok = icmp eq i8 %cur, 2\n  ret i1 %ok\n}\n"
-}
-
 priv fn push_sha512_arm_helpers(attrs: TargetCpuAttrs, mut traps: TrapSiteTable) {
     traps.sites.push(c_decl("llvm.bswap.v2i64", "declare <2 x i64> @llvm.bswap.v2i64(<2 x i64>) nounwind readnone"))
     traps.sites.push(c_decl("llvm.aarch64.crypto.sha512h", "declare <2 x i64> @llvm.aarch64.crypto.sha512h(<2 x i64>, <2 x i64>, <2 x i64>) nounwind readnone"))
@@ -121,7 +112,9 @@ priv fn push_sha512_arm_helpers(attrs: TargetCpuAttrs, mut traps: TrapSiteTable)
 /// Emits the shared `getauxval` declaration when [[sha512_mode]] selects `.Probe`, deduplicating
 /// with `push_sha256_decls`, `push_crc32_ieee_decls`, `push_aes_gcm_decls` and `push_sha1_decls`.
 pub fn push_sha512_decls(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs, mut set: Vec<EmitRow>) {
-    if sha512_mode(target, isa, attrs) is .Probe { push_c_decls(mut set, ["getauxval"], target) }
+    if sha512_mode(target, isa, attrs) is .Probe && target_arm_feature(target, .Sha512) is .Some(probe) {
+        push_c_decls(mut set, [probe.c_function.clone()], target)
+    }
 }
 
 /// Emits `BirOp.CryptoSha512Blocks`: bounds-checks `state.len >= 8`, then runs the complete 128-byte
@@ -137,9 +130,11 @@ pub fn emit_crypto_sha512_blocks(mut out: str, mut fe: FnEmitter, c: FnCtx, m: B
         }
         Sha512Mode.Probe => {
             push_sha512_arm_helpers(c.target_attrs, mut fe.traps)
-            fe.traps.sites.push(global_row("@__blood_hwcap_sha512", "@__blood_hwcap_sha512 = internal global i8 0, align 1\n", true))
-            fe.traps.allocs.push(text_def_row("@__blood_has_hwcap_sha512", sha512_hwcap_probe_ir(), true))
-            fe.traps.allocs.push(text_def_row("@__blood_try_sha512", sha_arm_dispatch_ir("sha512"), true))
+            if target_arm_feature(c.target, .Sha512) is .Some(probe) {
+                fe.traps.sites.push(probe.flag_row())
+                fe.traps.allocs.push(probe.function_row())
+                fe.traps.allocs.push(text_def_row("@__blood_try_sha512", sha_arm_dispatch_ir("sha512", probe.has_fn), true))
+            }
             emit_ir2(mut out, fe, "  ~0 = call fastcc i1 @__blood_try_sha512(ptr ~1, ptr %s5_bp_~n, i64 %s5_nb_~n)\n", n, rr, sp)
         }
     }
