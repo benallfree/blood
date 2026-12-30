@@ -1088,7 +1088,7 @@ priv fn emit_finish_direct_input_core(
     Option<CachedEntryUnit>, Option<CachedPlanStamps>,
 ) fails { EmitFault } {
     let RtContext { table: rt_table, bindings: rt_bindings, callees: rt_callees, failures: rt_failures } = emit_rt_context(prog, const_by_hash, mut cache)?
-    let simd_isa = compiler.simd_isa_for(target, cc.flags.view_of()); let target_attrs = emit_target_cpu_attrs(cc)
+    let cpu_level = compiler.cpu_level_for(target, cc.flags.view_of()); let target_attrs = emit_target_cpu_attrs(cc)
     let apple_objc = emit_sigs_bind_objc(prog.sigs) || flags.unit_binds_objc
     let (const_rows, const_digests, consts) = if prog.consts.len() == 0 {
         (Map.new<u8, Vec<ConstShardRow>>(), Map.new<u8, blood.Hash>(), Vec.new<FrozenConstEntry>())
@@ -1149,7 +1149,7 @@ priv fn emit_finish_direct_input_core(
         }
     }
     let table = emit_build_frozen_table(
-        prog, move consts, const_by_hash, simd_isa, move target_attrs, emitter.clone(),
+        prog, move consts, const_by_hash, cpu_level, move target_attrs, emitter.clone(),
         move rt_bindings, move rt_callees, move rt_failures, move nominals, move nom_label_rows,
         move labels, apple_objc, flags.step_impure, drain_cache, mut cache,
     )?

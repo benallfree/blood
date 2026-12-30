@@ -71,7 +71,7 @@ priv fn clmul_shard_plan(
     let disabled = ClmulShardPlan {}
     if opt is .Disabled { return disabled }
     let .Some(tgt) = compiler.target_from_triple(ctx.target) else { return disabled }
-    let .Some(copies) = compiler.clmul_copies(compiler.CpuBuild { target: tgt, isa: ctx.opts.simd_isa, attrs: ctx.opts.target_attrs }) else { return disabled }
+    let .Some(copies) = compiler.clmul_copies(compiler.CpuBuild { target: tgt, level: ctx.opts.cpu_level, attrs: ctx.opts.target_attrs }) else { return disabled }
     let nu = ids.len()
     let nk = kept.len()
     let u_elig = Vec.filled(nu, false)

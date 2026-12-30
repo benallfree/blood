@@ -2,7 +2,7 @@
 namespace compiler;
 
 pub fn wasm32_sha256(cpu: CpuBuild) -> Option<CpuRoutine> {
-    if !(cpu.isa is .WasmSimd128) || !eval_wasm_crypto(cpu.attrs).wasm_simd128 { return .None }
+    if !(wasm32_level(cpu) is .Simd128) || !wasm32_allows_simd128(cpu.attrs) { return .None }
     .Some(CpuRoutine { function: "@__blood_sha256_wasm_v128", asks_cpu: false, declare: declare_sha256_wasm_v128, define: no_definitions })
 }
 

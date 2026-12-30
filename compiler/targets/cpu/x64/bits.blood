@@ -2,7 +2,7 @@
 namespace compiler;
 
 pub fn x64_crc32c(cpu: CpuBuild) -> Option<Crc32cInstruction> {
-    if !target_has_crc32c(cpu.target, cpu.attrs) { return .None }
+    if !x64_has_crc32c(cpu.attrs) { return .None }
     .Some(Crc32cInstruction { declare: declare_x64_crc32c, write: write_x64_crc32c })
 }
 
@@ -18,7 +18,7 @@ priv fn write_x64_crc32c(mut out: str, mut fe: FnEmitter, crc: str, bytes: str, 
 }
 
 pub fn x64_bit_permute(cpu: CpuBuild) -> Option<BitPermuteInstructions> {
-    if !target_has_bmi2(cpu.target, cpu.attrs) { return .None }
+    if !x64_has_bmi2(cpu.attrs) { return .None }
     .Some(BitPermuteInstructions { declare: declare_x64_bit_permute, write: write_x64_bit_permute })
 }
 

@@ -122,7 +122,7 @@ priv struct CcBatch {
 /// Rotates each `u32` lane of `v` left by 16 bits via an explicit byte permutation
 /// (`shufflevector`): lowers to `vpshufb` on AVX2, `pshuflw`/`pshufhw` on SSE2/SSSE3, and
 /// `rev32` on NEON while cutting duplicate `vpshufb` distribution across `vpxor` on Clang 23
-/// without invoking `simd_swizzle` (whose `SimdIsa.Generic` fallback is a 16-way lane sweep).
+/// without invoking `simd_swizzle` (whose baseline CPU fallback is a 16-way lane sweep).
 @inline(always)
 priv fn cc_rotl16_x8(v: simd<u32, 8>) -> simd<u32, 8> {
     let tmp: [u8; 32] = [0; 32]

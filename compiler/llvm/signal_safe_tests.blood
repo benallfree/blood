@@ -105,7 +105,7 @@ test "a signal_safe @c_fn taking a C record on wasm32 demands no host allocator 
         for safe in [true, false] {
             let u = fixture_unit_input(sigsafe_pt_wire(safe), 0, StepCount.Off, false)?
             u.rt_mode = mode
-            u.simd_isa = SimdIsa.WasmSimd128
+            u.cpu_level = Wasm32Level.Simd128.level()
             let ir = emit_fn_unit(u)?
             // A public export's record parameter keeps `@blood_alloc`/`@blood_free` for the host; the
             // signal-safe callback is no host entry, so neither is declared nor kept in `@llvm.used`.

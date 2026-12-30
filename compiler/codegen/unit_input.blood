@@ -185,7 +185,7 @@ pub struct UnitInput {
     decl_attrs: str = "",
     /// The program links an Objective-C unwinder, so every frame needs a CFI row.
     apple_objc: bool = false,
-    simd_isa: SimdIsa = SimdIsa.Generic,
+    cpu_level: CpuLevel = BASELINE_LEVEL,
     locate: LocateMode = LocateMode.Off,
     source: Option<UnitSource> = Option<UnitSource>.None,
     /// How the program links its runtime: where `@__blood_rt_root`/`@__blood_rt_tls` live and who sees them.

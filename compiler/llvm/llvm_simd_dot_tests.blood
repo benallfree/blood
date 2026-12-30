@@ -75,49 +75,47 @@ priv fn widen_wire(signed: bool, target: str, sym_id: u64) -> BirWire {
     ], [0u32], 1u32, target, sym_id)
 }
 
-test "target_has_dotprod enables AArch64 FEAT_DotProd only for dotprod features, Apple M, Neoverse, and modern Cortex CPUs" {
-    assert target_has_dotprod(LlvmTarget.Aarch64Linux, TargetCpuAttrs { cpu: "generic", features: "+v8.2a,+dotprod,+lse" })
-    assert target_has_dotprod(LlvmTarget.Aarch64Linux, TargetCpuAttrs { cpu: "generic", features: "+v9" })
-    assert target_has_dotprod(LlvmTarget.Aarch64MacOs, TargetCpuAttrs { cpu: "apple-m1" })
-    assert target_has_dotprod(LlvmTarget.Aarch64Linux, TargetCpuAttrs { cpu: "neoverse-n1" })
-    assert target_has_dotprod(LlvmTarget.Aarch64Linux, TargetCpuAttrs { cpu: "cortex-a76" })
-    assert target_has_dotprod(LlvmTarget.Aarch64MacOs, TargetCpuAttrs { cpu: "apple-m2", features: "" })
-    assert !target_has_dotprod(LlvmTarget.Aarch64MacOs, TargetCpuAttrs { cpu: "apple-m1", features: "-dotprod" })
-    assert !target_has_dotprod(LlvmTarget.Aarch64Linux, TargetCpuAttrs { cpu: "generic", features: "+v8.2a,+dotprod,+nodotprod" })
-    assert !target_has_dotprod(LlvmTarget.Aarch64Linux, TargetCpuAttrs { cpu: "generic", features: "+v8.2a,+lse" })
-    assert !target_has_dotprod(LlvmTarget.Aarch64Linux, TargetCpuAttrs {})
-    assert !target_has_dotprod(LlvmTarget.Aarch64Windows, TargetCpuAttrs {})
-    assert !target_has_dotprod(LlvmTarget.Aarch64Linux, TargetCpuAttrs { cpu: "cortex-a53" })
-    assert !target_has_dotprod(LlvmTarget.Aarch64Linux, TargetCpuAttrs { cpu: "cortex-a76+nodotprod", features: "" })
-    assert !target_has_dotprod(LlvmTarget.Aarch64MacOs, TargetCpuAttrs { cpu: "apple-m1+nodotprod", features: "" })
-    assert !target_has_dotprod(LlvmTarget.Aarch64Linux, TargetCpuAttrs { cpu: "generic+dotprod", features: "" })
-    assert !target_has_dotprod(LlvmTarget.Aarch64Linux, TargetCpuAttrs { cpu: "cortex-a76+dotprod", features: "" })
-    assert target_has_dotprod(LlvmTarget.Aarch64Linux, TargetCpuAttrs { cpu: "generic", features: "+dotprod" })
-    assert target_has_dotprod(LlvmTarget.Aarch64Android, TargetCpuAttrs { cpu: "generic", features: "+v8.2a,+dotprod,+fullfp16" })
-    assert target_has_dotprod(LlvmTarget.Aarch64Android, TargetCpuAttrs { cpu: "generic", features: "+v8.4a" })
-    assert target_has_dotprod(LlvmTarget.Aarch64Android, TargetCpuAttrs { cpu: "generic", features: "+v8.9a" })
-    assert !target_has_dotprod(LlvmTarget.Aarch64Android, TargetCpuAttrs { cpu: "generic", features: "+v8r" })
-    assert !target_has_dotprod(LlvmTarget.Aarch64Android, TargetCpuAttrs { cpu: "generic", features: "+v8.3a" })
-    assert !target_has_dotprod(LlvmTarget.Aarch64Android, TargetCpuAttrs { cpu: "generic", features: "+v8.4a,-dotprod" })
-    assert !target_has_dotprod(LlvmTarget.Aarch64Android, TargetCpuAttrs { cpu: "generic", features: "+v8.4a,-neon" })
-    assert target_has_dotprod(LlvmTarget.Aarch64Android, TargetCpuAttrs { cpu: "cortex-a55", features: "" })
-    assert target_has_dotprod(LlvmTarget.Aarch64Android, TargetCpuAttrs { cpu: "cortex-a75", features: "" })
-    assert target_has_dotprod(LlvmTarget.Aarch64Android, TargetCpuAttrs { cpu: "cortex-x1", features: "" })
-    assert target_has_dotprod(LlvmTarget.Aarch64Android, TargetCpuAttrs { cpu: "cortex-a720", features: "" })
-    assert target_has_dotprod(LlvmTarget.Aarch64Android, TargetCpuAttrs { cpu: "cortex-x925", features: "" })
-    assert target_has_dotprod(LlvmTarget.Aarch64Android, TargetCpuAttrs { cpu: "oryon-1", features: "" })
-    assert target_has_dotprod(LlvmTarget.Aarch64Linux, TargetCpuAttrs { cpu: "ampere1", features: "" })
-    assert target_has_dotprod(LlvmTarget.Aarch64Linux, TargetCpuAttrs { cpu: "grace", features: "" })
-    assert !target_has_dotprod(LlvmTarget.Aarch64Android, TargetCpuAttrs { cpu: "generic", features: "" })
-    assert !target_has_dotprod(LlvmTarget.X86_64Linux, TargetCpuAttrs { cpu: "generic", features: "+dotprod" })
-    assert !target_has_dotprod(LlvmTarget.Wasm32Unknown, TargetCpuAttrs { features: "+dotprod" })
+test "arm64_has_dotprod enables AArch64 FEAT_DotProd only for dotprod features, Apple M, Neoverse, and modern Cortex CPUs" {
+    assert arm64_has_dotprod(TargetCpuAttrs { cpu: "generic", features: "+v8.2a,+dotprod,+lse" })
+    assert arm64_has_dotprod(TargetCpuAttrs { cpu: "generic", features: "+v9" })
+    assert arm64_has_dotprod(TargetCpuAttrs { cpu: "apple-m1" })
+    assert arm64_has_dotprod(TargetCpuAttrs { cpu: "neoverse-n1" })
+    assert arm64_has_dotprod(TargetCpuAttrs { cpu: "cortex-a76" })
+    assert arm64_has_dotprod(TargetCpuAttrs { cpu: "apple-m2", features: "" })
+    assert !arm64_has_dotprod(TargetCpuAttrs { cpu: "apple-m1", features: "-dotprod" })
+    assert !arm64_has_dotprod(TargetCpuAttrs { cpu: "generic", features: "+v8.2a,+dotprod,+nodotprod" })
+    assert !arm64_has_dotprod(TargetCpuAttrs { cpu: "generic", features: "+v8.2a,+lse" })
+    assert !arm64_has_dotprod(TargetCpuAttrs {})
+    assert !arm64_has_dotprod(TargetCpuAttrs {})
+    assert !arm64_has_dotprod(TargetCpuAttrs { cpu: "cortex-a53" })
+    assert !arm64_has_dotprod(TargetCpuAttrs { cpu: "cortex-a76+nodotprod", features: "" })
+    assert !arm64_has_dotprod(TargetCpuAttrs { cpu: "apple-m1+nodotprod", features: "" })
+    assert !arm64_has_dotprod(TargetCpuAttrs { cpu: "generic+dotprod", features: "" })
+    assert !arm64_has_dotprod(TargetCpuAttrs { cpu: "cortex-a76+dotprod", features: "" })
+    assert arm64_has_dotprod(TargetCpuAttrs { cpu: "generic", features: "+dotprod" })
+    assert arm64_has_dotprod(TargetCpuAttrs { cpu: "generic", features: "+v8.2a,+dotprod,+fullfp16" })
+    assert arm64_has_dotprod(TargetCpuAttrs { cpu: "generic", features: "+v8.4a" })
+    assert arm64_has_dotprod(TargetCpuAttrs { cpu: "generic", features: "+v8.9a" })
+    assert !arm64_has_dotprod(TargetCpuAttrs { cpu: "generic", features: "+v8r" })
+    assert !arm64_has_dotprod(TargetCpuAttrs { cpu: "generic", features: "+v8.3a" })
+    assert !arm64_has_dotprod(TargetCpuAttrs { cpu: "generic", features: "+v8.4a,-dotprod" })
+    assert !arm64_has_dotprod(TargetCpuAttrs { cpu: "generic", features: "+v8.4a,-neon" })
+    assert arm64_has_dotprod(TargetCpuAttrs { cpu: "cortex-a55", features: "" })
+    assert arm64_has_dotprod(TargetCpuAttrs { cpu: "cortex-a75", features: "" })
+    assert arm64_has_dotprod(TargetCpuAttrs { cpu: "cortex-x1", features: "" })
+    assert arm64_has_dotprod(TargetCpuAttrs { cpu: "cortex-a720", features: "" })
+    assert arm64_has_dotprod(TargetCpuAttrs { cpu: "cortex-x925", features: "" })
+    assert arm64_has_dotprod(TargetCpuAttrs { cpu: "oryon-1", features: "" })
+    assert arm64_has_dotprod(TargetCpuAttrs { cpu: "ampere1", features: "" })
+    assert arm64_has_dotprod(TargetCpuAttrs { cpu: "grace", features: "" })
+    assert !arm64_has_dotprod(TargetCpuAttrs { cpu: "generic", features: "" })
 }
 
 test "AArch64 udot/sdot emit hardware intrinsics only with dotprod and portable vector IR otherwise" {
     let hw_attrs = TargetCpuAttrs { cpu: "generic", features: "+v8.2a,+dotprod,+lse" }
     let sw_attrs = TargetCpuAttrs { cpu: "generic", features: "+v8.2a,+lse" }
     let u_udot_hw = ir_probe_unit(udot_wire("aarch64-unknown-linux-gnu", 0x8a01u64), [])?
-    u_udot_hw.simd_isa = SimdIsa.Neon
+    u_udot_hw.cpu_level = Arm64Level.Neon.level()
     u_udot_hw.target_attrs = hw_attrs.clone()
     let ir_udot_hw = emit_fn_unit(u_udot_hw)?
     assert ir_udot_hw.contains("declare <4 x i32> @llvm.aarch64.neon.udot.v4i32.v16i8(<4 x i32>, <16 x i8>, <16 x i8>)")
@@ -125,7 +123,7 @@ test "AArch64 udot/sdot emit hardware intrinsics only with dotprod and portable 
     assert !ir_udot_hw.contains("%ldot_m_") && !ir_udot_hw.contains("shufflevector <16 x i32>")
 
     let u_sdot_hw = ir_probe_unit(sdot_wire("aarch64-unknown-linux-gnu", 0x8a02u64), [])?
-    u_sdot_hw.simd_isa = SimdIsa.Neon
+    u_sdot_hw.cpu_level = Arm64Level.Neon.level()
     u_sdot_hw.target_attrs = hw_attrs
     let ir_sdot_hw = emit_fn_unit(u_sdot_hw)?
     assert ir_sdot_hw.contains("declare <4 x i32> @llvm.aarch64.neon.sdot.v4i32.v16i8(<4 x i32>, <16 x i8>, <16 x i8>)")
@@ -133,7 +131,7 @@ test "AArch64 udot/sdot emit hardware intrinsics only with dotprod and portable 
     assert !ir_sdot_hw.contains("%ldot_m_") && !ir_sdot_hw.contains("shufflevector <16 x i32>")
 
     let u_udot_sw = ir_probe_unit(udot_wire("aarch64-unknown-linux-gnu", 0x8a03u64), [])?
-    u_udot_sw.simd_isa = SimdIsa.Neon
+    u_udot_sw.cpu_level = Arm64Level.Neon.level()
     u_udot_sw.target_attrs = sw_attrs.clone()
     let ir_udot_sw = emit_fn_unit(u_udot_sw)?
     assert !ir_udot_sw.contains("llvm.aarch64.neon.udot") && !ir_udot_sw.contains("llvm.aarch64.neon.sdot")
@@ -141,7 +139,7 @@ test "AArch64 udot/sdot emit hardware intrinsics only with dotprod and portable 
     assert ir_udot_sw.contains("add <4 x i32>")
 
     let u_sdot_sw = ir_probe_unit(sdot_wire("aarch64-unknown-linux-gnu", 0x8a04u64), [])?
-    u_sdot_sw.simd_isa = SimdIsa.Neon
+    u_sdot_sw.cpu_level = Arm64Level.Neon.level()
     u_sdot_sw.target_attrs = sw_attrs
     let ir_sdot_sw = emit_fn_unit(u_sdot_sw)?
     assert !ir_sdot_sw.contains("llvm.aarch64.neon.udot") && !ir_sdot_sw.contains("llvm.aarch64.neon.sdot")
@@ -149,11 +147,11 @@ test "AArch64 udot/sdot emit hardware intrinsics only with dotprod and portable 
     assert ir_sdot_sw.contains("shufflevector <16 x i32>") && ir_sdot_sw.contains("add <4 x i32>")
 
     let u_mac_on = ir_probe_unit(udot_wire("aarch64-apple-darwin", 0x8a05u64), [])?
-    u_mac_on.simd_isa = SimdIsa.NeonCrypto
+    u_mac_on.cpu_level = Arm64Level.NeonCrypto.level()
     u_mac_on.target_attrs = TargetCpuAttrs { cpu: "apple-m1", features: "" }
     assert emit_fn_unit(u_mac_on)?.contains("call <4 x i32> @llvm.aarch64.neon.udot.v4i32.v16i8")
     let u_mac_off = ir_probe_unit(udot_wire("aarch64-apple-darwin", 0x8a06u64), [])?
-    u_mac_off.simd_isa = SimdIsa.NeonCrypto
+    u_mac_off.cpu_level = Arm64Level.NeonCrypto.level()
     u_mac_off.target_attrs = TargetCpuAttrs { cpu: "apple-m1", features: "-dotprod" }
     let ir_mac_off = emit_fn_unit(u_mac_off)?
     assert !ir_mac_off.contains("llvm.aarch64.neon.udot") && ir_mac_off.contains("zext <16 x i8>")
@@ -161,7 +159,7 @@ test "AArch64 udot/sdot emit hardware intrinsics only with dotprod and portable 
     // android-arm64 sdot lowers to hardware @llvm.aarch64.neon.sdot under explicit +dotprod or
     // dotprod-capable CPU (e.g. cortex-x1), and stays portable widening IR on generic ARMv8.0-A.
     let u_and_march = ir_probe_unit(sdot_wire("aarch64-unknown-linux-android28", 0x8a08u64), [])?
-    u_and_march.simd_isa = SimdIsa.Neon
+    u_and_march.cpu_level = Arm64Level.Neon.level()
     u_and_march.target_attrs = TargetCpuAttrs { cpu: "generic", features: "+v8.2a,+dotprod,+fullfp16" }
     let ir_and_march = emit_fn_unit(u_and_march)?
     assert ir_and_march.contains("declare <4 x i32> @llvm.aarch64.neon.sdot.v4i32.v16i8(<4 x i32>, <16 x i8>, <16 x i8>)")
@@ -169,20 +167,20 @@ test "AArch64 udot/sdot emit hardware intrinsics only with dotprod and portable 
     assert ir_and_march.contains("\"target-cpu\"=\"generic\" \"target-features\"=\"+v8.2a,+dotprod,+fullfp16\"")
 
     let u_and_v84 = ir_probe_unit(sdot_wire("aarch64-unknown-linux-android28", 0x8a0bu64), [])?
-    u_and_v84.simd_isa = SimdIsa.Neon
+    u_and_v84.cpu_level = Arm64Level.Neon.level()
     u_and_v84.target_attrs = TargetCpuAttrs { cpu: "generic", features: "+v8.4a" }
     let ir_and_v84 = emit_fn_unit(u_and_v84)?
     assert ir_and_v84.contains("call <4 x i32> @llvm.aarch64.neon.sdot.v4i32.v16i8")
 
     let u_and_a55 = ir_probe_unit(sdot_wire("aarch64-unknown-linux-android28", 0x8a0cu64), [])?
-    u_and_a55.simd_isa = SimdIsa.Neon
+    u_and_a55.cpu_level = Arm64Level.Neon.level()
     u_and_a55.target_attrs = TargetCpuAttrs { cpu: "cortex-a55", features: "" }
     let ir_and_a55 = emit_fn_unit(u_and_a55)?
     assert ir_and_a55.contains("call <4 x i32> @llvm.aarch64.neon.sdot.v4i32.v16i8")
 
     // Driver-only AArch64 aliases canonicalize in emitted IR "target-cpu" (and grace preserves -rand + SVE2 crypto) so Clang 18+ backends accept SDOT.
     let u_and_grace = ir_probe_unit(sdot_wire("aarch64-unknown-linux-android28", 0x8a0du64), [])?
-    u_and_grace.simd_isa = SimdIsa.NeonCrypto
+    u_and_grace.cpu_level = Arm64Level.NeonCrypto.level()
     u_and_grace.target_attrs = TargetCpuAttrs { cpu: "grace", features: "" }
     let ir_and_grace = emit_fn_unit(u_and_grace)?
     assert ir_and_grace.contains("call <4 x i32> @llvm.aarch64.neon.sdot.v4i32.v16i8")
@@ -190,28 +188,28 @@ test "AArch64 udot/sdot emit hardware intrinsics only with dotprod and portable 
     assert !ir_and_grace.contains("\"target-cpu\"=\"grace\"")
 
     let u_and_cobalt = ir_probe_unit(sdot_wire("aarch64-unknown-linux-android28", 0x8a0eu64), [])?
-    u_and_cobalt.simd_isa = SimdIsa.Neon
+    u_and_cobalt.cpu_level = Arm64Level.Neon.level()
     u_and_cobalt.target_attrs = TargetCpuAttrs { cpu: "cobalt-100", features: "" }
     let ir_and_cobalt = emit_fn_unit(u_and_cobalt)?
     assert ir_and_cobalt.contains("call <4 x i32> @llvm.aarch64.neon.sdot.v4i32.v16i8")
     assert ir_and_cobalt.contains("\"target-cpu\"=\"neoverse-n2\"") && !ir_and_cobalt.contains("\"target-cpu\"=\"cobalt-100\"")
 
     let u_and_x1 = ir_probe_unit(sdot_wire("aarch64-unknown-linux-android28", 0x8a09u64), [])?
-    u_and_x1.simd_isa = SimdIsa.Neon
+    u_and_x1.cpu_level = Arm64Level.Neon.level()
     u_and_x1.target_attrs = TargetCpuAttrs { cpu: "cortex-x1", features: "" }
     let ir_and_x1 = emit_fn_unit(u_and_x1)?
     assert ir_and_x1.contains("call <4 x i32> @llvm.aarch64.neon.sdot.v4i32.v16i8")
     assert ir_and_x1.contains("\"target-cpu\"=\"cortex-x1\"")
 
     let u_and_base = ir_probe_unit(sdot_wire("aarch64-unknown-linux-android28", 0x8a0au64), [])?
-    u_and_base.simd_isa = SimdIsa.Neon
+    u_and_base.cpu_level = Arm64Level.Neon.level()
     u_and_base.target_attrs = TargetCpuAttrs { cpu: "generic", features: "" }
     let ir_and_base = emit_fn_unit(u_and_base)?
     assert !ir_and_base.contains("llvm.aarch64.neon.sdot")
     assert ir_and_base.contains("sext <16 x i8>") && ir_and_base.contains("mul <16 x i16>")
 
     let u_x = ir_probe_unit(udot_wire("x86_64-unknown-linux-gnu", 0x8a07u64), [])?
-    u_x.simd_isa = SimdIsa.X86Avx2
+    u_x.cpu_level = X64Level.Avx2.level()
     let ir_x = emit_fn_unit(u_x)?
     assert !ir_x.contains("llvm.aarch64.neon") && ir_x.contains("zext <16 x i8>") && ir_x.contains("call <8 x i32> @llvm.x86.avx2.pmadd.wd(")
 }
@@ -219,7 +217,7 @@ test "AArch64 udot/sdot emit hardware intrinsics only with dotprod and portable 
 test "madd lowers to portable IR on Generic and pmadd.wd on x86, and widen uses one extend with no scalar lane ops" {
     for width in [4u32, 8u32] {
         let u = ir_probe_unit(madd_wire(width, "x86_64-unknown-linux-gnu", 0x8b01u64 + width.to_u64()), [])?
-        u.simd_isa = .Generic
+        u.cpu_level = BASELINE_LEVEL
         let ir = emit_fn_unit(u)?
         let in_w = width * 2u32
         assert ir.contains("sext <${in_w} x i16>") && ir.contains("to <${in_w} x i32>")
@@ -228,7 +226,7 @@ test "madd lowers to portable IR on Generic and pmadd.wd on x86, and widen uses 
         assert !ir.contains("extractelement") && !ir.contains("insertelement")
 
         let us = ir_probe_unit(madd_wire(width, "x86_64-unknown-linux-gnu", 0x8b11 + width.to_u64()), [])?
-        us.simd_isa = .X86Ssse3
+        us.cpu_level = X64Level.Ssse3.level()
         let irs = emit_fn_unit(us)?
         let want_sse: u64 = if width == 4 { 1 } else { 2 }
         assert irs.contains("declare <4 x i32> @llvm.x86.sse2.pmadd.wd(<8 x i16>, <8 x i16>) nounwind readnone")
@@ -236,7 +234,7 @@ test "madd lowers to portable IR on Generic and pmadd.wd on x86, and widen uses 
         assert !irs.contains("sext <")
 
         let ua = ir_probe_unit(madd_wire(width, "x86_64-unknown-linux-gnu", 0x8b21 + width.to_u64()), [])?
-        ua.simd_isa = .X86Avx2
+        ua.cpu_level = X64Level.Avx2.level()
         let ira = emit_fn_unit(ua)?
         if width == 4 {
             assert ira.contains("call <4 x i32> @llvm.x86.sse2.pmadd.wd(")
@@ -247,12 +245,12 @@ test "madd lowers to portable IR on Generic and pmadd.wd on x86, and widen uses 
         assert !ira.contains("sext <")
     }
     let u_wu = ir_probe_unit(widen_wire(false, "x86_64-unknown-linux-gnu", 0x8b05u64), [])?
-    u_wu.simd_isa = SimdIsa.X86Avx2
+    u_wu.cpu_level = X64Level.Avx2.level()
     let ir_wu = emit_fn_unit(u_wu)?
     assert ir_wu.contains("%lwiden_") && ir_wu.contains(" = zext <16 x i8>") && ir_wu.contains(" to <16 x i16>")
     assert !ir_wu.contains("shufflevector") && !ir_wu.contains("extractelement") && !ir_wu.contains("insertelement")
     let u_wi = ir_probe_unit(widen_wire(true, "x86_64-unknown-linux-gnu", 0x8b06u64), [])?
-    u_wi.simd_isa = SimdIsa.X86Avx2
+    u_wi.cpu_level = X64Level.Avx2.level()
     let ir_wi = emit_fn_unit(u_wi)?
     assert ir_wi.contains("%lwiden_") && ir_wi.contains(" = sext <16 x i8>") && ir_wi.contains(" to <16 x i16>")
     assert !ir_wi.contains("shufflevector") && !ir_wi.contains("extractelement") && !ir_wi.contains("insertelement")
@@ -261,87 +259,87 @@ test "madd lowers to portable IR on Generic and pmadd.wd on x86, and widen uses 
 test "clang-23 x86-64-v3, arm64 dotprod/portable, and wasm32 codegen for dot/madd/widen is tight and spill-free" {
     provide { std.os.Libc } {
         let cc = ir_judge_cc(); assert cc != ""
-        let u_udot_x = ir_probe_unit(udot_wire("x86_64-unknown-linux-gnu", 0x8c01u64), [])?; u_udot_x.simd_isa = SimdIsa.X86Avx2
+        let u_udot_x = ir_probe_unit(udot_wire("x86_64-unknown-linux-gnu", 0x8c01u64), [])?; u_udot_x.cpu_level = X64Level.Avx2.level()
         let a_udot_x = dot_compile_asm(cc, "dot_udot_x64", "x86_64-unknown-linux-gnu", ["-O3", "-march=x86-64-v3"], emit_fn_unit(u_udot_x)?)?
         assert a_udot_x.contains("vpmovzxbw") && a_udot_x.contains("vpmaddwd") && !a_udot_x.contains("vpmullw") && !a_udot_x.contains("vpmovzxwd")
         assert !a_udot_x.contains("rsp")
-        let u_udot_v2 = ir_probe_unit(udot_wire("x86_64-unknown-linux-gnu", 0x8c34), [])?; u_udot_v2.simd_isa = .X86Ssse3
+        let u_udot_v2 = ir_probe_unit(udot_wire("x86_64-unknown-linux-gnu", 0x8c34), [])?; u_udot_v2.cpu_level = X64Level.Ssse3.level()
         let a_udot_v2 = dot_compile_asm(cc, "dot_udot_v2", "x86_64-unknown-linux-gnu", ["-O3", "-march=x86-64-v2"], emit_fn_unit(u_udot_v2)?)?
         assert !a_udot_v2.contains("vpm") && std.text.count(a_udot_v2, "pmaddwd") == 2 && !a_udot_v2.contains("pmullw") && !a_udot_v2.contains("rsp")
-        let u_udot_sse = ir_probe_unit(udot_wire("x86_64-unknown-linux-gnu", 0x8c31u64), [])?; u_udot_sse.simd_isa = SimdIsa.Generic
+        let u_udot_sse = ir_probe_unit(udot_wire("x86_64-unknown-linux-gnu", 0x8c31u64), [])?; u_udot_sse.cpu_level = BASELINE_LEVEL
         let a_udot_sse = dot_compile_asm(cc, "dot_udot_sse2", "x86_64-unknown-linux-gnu", ["-O3", "-march=x86-64"], emit_fn_unit(u_udot_sse)?)?
         assert !a_udot_sse.contains("vpm") && a_udot_sse.contains("punpcklbw") && a_udot_sse.contains("pmullw") && !a_udot_sse.contains("rsp")
-        let u_madd16_sse = ir_probe_unit(madd_wire(8u32, "x86_64-unknown-linux-gnu", 0x8c32u64), [])?; u_madd16_sse.simd_isa = SimdIsa.Generic
+        let u_madd16_sse = ir_probe_unit(madd_wire(8u32, "x86_64-unknown-linux-gnu", 0x8c32u64), [])?; u_madd16_sse.cpu_level = BASELINE_LEVEL
         let a_madd16_sse = dot_compile_asm(cc, "dot_madd16_sse2", "x86_64-unknown-linux-gnu", ["-O3", "-march=x86-64"], emit_fn_unit(u_madd16_sse)?)?
         assert !a_madd16_sse.contains("vpm") && a_madd16_sse.contains("pmaddwd") && !a_madd16_sse.contains("rsp")
-        let u_madd16_ssse3 = ir_probe_unit(madd_wire(8, "x86_64-unknown-linux-gnu", 0x8c33), [])?; u_madd16_ssse3.simd_isa = .X86Ssse3
+        let u_madd16_ssse3 = ir_probe_unit(madd_wire(8, "x86_64-unknown-linux-gnu", 0x8c33), [])?; u_madd16_ssse3.cpu_level = X64Level.Ssse3.level()
         let a_madd16_ssse3 = dot_compile_asm(cc, "dot_madd16_ssse3", "x86_64-unknown-linux-gnu", ["-O3", "-march=x86-64-v2"], emit_fn_unit(u_madd16_ssse3)?)?
         assert !a_madd16_ssse3.contains("vpm") && std.text.count(a_madd16_ssse3, "pmaddwd") == 2 && !a_madd16_ssse3.contains("rsp")
-        let u_sdot_x = ir_probe_unit(sdot_wire("x86_64-unknown-linux-gnu", 0x8c02u64), [])?; u_sdot_x.simd_isa = SimdIsa.X86Avx2
+        let u_sdot_x = ir_probe_unit(sdot_wire("x86_64-unknown-linux-gnu", 0x8c02u64), [])?; u_sdot_x.cpu_level = X64Level.Avx2.level()
         let a_sdot_x = dot_compile_asm(cc, "dot_sdot_x64", "x86_64-unknown-linux-gnu", ["-O3", "-march=x86-64-v3"], emit_fn_unit(u_sdot_x)?)?
         assert a_sdot_x.contains("vpmovsxbw") && a_sdot_x.contains("vpmaddwd") && !a_sdot_x.contains("vpmullw")
         assert !a_sdot_x.contains("rsp")
-        let u_madd8_x = ir_probe_unit(madd_wire(4u32, "x86_64-unknown-linux-gnu", 0x8c03u64), [])?; u_madd8_x.simd_isa = SimdIsa.X86Avx2
+        let u_madd8_x = ir_probe_unit(madd_wire(4u32, "x86_64-unknown-linux-gnu", 0x8c03u64), [])?; u_madd8_x.cpu_level = X64Level.Avx2.level()
         let a_madd8_x = dot_compile_asm(cc, "dot_madd8_x64", "x86_64-unknown-linux-gnu", ["-O3", "-march=x86-64-v3"], emit_fn_unit(u_madd8_x)?)?
         assert a_madd8_x.contains("vpmaddwd") && !a_madd8_x.contains("rsp")
-        let u_madd16_x = ir_probe_unit(madd_wire(8u32, "x86_64-unknown-linux-gnu", 0x8c04u64), [])?; u_madd16_x.simd_isa = SimdIsa.X86Avx2
+        let u_madd16_x = ir_probe_unit(madd_wire(8u32, "x86_64-unknown-linux-gnu", 0x8c04u64), [])?; u_madd16_x.cpu_level = X64Level.Avx2.level()
         let a_madd16_x = dot_compile_asm(cc, "dot_madd16_x64", "x86_64-unknown-linux-gnu", ["-O3", "-march=x86-64-v3"], emit_fn_unit(u_madd16_x)?)?
         assert a_madd16_x.contains("vpmaddwd") && !a_madd16_x.contains("rsp")
-        let u_wu_x = ir_probe_unit(widen_wire(false, "x86_64-unknown-linux-gnu", 0x8c05u64), [])?; u_wu_x.simd_isa = SimdIsa.X86Avx2
+        let u_wu_x = ir_probe_unit(widen_wire(false, "x86_64-unknown-linux-gnu", 0x8c05u64), [])?; u_wu_x.cpu_level = X64Level.Avx2.level()
         let a_wu_x = dot_compile_asm(cc, "dot_wu_x64", "x86_64-unknown-linux-gnu", ["-O3", "-march=x86-64-v3"], emit_fn_unit(u_wu_x)?)?
         assert a_wu_x.contains("vpmovzxbw") && !a_wu_x.contains("rsp")
-        let u_wi_x = ir_probe_unit(widen_wire(true, "x86_64-unknown-linux-gnu", 0x8c06u64), [])?; u_wi_x.simd_isa = SimdIsa.X86Avx2
+        let u_wi_x = ir_probe_unit(widen_wire(true, "x86_64-unknown-linux-gnu", 0x8c06u64), [])?; u_wi_x.cpu_level = X64Level.Avx2.level()
         let a_wi_x = dot_compile_asm(cc, "dot_wi_x64", "x86_64-unknown-linux-gnu", ["-O3", "-march=x86-64-v3"], emit_fn_unit(u_wi_x)?)?
         assert a_wi_x.contains("vpmovsxbw") && !a_wi_x.contains("rsp")
 
         let arm_hw = TargetCpuAttrs { cpu: "generic", features: "+v8.2a,+dotprod,+lse" }
         let u_udot_arm = ir_probe_unit(udot_wire("aarch64-unknown-linux-gnu", 0x8c11u64), [])?
-        u_udot_arm.simd_isa = SimdIsa.Neon; u_udot_arm.target_attrs = arm_hw.clone()
+        u_udot_arm.cpu_level = Arm64Level.Neon.level(); u_udot_arm.target_attrs = arm_hw.clone()
         let a_udot_arm = dot_compile_asm(cc, "dot_udot_arm", "aarch64-unknown-linux-gnu", ["-O3", "-march=armv8.2-a+dotprod"], emit_fn_unit(u_udot_arm)?)?
         assert a_udot_arm.contains("udot") && !a_udot_arm.contains("[sp")
         let u_sdot_arm = ir_probe_unit(sdot_wire("aarch64-unknown-linux-gnu", 0x8c12u64), [])?
-        u_sdot_arm.simd_isa = SimdIsa.Neon; u_sdot_arm.target_attrs = arm_hw
+        u_sdot_arm.cpu_level = Arm64Level.Neon.level(); u_sdot_arm.target_attrs = arm_hw
         let a_sdot_arm = dot_compile_asm(cc, "dot_sdot_arm", "aarch64-unknown-linux-gnu", ["-O3", "-march=armv8.2-a+dotprod"], emit_fn_unit(u_sdot_arm)?)?
         assert a_sdot_arm.contains("sdot") && !a_sdot_arm.contains("[sp")
 
-        let u_udot_arm_sw = ir_probe_unit(udot_wire("aarch64-unknown-linux-gnu", 0x8c13u64), [])?; u_udot_arm_sw.simd_isa = SimdIsa.Neon
+        let u_udot_arm_sw = ir_probe_unit(udot_wire("aarch64-unknown-linux-gnu", 0x8c13u64), [])?; u_udot_arm_sw.cpu_level = Arm64Level.Neon.level()
         let a_udot_arm_sw = dot_compile_asm(cc, "dot_udot_arm_sw", "aarch64-unknown-linux-gnu", ["-O3", "-march=armv8-a"], emit_fn_unit(u_udot_arm_sw)?)?
         assert a_udot_arm_sw.contains("umull") && a_udot_arm_sw.contains("uaddlp") && !a_udot_arm_sw.contains("udot") && !a_udot_arm_sw.contains("[sp")
-        let u_sdot_arm_sw = ir_probe_unit(sdot_wire("aarch64-unknown-linux-gnu", 0x8c14u64), [])?; u_sdot_arm_sw.simd_isa = SimdIsa.Neon
+        let u_sdot_arm_sw = ir_probe_unit(sdot_wire("aarch64-unknown-linux-gnu", 0x8c14u64), [])?; u_sdot_arm_sw.cpu_level = Arm64Level.Neon.level()
         let a_sdot_arm_sw = dot_compile_asm(cc, "dot_sdot_arm_sw", "aarch64-unknown-linux-gnu", ["-O3", "-march=armv8-a"], emit_fn_unit(u_sdot_arm_sw)?)?
         assert a_sdot_arm_sw.contains("smull") && a_sdot_arm_sw.contains("saddlp") && !a_sdot_arm_sw.contains("sdot") && !a_sdot_arm_sw.contains("[sp")
-        let u_madd_arm = ir_probe_unit(madd_wire(4u32, "aarch64-unknown-linux-gnu", 0x8c15u64), [])?; u_madd_arm.simd_isa = SimdIsa.Neon
+        let u_madd_arm = ir_probe_unit(madd_wire(4u32, "aarch64-unknown-linux-gnu", 0x8c15u64), [])?; u_madd_arm.cpu_level = Arm64Level.Neon.level()
         let a_madd_arm = dot_compile_asm(cc, "dot_madd_arm", "aarch64-unknown-linux-gnu", ["-O3", "-march=armv8-a"], emit_fn_unit(u_madd_arm)?)?
         assert a_madd_arm.contains("smull") && a_madd_arm.contains("addp") && !a_madd_arm.contains("[sp")
-        let u_wu_arm = ir_probe_unit(widen_wire(false, "aarch64-unknown-linux-gnu", 0x8c16u64), [])?; u_wu_arm.simd_isa = SimdIsa.Neon
+        let u_wu_arm = ir_probe_unit(widen_wire(false, "aarch64-unknown-linux-gnu", 0x8c16u64), [])?; u_wu_arm.cpu_level = Arm64Level.Neon.level()
         let a_wu_arm = dot_compile_asm(cc, "dot_wu_arm", "aarch64-unknown-linux-gnu", ["-O3", "-march=armv8-a"], emit_fn_unit(u_wu_arm)?)?
         assert a_wu_arm.contains("ushll") && !a_wu_arm.contains("[sp")
-        let u_wi_arm = ir_probe_unit(widen_wire(true, "aarch64-unknown-linux-gnu", 0x8c17u64), [])?; u_wi_arm.simd_isa = SimdIsa.Neon
+        let u_wi_arm = ir_probe_unit(widen_wire(true, "aarch64-unknown-linux-gnu", 0x8c17u64), [])?; u_wi_arm.cpu_level = Arm64Level.Neon.level()
         let a_wi_arm = dot_compile_asm(cc, "dot_wi_arm", "aarch64-unknown-linux-gnu", ["-O3", "-march=armv8-a"], emit_fn_unit(u_wi_arm)?)?
         assert a_wi_arm.contains("sshll") && !a_wi_arm.contains("[sp")
 
         let u_udot_mac = ir_probe_unit(udot_wire("aarch64-apple-darwin", 0x8c18u64), [])?
-        u_udot_mac.simd_isa = SimdIsa.NeonCrypto; u_udot_mac.target_attrs = TargetCpuAttrs { cpu: "apple-m1", features: "" }
+        u_udot_mac.cpu_level = Arm64Level.NeonCrypto.level(); u_udot_mac.target_attrs = TargetCpuAttrs { cpu: "apple-m1", features: "" }
         let a_udot_mac = dot_compile_asm(cc, "dot_udot_mac", "arm64-apple-darwin", ["-O3", "-mcpu=apple-m1"], emit_fn_unit(u_udot_mac)?)?
         assert a_udot_mac.contains("udot") && !a_udot_mac.contains("[sp")
         let u_sdot_mac = ir_probe_unit(sdot_wire("aarch64-apple-darwin", 0x8c19u64), [])?
-        u_sdot_mac.simd_isa = SimdIsa.NeonCrypto; u_sdot_mac.target_attrs = TargetCpuAttrs { cpu: "apple-m1", features: "" }
+        u_sdot_mac.cpu_level = Arm64Level.NeonCrypto.level(); u_sdot_mac.target_attrs = TargetCpuAttrs { cpu: "apple-m1", features: "" }
         let a_sdot_mac = dot_compile_asm(cc, "dot_sdot_mac", "arm64-apple-darwin", ["-O3", "-mcpu=apple-m1"], emit_fn_unit(u_sdot_mac)?)?
         assert a_sdot_mac.contains("sdot") && !a_sdot_mac.contains("[sp")
 
-        let u_udot_w = ir_probe_unit(udot_wire("wasm32-unknown-unknown", 0x8c21u64), [])?; u_udot_w.simd_isa = SimdIsa.WasmSimd128
+        let u_udot_w = ir_probe_unit(udot_wire("wasm32-unknown-unknown", 0x8c21u64), [])?; u_udot_w.cpu_level = Wasm32Level.Simd128.level()
         let a_udot_w = dot_compile_asm(cc, "dot_udot_wasm", "wasm32-unknown-unknown", ["-O3", "-msimd128"], emit_fn_unit(u_udot_w)?)?
         assert a_udot_w.contains("extmul_low_i8x16_u") && a_udot_w.contains("extadd_pairwise_i16x8_u")
-        let u_sdot_w = ir_probe_unit(sdot_wire("wasm32-unknown-unknown", 0x8c22u64), [])?; u_sdot_w.simd_isa = SimdIsa.WasmSimd128
+        let u_sdot_w = ir_probe_unit(sdot_wire("wasm32-unknown-unknown", 0x8c22u64), [])?; u_sdot_w.cpu_level = Wasm32Level.Simd128.level()
         let a_sdot_w = dot_compile_asm(cc, "dot_sdot_wasm", "wasm32-unknown-unknown", ["-O3", "-msimd128"], emit_fn_unit(u_sdot_w)?)?
         assert a_sdot_w.contains("extmul_low_i8x16_s") && a_sdot_w.contains("extadd_pairwise_i16x8_s")
-        let u_madd_w = ir_probe_unit(madd_wire(4u32, "wasm32-unknown-unknown", 0x8c23u64), [])?; u_madd_w.simd_isa = SimdIsa.WasmSimd128
+        let u_madd_w = ir_probe_unit(madd_wire(4u32, "wasm32-unknown-unknown", 0x8c23u64), [])?; u_madd_w.cpu_level = Wasm32Level.Simd128.level()
         let a_madd_w = dot_compile_asm(cc, "dot_madd_wasm", "wasm32-unknown-unknown", ["-O3", "-msimd128"], emit_fn_unit(u_madd_w)?)?
         assert a_madd_w.contains("i32x4.dot_i16x8_s")
-        let u_wu_w = ir_probe_unit(widen_wire(false, "wasm32-unknown-unknown", 0x8c24u64), [])?; u_wu_w.simd_isa = SimdIsa.WasmSimd128
+        let u_wu_w = ir_probe_unit(widen_wire(false, "wasm32-unknown-unknown", 0x8c24u64), [])?; u_wu_w.cpu_level = Wasm32Level.Simd128.level()
         let a_wu_w = dot_compile_asm(cc, "dot_wu_wasm", "wasm32-unknown-unknown", ["-O3", "-msimd128"], emit_fn_unit(u_wu_w)?)?
         assert a_wu_w.contains("extend_low_i8x16_u")
-        let u_wi_w = ir_probe_unit(widen_wire(true, "wasm32-unknown-unknown", 0x8c25u64), [])?; u_wi_w.simd_isa = SimdIsa.WasmSimd128
+        let u_wi_w = ir_probe_unit(widen_wire(true, "wasm32-unknown-unknown", 0x8c25u64), [])?; u_wi_w.cpu_level = Wasm32Level.Simd128.level()
         let a_wi_w = dot_compile_asm(cc, "dot_wi_wasm", "wasm32-unknown-unknown", ["-O3", "-msimd128"], emit_fn_unit(u_wi_w)?)?
         assert a_wi_w.contains("extend_low_i8x16_s")
     }
@@ -378,8 +376,8 @@ test "host llvm and clang execution agrees with scalar references for udot, sdot
         harness.push("#endif\n")
         harness.push("  int e; if ((e = check_udot())) return 10 + e; if ((e = check_sdot())) return 30 + e; if ((e = check_madd(run_madd8, 4))) return 50 + e; if ((e = check_madd(run_madd16, 8))) return 70 + e; if ((e = check_widen_u8())) return 90 + e; if ((e = check_widen_i8())) return 110 + e; return 0;\n}\n")
         shard_test_write("$dir/main.c", harness)?
-        let sw_isa: SimdIsa = if host == "aarch64-apple-darwin" { .NeonCrypto } else { .Generic }
-        let modes: Vec<(str, SimdIsa, TargetCpuAttrs, str)> = [
+        let sw_isa: CpuLevel = if host == "aarch64-apple-darwin" { Arm64Level.NeonCrypto.level() } else { BASELINE_LEVEL }
+        let modes: Vec<(str, CpuLevel, TargetCpuAttrs, str)> = [
             ("sw", sw_isa, TargetCpuAttrs {}, ""),
         ]
         // `x86_64` adds `"v3"` to execute `sse2.pmadd.wd` / `avx2.pmadd.wd` (gated on runtime
@@ -387,10 +385,10 @@ test "host llvm and clang execution agrees with scalar references for udot, sdot
         // `FEAT_DotProd`; non-Apple AArch64 (e.g. Linux) skips `"hw"` because stdlib exposes no
         // runtime `HWCAP_ASIMDDP` detection, avoiding `SIGILL` on pre-v8.2 cores.
         if std.os.host_cpu() is .X86_64 {
-            modes.push(("v2", .X86Ssse3, TargetCpuAttrs { cpu: "x86-64-v2", features: "" }, "-DREQUIRE_V2"))
-            modes.push(("v3", .X86Avx2, TargetCpuAttrs { cpu: "x86-64-v3", features: "" }, "-DREQUIRE_AVX2"))
+            modes.push(("v2", X64Level.Ssse3.level(), TargetCpuAttrs { cpu: "x86-64-v2", features: "" }, "-DREQUIRE_V2"))
+            modes.push(("v3", X64Level.Avx2.level(), TargetCpuAttrs { cpu: "x86-64-v3", features: "" }, "-DREQUIRE_AVX2"))
         } else if host == "aarch64-apple-darwin" && (std.os.host_cpu() is .Aarch64) {
-            modes.push(("hw", .NeonCrypto, TargetCpuAttrs { cpu: "apple-m1", features: "" }, ""))
+            modes.push(("hw", Arm64Level.NeonCrypto.level(), TargetCpuAttrs { cpu: "apple-m1", features: "" }, ""))
         }
         for mi in 0..modes.len() {
             let (mode, isa, attrs, def_flag) = modes[mi]
@@ -409,7 +407,7 @@ test "host llvm and clang execution agrees with scalar references for udot, sdot
                 let wire: BirWire = if tag == "udot" { udot_wire(host, sid) } else if tag == "sdot" { sdot_wire(host, sid) } else if tag == "madd8" { madd_wire(4u32, host, sid) } else if tag == "madd16" { madd_wire(8u32, host, sid) } else if tag == "wu" { widen_wire(false, host, sid) } else { widen_wire(true, host, sid) }
                 let u = ir_probe_unit(wire, [])?
                 u.target_attrs = attrs.clone()
-                u.simd_isa = isa
+                u.cpu_level = isa
                 let ir = std.text.replace(emit_fn_unit(u)?, " = external hidden constant i8", " = internal constant i8 0")
                 let sym = fn_symbol(tsym(sid))
                 let sty: str = ""
@@ -506,52 +504,47 @@ test "X86SimdState tracks avx512{dq,cd,vl,vbmi2,vnni,bitalg} presets, implied bi
     let no_avx2 = x86_eval_attrs(TargetCpuAttrs { cpu: "znver4", features: "-avx2" })
     assert !no_avx2.avx512f && !no_avx2.avx512vnni && !no_avx2.avx512vbmi2
 
-    // Driver flag synthesis forwards the new AVX-512 sub-features and upgrades SimdIsa when bw is implied.
+    // Driver flag synthesis forwards the new AVX-512 sub-features and upgrades CpuLevel when bw is implied.
     let fl_vbmi2: Vec<str> = ["-mavx512vbmi2"]
-    assert simd_isa_for(LlvmTarget.X86_64Linux, fl_vbmi2.view_of()) == SimdIsa.X86Avx512Bw
+    assert cpu_level_for(LlvmTarget.X86_64Linux, fl_vbmi2.view_of()) == X64Level.Avx512Bw.level()
     let fl_vnni: Vec<str> = ["-mavx512vnni"]
-    assert simd_isa_for(LlvmTarget.X86_64Linux, fl_vnni.view_of()) == SimdIsa.X86Avx2
+    assert cpu_level_for(LlvmTarget.X86_64Linux, fl_vnni.view_of()) == X64Level.Avx2.level()
     let fl_attr: Vec<str> = ["-march=znver4", "-mno-avx512vl", "-mno-avx512vnni", "-mavx512dq"]
     let attr_s = x86_driver_feature_attrs(fl_attr.view_of())
     assert attr_s.contains("-avx512vl") && attr_s.contains("-avx512vnni") && attr_s.contains("+avx512dq")
 
     // Width gating: N=16,32 require avx512vl; N=64 requires !evex512_off; non-x86 always false.
-    let lx = LlvmTarget.X86_64Linux
     for w in [16u64, 32u64, 64u64] {
-        assert target_has_avx512_vnni(lx, TargetCpuAttrs { cpu: "znver4" }, w)
-        assert target_has_avx512_vbmi2(lx, TargetCpuAttrs { cpu: "znver4" }, w)
-        assert !target_has_avx512_vnni(lx, TargetCpuAttrs { cpu: "x86-64-v4" }, w)
-        assert !target_has_avx512_vbmi2(lx, TargetCpuAttrs { cpu: "x86-64-v4" }, w)
-        assert !target_has_avx512_vnni(LlvmTarget.Aarch64Linux, TargetCpuAttrs { cpu: "", features: "+avx512vnni,+avx512vl" }, w)
-        assert !target_has_avx512_vbmi2(LlvmTarget.Wasm32Unknown, TargetCpuAttrs { cpu: "", features: "+avx512vbmi2,+avx512vl" }, w)
+        assert x64_has_avx512_vnni(TargetCpuAttrs { cpu: "znver4" }, w)
+        assert x64_has_avx512_vbmi2(TargetCpuAttrs { cpu: "znver4" }, w)
+        assert !x64_has_avx512_vnni(TargetCpuAttrs { cpu: "x86-64-v4" }, w)
+        assert !x64_has_avx512_vbmi2(TargetCpuAttrs { cpu: "x86-64-v4" }, w)
     }
     let z4_novl = TargetCpuAttrs { cpu: "znver4", features: "-avx512vl" }
-    assert !target_has_avx512_vnni(lx, z4_novl, 16u64) && !target_has_avx512_vnni(lx, z4_novl, 32u64) && target_has_avx512_vnni(lx, z4_novl, 64u64)
-    assert !target_has_avx512_vbmi2(lx, z4_novl, 16u64) && !target_has_avx512_vbmi2(lx, z4_novl, 32u64) && target_has_avx512_vbmi2(lx, z4_novl, 64u64)
+    assert !x64_has_avx512_vnni(z4_novl, 16u64) && !x64_has_avx512_vnni(z4_novl, 32u64) && x64_has_avx512_vnni(z4_novl, 64u64)
+    assert !x64_has_avx512_vbmi2(z4_novl, 16u64) && !x64_has_avx512_vbmi2(z4_novl, 32u64) && x64_has_avx512_vbmi2(z4_novl, 64u64)
     let z4_noevex = TargetCpuAttrs { cpu: "znver4", features: "-evex512" }
-    assert target_has_avx512_vnni(lx, z4_noevex, 16u64) && target_has_avx512_vnni(lx, z4_noevex, 32u64) && !target_has_avx512_vnni(lx, z4_noevex, 64u64)
-    assert target_has_avx512_vbmi2(lx, z4_noevex, 16u64) && target_has_avx512_vbmi2(lx, z4_noevex, 32u64) && !target_has_avx512_vbmi2(lx, z4_noevex, 64u64)
+    assert x64_has_avx512_vnni(z4_noevex, 16u64) && x64_has_avx512_vnni(z4_noevex, 32u64) && !x64_has_avx512_vnni(z4_noevex, 64u64)
+    assert x64_has_avx512_vbmi2(z4_noevex, 16u64) && x64_has_avx512_vbmi2(z4_noevex, 32u64) && !x64_has_avx512_vbmi2(z4_noevex, 64u64)
     let z4_novnni = TargetCpuAttrs { cpu: "znver4", features: "-avx512vnni" }
-    assert !target_has_avx512_vnni(lx, z4_novnni, 64u64) && target_has_avx512_vbmi2(lx, z4_novnni, 64u64)
+    assert !x64_has_avx512_vnni(z4_novnni, 64u64) && x64_has_avx512_vbmi2(z4_novnni, 64u64)
     let z4_novbmi2 = TargetCpuAttrs { cpu: "znver4", features: "-avx512vbmi2" }
-    assert target_has_avx512_vnni(lx, z4_novbmi2, 64u64) && !target_has_avx512_vbmi2(lx, z4_novbmi2, 64u64)
+    assert x64_has_avx512_vnni(z4_novbmi2, 64u64) && !x64_has_avx512_vbmi2(z4_novbmi2, 64u64)
     let z4_nobw = TargetCpuAttrs { cpu: "znver4", features: "-avx512bw" }
-    assert target_has_avx512_vnni(lx, z4_nobw, 64u64) && !target_has_avx512_vbmi2(lx, z4_nobw, 64u64)
+    assert x64_has_avx512_vnni(z4_nobw, 64u64) && !x64_has_avx512_vbmi2(z4_nobw, 64u64)
 
-    // target_has_avx512f: no avx512bw/vbmi2 needed; 16/32 need avx512vl, 64 needs evex512.
+    // x64_has_avx512f: no avx512bw/vbmi2 needed; 16/32 need avx512vl, 64 needs evex512.
     for w in [16u64, 32u64, 64u64] {
-        assert target_has_avx512f(lx, TargetCpuAttrs { cpu: "x86-64-v4" }, w)
-        assert target_has_avx512f(lx, z4_nobw, w)
-        assert !target_has_avx512f(lx, TargetCpuAttrs { cpu: "x86-64-v3" }, w)
-        assert !target_has_avx512f(lx, TargetCpuAttrs { cpu: "x86-64-v4", features: "+soft-float" }, w)
-        assert !target_has_avx512f(LlvmTarget.Aarch64Linux, TargetCpuAttrs { cpu: "", features: "+avx512f,+avx512vl,+evex512" }, w)
-        assert !target_has_avx512f(LlvmTarget.Wasm32Unknown, TargetCpuAttrs { cpu: "", features: "+avx512f,+avx512vl,+evex512" }, w)
+        assert x64_has_avx512f(TargetCpuAttrs { cpu: "x86-64-v4" }, w)
+        assert x64_has_avx512f(z4_nobw, w)
+        assert !x64_has_avx512f(TargetCpuAttrs { cpu: "x86-64-v3" }, w)
+        assert !x64_has_avx512f(TargetCpuAttrs { cpu: "x86-64-v4", features: "+soft-float" }, w)
     }
     let v4_novl = TargetCpuAttrs { cpu: "x86-64-v4", features: "-avx512vl" }
-    assert !target_has_avx512f(lx, v4_novl, 16u64) && !target_has_avx512f(lx, v4_novl, 32u64) && target_has_avx512f(lx, v4_novl, 64u64)
+    assert !x64_has_avx512f(v4_novl, 16u64) && !x64_has_avx512f(v4_novl, 32u64) && x64_has_avx512f(v4_novl, 64u64)
     let v4_noevex = TargetCpuAttrs { cpu: "x86-64-v4", features: "-evex512" }
-    assert target_has_avx512f(lx, v4_noevex, 16u64) && target_has_avx512f(lx, v4_noevex, 32u64) && !target_has_avx512f(lx, v4_noevex, 64u64)
-    assert !target_has_avx512f(lx, TargetCpuAttrs { cpu: "x86-64-v4" }, 8u64)
+    assert x64_has_avx512f(v4_noevex, 16u64) && x64_has_avx512f(v4_noevex, 32u64) && !x64_has_avx512f(v4_noevex, 64u64)
+    assert !x64_has_avx512f(TargetCpuAttrs { cpu: "x86-64-v4" }, 8u64)
 }
 
 test "UsDot and Compress emit AVX-512 intrinsics only when VNNI/VBMI2 (and VL/evex512) are active and clang lowers cleanly" {
@@ -566,7 +559,7 @@ test "UsDot and Compress emit AVX-512 intrinsics only when VNNI/VBMI2 (and VL/ev
 
             // UsDot on znver4: hardware vpdpbusd with i32-vector bitcasts.
             let uu_hw = ir_probe_unit(usdot_wire(n, "x86_64-unknown-linux-gnu", 0x9100u64 + wi), [])?
-            uu_hw.simd_isa = SimdIsa.X86Avx512Bw; uu_hw.target_attrs = TargetCpuAttrs { cpu: "znver4", features: "" }
+            uu_hw.cpu_level = X64Level.Avx512Bw.level(); uu_hw.target_attrs = TargetCpuAttrs { cpu: "znver4", features: "" }
             let ir_uu_hw = emit_fn_unit(uu_hw)?
             assert ir_uu_hw.contains("declare <${w32} x i32> @llvm.x86.avx512.vpdpbusd.${bits}(<${w32} x i32>, <${w32} x i32>, <${w32} x i32>)")
             assert ir_uu_hw.contains("call <${w32} x i32> @llvm.x86.avx512.vpdpbusd.${bits}")
@@ -576,7 +569,7 @@ test "UsDot and Compress emit AVX-512 intrinsics only when VNNI/VBMI2 (and VL/ev
 
             // UsDot on znver4 -avx512vl: N=64 stays vpdpbusd, N=16/32 fall back to pmaddwd.
             let uu_nv = ir_probe_unit(usdot_wire(n, "x86_64-unknown-linux-gnu", 0x9110u64 + wi), [])?
-            uu_nv.simd_isa = SimdIsa.X86Avx512Bw; uu_nv.target_attrs = TargetCpuAttrs { cpu: "znver4", features: "-avx512vl" }
+            uu_nv.cpu_level = X64Level.Avx512Bw.level(); uu_nv.target_attrs = TargetCpuAttrs { cpu: "znver4", features: "-avx512vl" }
             let ir_uu_nv = emit_fn_unit(uu_nv)?
             if n == 64u32 {
                 assert ir_uu_nv.contains("@llvm.x86.avx512.vpdpbusd.512")
@@ -588,7 +581,7 @@ test "UsDot and Compress emit AVX-512 intrinsics only when VNNI/VBMI2 (and VL/ev
 
             // UsDot on znver4 -evex512: N=64 falls back to AVX2 pmaddwd (no 512-bit intrinsic).
             let uu_ne = ir_probe_unit(usdot_wire(n, "x86_64-unknown-linux-gnu", 0x9120u64 + wi), [])?
-            uu_ne.simd_isa = SimdIsa.X86Avx2; uu_ne.target_attrs = TargetCpuAttrs { cpu: "znver4", features: "-evex512" }
+            uu_ne.cpu_level = X64Level.Avx2.level(); uu_ne.target_attrs = TargetCpuAttrs { cpu: "znver4", features: "-evex512" }
             let ir_uu_ne = emit_fn_unit(uu_ne)?
             if n == 64u32 {
                 assert !ir_uu_ne.contains("vpdpbusd") && !ir_uu_ne.contains("pmaddw.d.512")
@@ -597,7 +590,7 @@ test "UsDot and Compress emit AVX-512 intrinsics only when VNNI/VBMI2 (and VL/ev
 
             // UsDot without VNNI: pmaddwd on v2/v3/v4, portable i16 mul on Generic.
             let uu_v3 = ir_probe_unit(usdot_wire(n, "x86_64-unknown-linux-gnu", 0x9130u64 + wi), [])?
-            uu_v3.simd_isa = SimdIsa.X86Avx2; uu_v3.target_attrs = TargetCpuAttrs { cpu: "x86-64-v3", features: "" }
+            uu_v3.cpu_level = X64Level.Avx2.level(); uu_v3.target_attrs = TargetCpuAttrs { cpu: "x86-64-v3", features: "" }
             let ir_uu_v3 = emit_fn_unit(uu_v3)?
             assert !ir_uu_v3.contains("vpdpbusd") && ir_uu_v3.contains("zext <${n} x i8>") && ir_uu_v3.contains("sext <${n} x i8>")
             assert std.text.count(ir_uu_v3, "call <8 x i32> @llvm.x86.avx2.pmadd.wd(") == (n / 16).to_u64()
@@ -609,13 +602,13 @@ test "UsDot and Compress emit AVX-512 intrinsics only when VNNI/VBMI2 (and VL/ev
             let asm_uu_gen = dot_compile_asm(cc, "usdot_gen_${n}", "x86_64-unknown-linux-gnu", ["-O3", "-march=x86-64"], ir_uu_gen)?
             assert !asm_uu_gen.contains("vpdpbusd")
             let uu_v2 = ir_probe_unit(usdot_wire(n, "x86_64-unknown-linux-gnu", 0x9148 + wi), [])?
-            uu_v2.simd_isa = .X86Ssse3; uu_v2.target_attrs = TargetCpuAttrs { cpu: "x86-64-v2", features: "" }
+            uu_v2.cpu_level = X64Level.Ssse3.level(); uu_v2.target_attrs = TargetCpuAttrs { cpu: "x86-64-v2", features: "" }
             let ir_uu_v2 = emit_fn_unit(uu_v2)?
             assert std.text.count(ir_uu_v2, "call <4 x i32> @llvm.x86.sse2.pmadd.wd(") == (n / 8).to_u64()
             let asm_uu_v2 = dot_compile_asm(cc, "usdot_v2_${n}", "x86_64-unknown-linux-gnu", ["-O3", "-march=x86-64-v2"], ir_uu_v2)?
             assert !asm_uu_v2.contains("vpdpbusd") && !asm_uu_v2.contains("pmullw") && asm_uu_v2.contains("pmaddwd")
             let uu_v4 = ir_probe_unit(usdot_wire(n, "x86_64-unknown-linux-gnu", 0x9150u64 + wi), [])?
-            uu_v4.simd_isa = SimdIsa.X86Avx512Bw; uu_v4.target_attrs = TargetCpuAttrs { cpu: "x86-64-v4", features: "" }
+            uu_v4.cpu_level = X64Level.Avx512Bw.level(); uu_v4.target_attrs = TargetCpuAttrs { cpu: "x86-64-v4", features: "" }
             let ir_uu_v4 = emit_fn_unit(uu_v4)?
             assert !ir_uu_v4.contains("vpdpbusd")
             if n == 16 {
@@ -628,7 +621,7 @@ test "UsDot and Compress emit AVX-512 intrinsics only when VNNI/VBMI2 (and VL/ev
 
             // Compress on znver4: hardware vpcompressb with zero-masking.
             let uc_hw = ir_probe_unit(compress_wire(n, "x86_64-unknown-linux-gnu", 0x9200u64 + wi), [])?
-            uc_hw.simd_isa = SimdIsa.X86Avx512Bw; uc_hw.target_attrs = TargetCpuAttrs { cpu: "znver4", features: "" }
+            uc_hw.cpu_level = X64Level.Avx512Bw.level(); uc_hw.target_attrs = TargetCpuAttrs { cpu: "znver4", features: "" }
             let ir_uc_hw = emit_fn_unit(uc_hw)?
             assert ir_uc_hw.contains("declare <${n} x i8> @llvm.x86.avx512.mask.compress.v${n}i8(<${n} x i8>, <${n} x i8>, <${n} x i1>)")
             assert ir_uc_hw.contains("call <${n} x i8> @llvm.x86.avx512.mask.compress.v${n}i8")
@@ -638,7 +631,7 @@ test "UsDot and Compress emit AVX-512 intrinsics only when VNNI/VBMI2 (and VL/ev
 
             // Compress on znver4 -avx512vl: N=64 stays vpcompressb, N=16/32 fall back to portable IR.
             let uc_nv = ir_probe_unit(compress_wire(n, "x86_64-unknown-linux-gnu", 0x9210u64 + wi), [])?
-            uc_nv.simd_isa = SimdIsa.X86Avx512Bw; uc_nv.target_attrs = TargetCpuAttrs { cpu: "znver4", features: "-avx512vl" }
+            uc_nv.cpu_level = X64Level.Avx512Bw.level(); uc_nv.target_attrs = TargetCpuAttrs { cpu: "znver4", features: "-avx512vl" }
             let ir_uc_nv = emit_fn_unit(uc_nv)?
             if n == 64u32 {
                 assert ir_uc_nv.contains("@llvm.x86.avx512.mask.compress.v64i8")
@@ -651,7 +644,7 @@ test "UsDot and Compress emit AVX-512 intrinsics only when VNNI/VBMI2 (and VL/ev
             // Compress on x86-64-v3 (SSSE3/AVX2 LUT via pshufb), x86-64-v2 (generic cttz
             // fallback), and x86-64-v4 (no mask.compress without AVX-512 VBMI2).
             let uc_v3 = ir_probe_unit(compress_wire(n, "x86_64-unknown-linux-gnu", 0x9230u64 + wi), [])?
-            uc_v3.simd_isa = SimdIsa.X86Avx2; uc_v3.target_attrs = TargetCpuAttrs { cpu: "x86-64-v3", features: "" }
+            uc_v3.cpu_level = X64Level.Avx2.level(); uc_v3.target_attrs = TargetCpuAttrs { cpu: "x86-64-v3", features: "" }
             let ir_uc_v3 = emit_fn_unit(uc_v3)?
             assert !ir_uc_v3.contains("mask.compress") && ir_uc_v3.contains("%lcmp_p_")
             assert ir_uc_v3.contains("@llvm.x86.ssse3.pshuf.b.128") && ir_uc_v3.contains("@__blood_simd_compress8_lut")
@@ -663,19 +656,19 @@ test "UsDot and Compress emit AVX-512 intrinsics only when VNNI/VBMI2 (and VL/ev
             let asm_uc_v2 = dot_compile_asm(cc, "cmp_v2_${n}", "x86_64-unknown-linux-gnu", ["-O3", "-march=x86-64-v2"], ir_uc_gen)?
             assert !asm_uc_v2.contains("vpcompressb")
             let uc_v4 = ir_probe_unit(compress_wire(n, "x86_64-unknown-linux-gnu", 0x9250u64 + wi), [])?
-            uc_v4.simd_isa = SimdIsa.X86Avx512Bw; uc_v4.target_attrs = TargetCpuAttrs { cpu: "x86-64-v4", features: "" }
+            uc_v4.cpu_level = X64Level.Avx512Bw.level(); uc_v4.target_attrs = TargetCpuAttrs { cpu: "x86-64-v4", features: "" }
             assert !emit_fn_unit(uc_v4)?.contains("mask.compress")
         }
 
         // Disabling avx512vnni / avx512vbmi2 individually on znver4 (N=64) falls back without the gated instruction.
         let uu_novnni = ir_probe_unit(usdot_wire(64u32, "x86_64-unknown-linux-gnu", 0x9261u64), [])?
-        uu_novnni.simd_isa = SimdIsa.X86Avx512Bw; uu_novnni.target_attrs = TargetCpuAttrs { cpu: "znver4", features: "-avx512vnni" }
+        uu_novnni.cpu_level = X64Level.Avx512Bw.level(); uu_novnni.target_attrs = TargetCpuAttrs { cpu: "znver4", features: "-avx512vnni" }
         let ir_uu_novnni = emit_fn_unit(uu_novnni)?
         assert !ir_uu_novnni.contains("vpdpbusd")
         assert !dot_compile_asm(cc, "usdot_novnni_64", "x86_64-unknown-linux-gnu", ["-O3", "-march=znver4", "-mno-avx512vnni"], ir_uu_novnni)?.contains("vpdpbusd")
 
         let uc_novbmi2 = ir_probe_unit(compress_wire(64u32, "x86_64-unknown-linux-gnu", 0x9262u64), [])?
-        uc_novbmi2.simd_isa = SimdIsa.X86Avx512Bw; uc_novbmi2.target_attrs = TargetCpuAttrs { cpu: "znver4", features: "-avx512vbmi2" }
+        uc_novbmi2.cpu_level = X64Level.Avx512Bw.level(); uc_novbmi2.target_attrs = TargetCpuAttrs { cpu: "znver4", features: "-avx512vbmi2" }
         let ir_uc_novbmi2 = emit_fn_unit(uc_novbmi2)?
         assert !ir_uc_novbmi2.contains("mask.compress")
         assert !dot_compile_asm(cc, "cmp_novbmi2_64", "x86_64-unknown-linux-gnu", ["-O3", "-march=znver4", "-mno-avx512vbmi2"], ir_uc_novbmi2)?.contains("vpcompressb")
@@ -686,7 +679,7 @@ test "UsDot and Compress emit AVX-512 intrinsics only when VNNI/VBMI2 (and VL/ev
         let a_arm_c = dot_compile_asm(cc, "cmp_arm64", "aarch64-unknown-linux-gnu", ["-O3", "-march=armv8-a"], emit_fn_unit(ir_probe_unit(compress_wire(16u32, "aarch64-unknown-linux-gnu", 0x9302u64), [])?)?)?
         assert !a_arm_c.contains("vpcompressb")
         let u_arm_neon = ir_probe_unit(compress_wire(32, "aarch64-unknown-linux-gnu", 0x9305), [])?
-        u_arm_neon.simd_isa = .Neon
+        u_arm_neon.cpu_level = Arm64Level.Neon.level()
         let ir_arm_neon = emit_fn_unit(u_arm_neon)?
         assert ir_arm_neon.contains("@llvm.aarch64.neon.tbl1.v16i8") && !ir_arm_neon.contains("extractelement")
         let a_arm_neon = dot_compile_asm(cc, "cmp_arm64_neon", "aarch64-unknown-linux-gnu", ["-O3", "-march=armv8-a"], ir_arm_neon)?
@@ -696,7 +689,7 @@ test "UsDot and Compress emit AVX-512 intrinsics only when VNNI/VBMI2 (and VL/ev
         let a_w_c = dot_compile_asm(cc, "cmp_wasm", "wasm32-unknown-unknown", ["-O3", "-msimd128"], emit_fn_unit(ir_probe_unit(compress_wire(16u32, "wasm32-unknown-unknown", 0x9304u64), [])?)?)?
         assert !a_w_c.contains("vpcompressb")
         let u_w_simd = ir_probe_unit(compress_wire(32, "wasm32-unknown-unknown", 0x9306), [])?
-        u_w_simd.simd_isa = .WasmSimd128
+        u_w_simd.cpu_level = Wasm32Level.Simd128.level()
         let ir_w_simd = emit_fn_unit(u_w_simd)?
         assert ir_w_simd.contains("@llvm.wasm.swizzle") && !ir_w_simd.contains("extractelement")
         let a_w_simd = dot_compile_asm(cc, "cmp_wasm_simd", "wasm32-unknown-unknown", ["-O3", "-msimd128"], ir_w_simd)?
@@ -724,7 +717,7 @@ test "Compress u32 and u64 emit AVX-512F intrinsics when gated and cttz fallback
 
             // x86-64-v4: hardware vpcompressd/vpcompressq (no VBMI2 needed), <W x i8> -> <W x i1>.
             let u_v4 = ir_probe_unit(compress_lane_wire(lane, w, x64, 0x9400u64 + ci), [])?
-            u_v4.simd_isa = .X86Avx512Bw; u_v4.target_attrs = TargetCpuAttrs { cpu: "x86-64-v4" }
+            u_v4.cpu_level = X64Level.Avx512Bw.level(); u_v4.target_attrs = TargetCpuAttrs { cpu: "x86-64-v4" }
             let ir_v4 = emit_fn_unit(u_v4)?
             assert ir_v4.contains("declare <${w} x ${et}> @${intr}(<${w} x ${et}>, <${w} x ${et}>, <${w} x i1>)")
             assert ir_v4.contains("trunc <${w} x i8> ") && ir_v4.contains(" to <${w} x i1>")
@@ -734,14 +727,14 @@ test "Compress u32 and u64 emit AVX-512F intrinsics when gated and cttz fallback
 
             // Per-function @target_feature(x86: "avx512_v4") on x86-64-v3 baseline.
             let u_tf = ir_probe_unit(compress_lane_wire(lane, w, x64, 0x9410u64 + ci), [])?
-            u_tf.simd_isa = .X86Avx2; u_tf.target_attrs = TargetCpuAttrs { cpu: "x86-64-v3" }
+            u_tf.cpu_level = X64Level.Avx2.level(); u_tf.target_attrs = TargetCpuAttrs { cpu: "x86-64-v3" }
             u_tf.function.target_features = TARGET_FEATURE_AVX512_V4
             let ir_tf = emit_fn_unit(u_tf)?
             assert ir_tf.contains("call <${w} x ${et}> @${intr}(")
 
             // x86-64-v4 -evex512: 64B falls back to cttz, 16/32B stay hardware.
             let u_ne = ir_probe_unit(compress_lane_wire(lane, w, x64, 0x9420u64 + ci), [])?
-            u_ne.simd_isa = .X86Avx2; u_ne.target_attrs = TargetCpuAttrs { cpu: "x86-64-v4", features: "-evex512" }
+            u_ne.cpu_level = X64Level.Avx2.level(); u_ne.target_attrs = TargetCpuAttrs { cpu: "x86-64-v4", features: "-evex512" }
             let ir_ne = emit_fn_unit(u_ne)?
             if nb == 64u32 {
                 assert !ir_ne.contains("mask.compress") && ir_ne.contains("call i64 @llvm.cttz.i64(")
@@ -753,14 +746,14 @@ test "Compress u32 and u64 emit AVX-512F intrinsics when gated and cttz fallback
 
             // x86-64-v4 -avx512vl: 16/32B fall back to cttz, 64B stays hardware.
             let u_nv = ir_probe_unit(compress_lane_wire(lane, w, x64, 0x9430u64 + ci), [])?
-            u_nv.simd_isa = .X86Avx512Bw; u_nv.target_attrs = TargetCpuAttrs { cpu: "x86-64-v4", features: "-avx512vl" }
+            u_nv.cpu_level = X64Level.Avx512Bw.level(); u_nv.target_attrs = TargetCpuAttrs { cpu: "x86-64-v4", features: "-avx512vl" }
             let ir_nv = emit_fn_unit(u_nv)?
             if nb == 64u32 { assert ir_nv.contains("call <${w} x ${et}> @${intr}(") }
             else { assert !ir_nv.contains("mask.compress") && ir_nv.contains("call i64 @llvm.cttz.i64(") }
 
             // x86-64-v3 (Avx2): cttz fallback with typed load/store and cttz decl, never u8 LUT.
             let u_v3 = ir_probe_unit(compress_lane_wire(lane, w, x64, 0x9440u64 + ci), [])?
-            u_v3.simd_isa = .X86Avx2; u_v3.target_attrs = TargetCpuAttrs { cpu: "x86-64-v3" }
+            u_v3.cpu_level = X64Level.Avx2.level(); u_v3.target_attrs = TargetCpuAttrs { cpu: "x86-64-v3" }
             let ir_v3 = emit_fn_unit(u_v3)?
             assert !ir_v3.contains("mask.compress") && !ir_v3.contains("compress8_lut") && !ir_v3.contains("pshuf.b")
             assert ir_v3.contains("declare i64 @llvm.cttz.i64(i64, i1 immarg)")
@@ -772,13 +765,13 @@ test "Compress u32 and u64 emit AVX-512F intrinsics when gated and cttz fallback
         // Non-x86 targets: NEON and Wasm SIMD128 use cttz fallback and declare llvm.cttz.i64.
         for (lane, w, tag, sid) in [(BirScalar.U32, 4u32, "i32x4", 0x9450u64), (.U64, 2u32, "i64x2", 0x9451u64), (.U64, 8u32, "i64x8", 0x9452u64)] {
             let u_arm = ir_probe_unit(compress_lane_wire(lane, w, "aarch64-unknown-linux-gnu", sid), [])?
-            u_arm.simd_isa = .Neon
+            u_arm.cpu_level = Arm64Level.Neon.level()
             let ir_arm = emit_fn_unit(u_arm)?
             assert ir_arm.contains("declare i64 @llvm.cttz.i64(i64, i1 immarg)") && !ir_arm.contains("tbl1")
             let _ = dot_compile_asm(cc, "cmp_arm_${tag}", "aarch64-unknown-linux-gnu", ["-O3", "-march=armv8-a"], ir_arm)?
 
             let u_wasm = ir_probe_unit(compress_lane_wire(lane, w, "wasm32-unknown-unknown", sid + 16u64), [])?
-            u_wasm.simd_isa = .WasmSimd128
+            u_wasm.cpu_level = Wasm32Level.Simd128.level()
             let ir_wasm = emit_fn_unit(u_wasm)?
             assert ir_wasm.contains("declare i64 @llvm.cttz.i64(i64, i1 immarg)") && !ir_wasm.contains("wasm.swizzle")
             let _ = dot_compile_asm(cc, "cmp_wasm_${tag}", "wasm32-unknown-unknown", ["-O3", "-msimd128"], ir_wasm)?
@@ -895,15 +888,15 @@ test "host clang execution matches scalar reference for UsDot and Compress (N=16
         let n_modes: u64 = if is_x64 { 5 } else { 2 }
         let widths: [u32; 3] = [16u32, 32u32, 64u32]
         for mi in 0u64..n_modes {
-            let (mode, isa, cpu, def_flag): (str, SimdIsa, str, str) = if is_x64 {
-                if mi == 0 { ("sw", .Generic, "", "") }
-                else if mi == 1 { ("v2", .X86Ssse3, "x86-64-v2", "-DREQUIRE_V2") }
-                else if mi == 2 { ("v3", .X86Avx2, "x86-64-v3", "-DREQUIRE_AVX2") }
-                else if mi == 3 { ("v4", .X86Avx512Bw, "x86-64-v4", "-DREQUIRE_AVX512V4") }
-                else { ("hw", .X86Avx512Bw, "znver4", "-DREQUIRE_AVX512") }
+            let (mode, isa, cpu, def_flag): (str, CpuLevel, str, str) = if is_x64 {
+                if mi == 0 { ("sw", BASELINE_LEVEL, "", "") }
+                else if mi == 1 { ("v2", X64Level.Ssse3.level(), "x86-64-v2", "-DREQUIRE_V2") }
+                else if mi == 2 { ("v3", X64Level.Avx2.level(), "x86-64-v3", "-DREQUIRE_AVX2") }
+                else if mi == 3 { ("v4", X64Level.Avx512Bw.level(), "x86-64-v4", "-DREQUIRE_AVX512V4") }
+                else { ("hw", X64Level.Avx512Bw.level(), "znver4", "-DREQUIRE_AVX512") }
             } else {
-                if mi == 0 { ("sw", .Generic, "", "") }
-                else { ("neon", .Neon, "", "") }
+                if mi == 0 { ("sw", BASELINE_LEVEL, "", "") }
+                else { ("neon", Arm64Level.Neon.level(), "", "") }
             }
             let link_args: Vec<str> = ["-O3", "-Wno-override-module", "$dir/main_${mode}.o"]
             let main_args: Vec<str> = if def_flag != "" { ["-O3", def_flag, "-c", "$dir/main.c", "-o", "$dir/main_${mode}.o"] } else { ["-O3", "-c", "$dir/main.c", "-o", "$dir/main_${mode}.o"] }
@@ -915,7 +908,7 @@ test "host clang execution matches scalar reference for UsDot and Compress (N=16
                 let sid_u = 0x9400u64 + mi * 16u64 + wi
                 let uu = ir_probe_unit(usdot_wire(n, host, sid_u), [])?
                 uu.target_attrs = TargetCpuAttrs { cpu: cpu.clone(), features: "" }
-                uu.simd_isa = isa
+                uu.cpu_level = isa
                 let ir_u = std.text.replace(emit_fn_unit(uu)?, " = external hidden constant i8", " = internal constant i8 0")
                 let sym_u = fn_symbol(tsym(sid_u))
                 let ps_u = "ptr noalias nonnull align 16 %out, ptr readonly align 16 %acc, ptr readonly align ${byte_al} %a, ptr readonly align ${byte_al} %b"
@@ -928,7 +921,7 @@ test "host clang execution matches scalar reference for UsDot and Compress (N=16
                 let sid_c = 0x9480 + mi * 16 + wi
                 let uc = ir_probe_unit(compress_wire(n, host, sid_c), [])?
                 uc.target_attrs = TargetCpuAttrs { cpu: cpu.clone(), features: "" }
-                uc.simd_isa = isa
+                uc.cpu_level = isa
                 let ir_c = std.text.replace(emit_fn_unit(uc)?, " = external hidden constant i8", " = internal constant i8 0")
                 let sym_c = fn_symbol(tsym(sid_c))
                 let ps_c = "ptr noalias nonnull align ${byte_al} %out, ptr readonly align ${byte_al} %v, ptr readonly align 1 %m"
@@ -943,7 +936,7 @@ test "host clang execution matches scalar reference for UsDot and Compress (N=16
                 let sid_w = 0x9500u64 + mi * 16u64 + wi
                 let uw = ir_probe_unit(compress_lane_wire(lane, w, host, sid_w), [])?
                 uw.target_attrs = TargetCpuAttrs { cpu: cpu.clone(), features: "" }
-                uw.simd_isa = isa
+                uw.cpu_level = isa
                 let ir_w = std.text.replace(emit_fn_unit(uw)?, " = external hidden constant i8", " = internal constant i8 0")
                 let sym_w = fn_symbol(tsym(sid_w))
                 let ps_w = "ptr noalias nonnull align 16 %out, ptr readonly align 16 %v, ptr readonly align 1 %m"
@@ -1009,14 +1002,14 @@ priv fn madd_widen_acc_wire(width: u32, sym_id: u64) -> BirWire {
 test "wasm32 madd emits llvm.wasm.dot for widths 4 and 8 including widen_u8 plus accumulate" {
     for (width, want_calls) in [(4u32, 1u64), (8u32, 2u64)] {
         let u = ir_probe_unit(madd_wire(width, "wasm32-unknown-unknown", 0x8e41u64 + width.to_u64()), [])?
-        u.simd_isa = SimdIsa.WasmSimd128
+        u.cpu_level = Wasm32Level.Simd128.level()
         let ir = emit_fn_unit(u)?
         assert ir.contains("declare <4 x i32> @llvm.wasm.dot(<8 x i16>, <8 x i16>) nounwind readnone")
         assert std.text.count(ir, "call <4 x i32> @llvm.wasm.dot(") == want_calls
         assert !ir.contains("sext <")
 
         let ug = ir_probe_unit(madd_wire(width, "wasm32-unknown-unknown", 0x8e51u64 + width.to_u64()), [])?
-        ug.simd_isa = SimdIsa.Generic
+        ug.cpu_level = BASELINE_LEVEL
         let irg = emit_fn_unit(ug)?
         assert !irg.contains("llvm.wasm.dot") && irg.contains("sext <")
     }
@@ -1026,7 +1019,7 @@ test "wasm32 madd emits llvm.wasm.dot for widths 4 and 8 including widen_u8 plus
         assert cc != ""
         for (width, want_dots) in [(4u32, 1u64), (8u32, 2u64)] {
             let ua = ir_probe_unit(madd_widen_acc_wire(width, 0x8e61u64 + width.to_u64()), [])?
-            ua.simd_isa = SimdIsa.WasmSimd128
+            ua.cpu_level = Wasm32Level.Simd128.level()
             let asm = dot_compile_asm(cc, "dot_madd_acc_w${width}", "wasm32-unknown-unknown", ["-O3", "-msimd128"], emit_fn_unit(ua)?)?
             assert std.text.count(asm, "i32x4.dot_i16x8_s") == want_dots
         }
@@ -1069,7 +1062,7 @@ test "compress deduplicates its shuffle LUT and shared intrinsic declarations in
         library: .None,
     }
     let u = ir_probe_unit(wire, [])?
-    u.simd_isa = .X86Avx2
+    u.cpu_level = X64Level.Avx2.level()
     let ir = emit_fn_unit(u)?
     assert std.text.count(ir, "@__blood_simd_compress8_lut = internal unnamed_addr constant") == 1
     assert std.text.count(ir, "declare <16 x i8> @llvm.x86.ssse3.pshuf.b.128(") == 1
@@ -1077,7 +1070,7 @@ test "compress deduplicates its shuffle LUT and shared intrinsic declarations in
     assert std.text.count(ir, "call <16 x i8> @llvm.x86.ssse3.pshuf.b.128(") == 5
 
     let ug = ir_probe_unit(wire, [])?
-    ug.simd_isa = .Generic
+    ug.cpu_level = BASELINE_LEVEL
     let emg = emit_fn_unit_tracked(ug)?
     let looped = for r in emg.rows {
         if r.def is .Fn { def } { break def.looped }
@@ -1141,7 +1134,7 @@ test "dot and madd deduplicate shared x86 pmadd.wd declarations in a standalone 
         library: .None,
     }
     let u = ir_probe_unit(wire, [])?
-    u.simd_isa = .X86Avx2
+    u.cpu_level = X64Level.Avx2.level()
     let ir = emit_fn_unit(u)?
     assert std.text.count(ir, "declare <8 x i32> @llvm.x86.avx2.pmadd.wd(") == 1
     assert std.text.count(ir, "call <8 x i32> @llvm.x86.avx2.pmadd.wd(") == 4

@@ -1,0 +1,72 @@
+/// How WebAssembly reads the build's CPU flags.
+namespace compiler;
+
+pub fn wasm32_cpu_flags() -> CpuFlagHooks {
+    CpuFlagHooks {
+        level: wasm32_level_for_flags, features: wasm32_driver_features,
+        accepts_override: wasm32_accepts_override, override_flag: "-m", ..plain_cpu_flags()
+    }
+}
+
+/// What [[CpuLevel]] means on WebAssembly.
+@derive(Eq, Copy)
+pub enum Wasm32Level { Baseline, Simd128 }
+
+pub fn Wasm32Level.level(l: Wasm32Level) -> CpuLevel { CpuLevel { id: match l { .Baseline => 0, .Simd128 => 1 } } }
+
+priv fn wasm32_level(cpu: CpuBuild) -> Wasm32Level { if cpu.level.id == 1 { .Simd128 } else { .Baseline } }
+
+// WebAssembly SIMD128 is off by default in LLVM's baseline `wasm32` target, so only select
+// `Simd128` when `cc_flags` enables `-msimd128` (or `+simd128`). Builds that omit the optional
+// CPU flag (`BLOOD_CPU=generic`, `BLOOD_CPU=none`, or a non-SIMD feature like `bulk-memory`) must
+// stay on `Baseline` so IR does not emit `@llvm.wasm.*` SIMD intrinsics LLVM cannot select.
+priv fn wasm32_level_for_flags(cc_flags: [str]) -> CpuLevel {
+    let enabled = false
+    let scanned = scan_cc_flags(cc_flags)
+    for flag in scanned.driver {
+        if flag == "-msimd128" { enabled = true }
+        else if flag == "-mno-simd128" { enabled = false }
+    }
+    for override in mut scanned.overrides {
+        if override.feat == "simd128" {
+            enabled = override.toggle is FeatureToggle.Enable
+        }
+    }
+    if enabled { Wasm32Level.Simd128.level() } else { BASELINE_LEVEL }
+}
+
+/// Whether the build's settings leave `simd128` on.
+priv fn wasm32_allows_simd128(attrs: TargetCpuAttrs) -> bool {
+    let simd128 = true
+    for e in parse_cpu_modifiers(attrs.cpu) {
+        if e.feat == "simd128" { simd128 = e.toggle is .Enable }
+    }
+    for e in parse_attr_features(attrs.features) {
+        if e.feat == "simd128" { simd128 = e.toggle is .Enable }
+    }
+    simd128
+}
+
+priv fn wasm32_flag_feature(flag: str) -> Option<str> {
+    if flag == "-msimd128" { return Option.Some { value: "+simd128" } }
+    if flag == "-mno-simd128" { return Option.Some { value: "-simd128" } }
+    if flag == "-mbulk-memory" { return Option.Some { value: "+bulk-memory" } }
+    if flag == "-mmutable-globals" { return Option.Some { value: "+mutable-globals" } }
+    if flag == "-msign-ext" { return Option.Some { value: "+sign-ext" } }
+    if flag == "-mnontrapping-fptoint" { return Option.Some { value: "+nontrapping-fptoint" } }
+    Option.None
+}
+
+priv fn wasm32_driver_features(flags: [str]) -> str {
+    let out: str = ""
+    for flag in scan_cc_flags(flags).driver {
+        if wasm32_flag_feature(flag) is .Some(feature) { push_comma_feature(mut out, feature) }
+    }
+    out
+}
+
+/// Whether `override` is a feature this compiler knows, such as `no-simd128` or `-mno-simd128`.
+priv fn wasm32_accepts_override(override: str) -> bool {
+    let flag = if override.starts_with("-") { override.clone() } else { "-m$override" }
+    wasm32_flag_feature(flag).is_some()
+}

@@ -17,7 +17,7 @@ priv fn declare_aes_x86(cpu: CpuBuild, mut set: Vec<EmitRow>) { set.push(c_decl(
 priv fn define_aes_x86(cpu: CpuBuild, mut traps: TrapSiteTable) {
     traps.sites.push(c_decl("llvm.x86.aesni.aesenc", "declare <2 x i64> @llvm.x86.aesni.aesenc(<2 x i64>, <2 x i64>) nounwind readnone"))
     traps.sites.push(c_decl("llvm.x86.aesni.aesenclast", "declare <2 x i64> @llvm.x86.aesni.aesenclast(<2 x i64>, <2 x i64>) nounwind readnone"))
-    traps.sites.push(target_feature_attr_row("#4", "+aes", cpu.attrs))
+    traps.sites.push(target_feature_attr_row("#4", "+aes", cpu))
     traps.sites.push(global_row("@__blood_cpuid_aesni", "@__blood_cpuid_aesni = internal global i8 0, align 1\n", true))
     traps.allocs.push(text_def_row("@__blood_has_aesni", x86_has_aesni_ir(), true))
     traps.allocs.push(text_def_row("@__blood_aes_ctr_mk_x86", aes_make_ctr_ir("@__blood_aes_ctr_mk_x86", "#4"), true))
@@ -27,7 +27,7 @@ priv fn define_aes_x86(cpu: CpuBuild, mut traps: TrapSiteTable) {
 
 priv fn define_ghash_x86(cpu: CpuBuild, mut traps: TrapSiteTable) {
     push_x86_pclmul_decl(mut traps)
-    traps.sites.push(target_feature_attr_row("#3", "+pclmul", cpu.attrs))
+    traps.sites.push(target_feature_attr_row("#3", "+pclmul", cpu))
     push_x86_has_pclmul(mut traps)
     traps.allocs.push(text_def_row("@__blood_crc32_x86_clmul", crc32_x86_clmul_ir(), true))
     push_ghash_common_helpers("@__blood_ghash_x86", "@__blood_ghash_pows_x86", "@__blood_crc32_x86_clmul", false, mut traps)

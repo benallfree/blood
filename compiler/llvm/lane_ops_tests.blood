@@ -99,11 +99,11 @@ priv fn init_param_block_entries(mut f: BirFunction) {
 }
 
 test "LaneOp.Fma over same-block f32/f64 splats emits scalar llvm.fma and respects guards" {
-    let targets: Vec<(str, SimdIsa)> = [
-        ("x86_64-unknown-linux-gnu", .Generic),
-        ("x86_64-unknown-linux-gnu", .X86Avx2),
-        ("aarch64-apple-darwin", .Neon),
-        ("wasm32-unknown-unknown", .WasmSimd128),
+    let targets: Vec<(str, CpuLevel)> = [
+        ("x86_64-unknown-linux-gnu", BASELINE_LEVEL),
+        ("x86_64-unknown-linux-gnu", X64Level.Avx2.level()),
+        ("aarch64-apple-darwin", Arm64Level.Neon.level()),
+        ("wasm32-unknown-unknown", Wasm32Level.Simd128.level()),
     ]
     let shapes: Vec<(BirScalar, u32, str, str)> = [
         (.F32, 2, "float", "f32"),
@@ -116,7 +116,7 @@ test "LaneOp.Fma over same-block f32/f64 splats emits scalar llvm.fma and respec
         for (sc, w, lt, suf) in shapes {
             let wire = fma_export_probe_wire(sc, w, triple, sid, "splat_fma")
             let u = ir_probe_unit(wire, [])?
-            u.simd_isa = isa
+            u.cpu_level = isa
             let ir = emit_fn_unit(u)?
             assert ir.contains("call $lt @llvm.fma.$suf($lt ")
             assert !ir.contains("call <$w x $lt> @llvm.fma.v${w}${suf}(")
@@ -378,13 +378,10 @@ test "f16 SIMD FMA widens through f64 without hardware FP16 FMA and keeps intrin
         (.Aarch64MacOs, "apple-m1+nofp16", "", 8, false),
         (.Aarch64Linux, "generic", "+sve,-fullfp16", 8, false),
         (.Aarch64Linux, "generic", "-fp-armv8,+fullfp16", 8, false),
-        // Wasm32 always widens through f64 (via @__extendhfsf2).
-        (.Wasm32Unknown, "", "+fullfp16", 8, false),
-        (.Wasm32Wasi, "", "+avx512fp16,+avx512vl", 8, false),
     ]
     for (tgt, cpu, feats, wb, want) in q_cases {
         let attrs = TargetCpuAttrs { cpu: cpu.clone(), features: feats.clone() }
-        assert target_has_f16_fma(tgt, attrs, wb) == want
+        assert (if target_is_arm64(tgt) { arm64_has_f16_fma(attrs) } else { x64_has_f16_fma(attrs, wb) }) == want
     }
 
     // IR shape across widths 2, 4, 8 for widened vs hardware-FP16 targets.

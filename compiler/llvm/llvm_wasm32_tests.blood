@@ -2,7 +2,7 @@
 /// - `PtrWidth.B32` layouts (`str`/`buf` 24B, `slice`/fat `view` 16B, `fn`/closure 8B, thin `view`/`RuntimeCell` 4B)
 /// - Zero-padding 32-bit `str` representation `{ ptr, i32, i64, i64 }` surviving `-O3` SROA across `0..30`B strings
 /// - 32-bit `ConstBlob` pointer relocation stride (`+ 4`), `[4 x i8]` handle padding, and recursive enum `Cell` globals
-/// - `SimdIsa.WasmSimd128` (`@llvm.wasm.swizzle`, 16-lane `@llvm.wasm.bitmask.v16i8` chunking, scalar SHA-256)
+/// - `Wasm32Level.Simd128.level()` (`@llvm.wasm.swizzle`, 16-lane `@llvm.wasm.bitmask.v16i8` chunking, scalar SHA-256)
 ///   disassembled with `llvm-objdump-23 -d` to verify real `v128`, `i8x16.swizzle`, and `i8x16.bitmask` opcodes
 /// - Deferred `BirOp.TypeSize` (`size_of<T>()` / `align_of<T>()`) emitting distinct constants on Wasm32 vs x86_64
 /// - `@export` `"wasm-export-name"` + `@llvm.used`, closures (`{ ptr, ptr }`, `8B align 4`), `Vec`/`buf<u64>`,
@@ -81,10 +81,10 @@ test "Wasm32 target recognition, PtrWidth.B32 layouts, zero-padding { ptr, i32, 
     assert c_abi(LlvmTarget.Wasm32Unknown) is CAbi.Wasm32 && c_abi(LlvmTarget.Wasm32Wasi) is CAbi.Wasm32
     let empty_flags: Vec<str> = []
     let simd_flags: Vec<str> = ["-msimd128"]
-    assert simd_isa_for(LlvmTarget.Wasm32Unknown, empty_flags.view_of()) == SimdIsa.Generic
-    assert simd_isa_for(LlvmTarget.Wasm32Wasi, empty_flags.view_of()) == SimdIsa.Generic
-    assert simd_isa_for(LlvmTarget.Wasm32Unknown, simd_flags.view_of()) == SimdIsa.WasmSimd128
-    assert simd_isa_for(LlvmTarget.Wasm32Wasi, simd_flags.view_of()) == SimdIsa.WasmSimd128
+    assert cpu_level_for(LlvmTarget.Wasm32Unknown, empty_flags.view_of()) == BASELINE_LEVEL
+    assert cpu_level_for(LlvmTarget.Wasm32Wasi, empty_flags.view_of()) == BASELINE_LEVEL
+    assert cpu_level_for(LlvmTarget.Wasm32Unknown, simd_flags.view_of()) == Wasm32Level.Simd128.level()
+    assert cpu_level_for(LlvmTarget.Wasm32Wasi, simd_flags.view_of()) == Wasm32Level.Simd128.level()
 
     assert str_handle_ty(PtrWidth.B32) == "{ ptr, i32, i64, i64 }"
     assert str_handle_ty(PtrWidth.B64) == "{ ptr, i64, i64 }"
@@ -863,7 +863,7 @@ test "end-to-end Wasm32 shard, baked ConstBlob, and freestanding runtime compile
             }
             blames.push(EntryBlame { sym: UnitSym { raw: "${base_u.self_sym.blame_sym.raw}" }, text: "w32_fn_$def" })
             let u = fixture_with_runtime(base_u, w.module, rt_all)?
-            if def == 9u32 { u.simd_isa = SimdIsa.WasmSimd128 }
+            if def == 9u32 { u.cpu_level = Wasm32Level.Simd128.level() }
             units.push(u)
         }
         let meta_ir = unit_library_metadata(
@@ -1017,7 +1017,7 @@ test "C_RT_SIGS: wasm32-unknown alias, i32 size_t CCall, and 123 pinned C sigs" 
         )
         m.functions.push(BirFunctionEntry { def: 0, function: f })
         let w = BirWire { target: "wasm32-unknown-unknown", entry_abi: EntryAbi.Program, arena_capacity_bytes: 65536, unchecked_bounds: false, module: m, library: Option<AbiPlan>.None }
-        let u_inp = ir_probe_unit(w, [])?; u_inp.simd_isa = SimdIsa.WasmSimd128; let u_ir = emit_fn_unit(u_inp)?
+        let u_inp = ir_probe_unit(w, [])?; u_inp.cpu_level = Wasm32Level.Simd128.level(); let u_ir = emit_fn_unit(u_inp)?
         assert u_ir.contains("declare i32 @strlen(ptr nocapture readonly) nounwind readonly")
         assert u_ir.contains("declare i32 @memcmp(ptr nocapture readonly, ptr nocapture readonly, i32) nounwind readonly")
         assert u_ir.contains("zext i32 ") && u_ir.contains(" to i64")
@@ -1121,7 +1121,7 @@ test "wasm32 and wasm32-wasip1 emit 32-bit size_t ABI for malloc, posix_memalign
         m.functions.push(BirFunctionEntry { def: 0, function: f })
         let w = BirWire { target: triple.clone(), entry_abi: EntryAbi.Program, arena_capacity_bytes: 65536, unchecked_bounds: false, module: m, library: Option<AbiPlan>.None }
         let u_inp = ir_probe_unit(w, [])?
-        u_inp.simd_isa = SimdIsa.WasmSimd128
+        u_inp.cpu_level = Wasm32Level.Simd128.level()
         let u_ir = emit_fn_unit(u_inp)?
         assert u_ir.contains("declare noalias ptr @malloc(i32) nounwind")
         assert u_ir.contains("declare i32 @posix_memalign(ptr, i32, i32) nounwind")
@@ -1183,7 +1183,7 @@ test "wasm32 size_t C calls declare and call one 32-bit ABI whatever the extern'
             m.functions.push(BirFunctionEntry { def: 0, function: f })
             let w = BirWire { target: triple.clone(), entry_abi: EntryAbi.Program, arena_capacity_bytes: 65536, unchecked_bounds: false, module: m, library: Option<AbiPlan>.None }
             let u_inp = ir_probe_unit(w, [])?
-            u_inp.simd_isa = SimdIsa.WasmSimd128
+            u_inp.cpu_level = Wasm32Level.Simd128.level()
             let u_ir = emit_fn_unit(u_inp)?
             assert u_ir.contains("declare ptr @calloc(i32, i32)")
             assert u_ir.contains("call ptr (i32, i32) @calloc(i32 ")
@@ -1250,7 +1250,7 @@ test "wasm32 raw u64 externs of free, malloc, memcmp, memcpy and snprintf declar
         for triple in ["wasm32-unknown-unknown", "wasm32-wasip1"] {
             let target = target_from_triple(triple) ?? LlvmTarget.Wasm32Unknown
             let u_inp = ir_probe_unit(w32_raw_c_wire(triple), [])?
-            u_inp.simd_isa = SimdIsa.WasmSimd128
+            u_inp.cpu_level = Wasm32Level.Simd128.level()
             let u_ir = emit_fn_unit(u_inp)?
             for row in base_unit_c_decls_for(target) {
                 if row.key == "@free" || row.key == "@malloc" || row.key == "@memcmp" { assert u_ir.contains(row.text) }
@@ -1316,7 +1316,7 @@ fn w32_strlen_errno_wire() -> BirWire {
 test "wasm32 narrowed signed i64 results sign-extend and their errno check types the i32 word" {
     provide { std.os.Libc } {
         let u_inp = ir_probe_unit(w32_strlen_errno_wire(), [])?
-        u_inp.simd_isa = SimdIsa.WasmSimd128
+        u_inp.cpu_level = Wasm32Level.Simd128.level()
         let u_ir = emit_fn_unit(u_inp)?
         assert u_ir.contains("declare i32 @strlen(ptr nocapture readonly) nounwind readonly")
         assert u_ir.contains("sext i32 %cszr_") && !u_ir.contains("zext i32 %cszr_")
@@ -1376,7 +1376,7 @@ test "wasm32 read and write meet WASI libc's 32-bit size_t at the declare, the c
             m.functions.push(BirFunctionEntry { def: 0, function: f })
             let w = BirWire { target: triple.clone(), entry_abi: EntryAbi.Program, arena_capacity_bytes: 65536, unchecked_bounds: false, module: m, library: Option<AbiPlan>.None }
             let u_inp = ir_probe_unit(w, [])?
-            u_inp.simd_isa = SimdIsa.WasmSimd128
+            u_inp.cpu_level = Wasm32Level.Simd128.level()
             let u_ir = emit_fn_unit(u_inp)?
             assert u_ir.contains("declare i32 @read(i32, ptr, i32) nounwind\n")
             assert u_ir.contains("declare i32 @write(i32, ptr, i32) nounwind\n")
@@ -1894,7 +1894,7 @@ test "wasm32 narrowed C runtime declarations, runtime defs, and combined LLVM mo
 
     // Emit a caller unit invoking all 14 narrowed C symbols and assemble one combined LLVM module with `rt_prog`.
     let u_inp = ir_probe_unit(w32_all_narrowed_c_wire("wasm32-unknown-unknown"), [])?
-    u_inp.simd_isa = SimdIsa.WasmSimd128
+    u_inp.cpu_level = Wasm32Level.Simd128.level()
     let u_ir = emit_fn_unit(u_inp)?
     for sym in syms {
         let Option.Some(want) = runtime_declaration_for(sym, PtrWidth.B32) else { assert false; return }

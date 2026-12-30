@@ -3,31 +3,31 @@ namespace compiler;
 
 pub fn arm64_sha256(cpu: CpuBuild) -> Option<CpuRoutine> {
     if !eval_arm_crypto(cpu.attrs).sha256 { return .None }
-    if cpu.isa is .NeonCrypto {
+    if arm64_level(cpu) is .NeonCrypto {
         return .Some(CpuRoutine { function: "@__blood_sha256_arm", asks_cpu: false, declare: declare_sha256_arm, define: no_definitions })
     }
     if target_arm_feature(cpu.target, .Sha2).is_none() { return .None }
     .Some(CpuRoutine { function: "@__blood_sha256_dispatch", asks_cpu: false, declare: declare_sha256_arm_probed, define: no_definitions })
 }
 
-priv fn declare_sha256_arm(cpu: CpuBuild, mut set: Vec<EmitRow>) { push_sha256_arm_decls(cpu.attrs, mut set) }
+priv fn declare_sha256_arm(cpu: CpuBuild, mut set: Vec<EmitRow>) { push_sha256_arm_decls(cpu, mut set) }
 
 priv fn declare_sha256_arm_probed(cpu: CpuBuild, mut set: Vec<EmitRow>) {
     let .Some(probe) = target_arm_feature(cpu.target, .Sha2) else { return }
     push_c_decls(mut set, [probe.c_function.clone()], cpu.target)
     push_sha256_scalar_decls(target_ptr_width(cpu.target), mut set)
-    push_sha256_arm_decls(cpu.attrs, mut set)
+    push_sha256_arm_decls(cpu, mut set)
     set.push(probe.flag_row())
     set.push(text_def_row("@__blood_sha256_dispatch", sha256_arm_dispatch_ir(probe.dispatch_ir()), true))
 }
 
-priv fn push_sha256_arm_decls(attrs: TargetCpuAttrs, mut set: Vec<EmitRow>) {
+priv fn push_sha256_arm_decls(cpu: CpuBuild, mut set: Vec<EmitRow>) {
     set.push(c_decl("llvm.bswap.v4i32", DECL_BSWAP_V4I32))
     set.push(c_decl("llvm.aarch64.crypto.sha256h", "declare <4 x i32> @llvm.aarch64.crypto.sha256h(<4 x i32>, <4 x i32>, <4 x i32>) nounwind readnone"))
     set.push(c_decl("llvm.aarch64.crypto.sha256h2", "declare <4 x i32> @llvm.aarch64.crypto.sha256h2(<4 x i32>, <4 x i32>, <4 x i32>) nounwind readnone"))
     set.push(c_decl("llvm.aarch64.crypto.sha256su0", "declare <4 x i32> @llvm.aarch64.crypto.sha256su0(<4 x i32>, <4 x i32>) nounwind readnone"))
     set.push(c_decl("llvm.aarch64.crypto.sha256su1", "declare <4 x i32> @llvm.aarch64.crypto.sha256su1(<4 x i32>, <4 x i32>, <4 x i32>) nounwind readnone"))
-    set.push(target_feature_attr_row("#2", "+sha2", attrs))
+    set.push(target_feature_attr_row("#2", "+sha2", cpu))
     set.push(text_def_row("@__blood_sha256_arm", sha256_arm_ir(), true))
 }
 

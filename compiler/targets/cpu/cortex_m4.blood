@@ -23,7 +23,7 @@ pub fn cortex_m4_core(target: LlvmTarget, move triple: str, fpu: bool) -> Target
         c_callers_extend: true, stack_probe_attrs: "",
         c_ignores_record_align: false, c_packs_stack_args: false,
         clang_triple: .None, std_archive: false,
-        arm_crypto_baseline: false, variadic_floats_in_gprs: false, objc_stret: false,
+        variadic_floats_in_gprs: false, objc_stret: false,
         data_layout: "e-m:e-p:32:32-Fi8-i64:64-v128:64:128-a:0:32-n32-S64",
         cpu_flag: .Some(if fpu { "-mcpu=cortex-m4" } else { "-mcpu=cortex-m4+nofp" }),
         crash_layout: .None,
@@ -37,6 +37,10 @@ priv fn cortex_m_freestanding_runtime(rt: RtInput) -> Result<str, BodyGap> { try
 /// The hooks of a Cortex-M target whose chip needs `chip_startup`.
 pub fn cortex_m_hooks(chip_startup: Option<fn() -> ChipStartup>) -> TargetHooks {
     TargetHooks {
-        freestanding_runtime: .Some(cortex_m_freestanding_runtime), chip_startup, ..single_thread_hooks()
+        freestanding_runtime: .Some(cortex_m_freestanding_runtime), chip_startup, cpu: cortex_m4_cpu_hooks(), ..single_thread_hooks()
     }
+}
+
+priv fn cortex_m4_cpu_hooks() -> CpuHooks {
+    CpuHooks { flags: CpuFlagHooks { named_cpu: arm_named_cpu, ..plain_cpu_flags() }, ..software_cpu_hooks() }
 }

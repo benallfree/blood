@@ -37,7 +37,7 @@ pub struct EmitFrozenTable {
     debug_labels: Vec<(blood.link.LayoutId, str)> = []
     /// The program links an Objective-C unwinder (a signature or live unit call binding Objective-C).
     apple_objc: bool = false
-    simd_isa: compiler.SimdIsa = compiler.SimdIsa.Generic
+    cpu_level: compiler.CpuLevel = compiler.BASELINE_LEVEL
     target_attrs: compiler.TargetCpuAttrs = compiler.TargetCpuAttrs {}
 }
 

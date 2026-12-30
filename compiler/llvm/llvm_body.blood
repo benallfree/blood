@@ -2,16 +2,16 @@
 /// contiguous region of function definitions or a refusal; no partially emitted body escapes.
 namespace compiler;
 
-pub struct FnCtx { f: BirFunction, target: LlvmTarget, abi: FnAbi, ownership: FnOwnership, strings: StaticStrings, recoverable_handles: bool = false, never_static: Vec<u32> = [], staged: Vec<StagedConst> = [], staged_regs: Vec<StagedConstReg> = [], simd_isa: SimdIsa = SimdIsa.Generic, rt_mode: RtMode = RtMode.Program, target_attrs: TargetCpuAttrs = TargetCpuAttrs {}, monotonic_contracts: bool = false, hoist_buf_grow: bool = true, with_cap_defs: Vec<u32> = [], switch_inline_defs: Vec<u32> = [], simd_features: u16 = 0u16, pub spin_loop_hint: bool = false, pub frame_addr_def: Option<u32> = .None, pub check_mode: TestCheckMode = .Assert }
+pub struct FnCtx { f: BirFunction, target: LlvmTarget, abi: FnAbi, ownership: FnOwnership, strings: StaticStrings, recoverable_handles: bool = false, never_static: Vec<u32> = [], staged: Vec<StagedConst> = [], staged_regs: Vec<StagedConstReg> = [], cpu_level: CpuLevel = BASELINE_LEVEL, rt_mode: RtMode = RtMode.Program, target_attrs: TargetCpuAttrs = TargetCpuAttrs {}, monotonic_contracts: bool = false, hoist_buf_grow: bool = true, with_cap_defs: Vec<u32> = [], switch_inline_defs: Vec<u32> = [], simd_features: u16 = 0u16, pub spin_loop_hint: bool = false, pub frame_addr_def: Option<u32> = .None, pub check_mode: TestCheckMode = .Assert }
 
 /// The CPU settings of the function being emitted.
 pub fn FnCtx.cpu(c: FnCtx) -> CpuBuild {
-    CpuBuild { target: c.target, isa: c.simd_isa, attrs: c.target_attrs, features: c.simd_features }
+    CpuBuild { target: c.target, level: c.cpu_level, attrs: c.target_attrs, features: c.simd_features }
 }
 
 /// The CPU settings of the whole build, for code that other functions share.
 pub fn FnCtx.build_cpu(c: FnCtx) -> CpuBuild {
-    CpuBuild { target: c.target, isa: c.simd_isa, attrs: c.target_attrs }
+    CpuBuild { target: c.target, level: c.cpu_level, attrs: c.target_attrs }
 }
 
 pub fn body_reg_ty(c: FnCtx, r: u32) -> u32 { c.f.reg_types[r.to_u64()] }

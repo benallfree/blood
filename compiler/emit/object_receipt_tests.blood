@@ -739,7 +739,7 @@ priv fn ort_table(target: str, flags: Vec<str>) -> EmitFrozenTable fails { compi
         target: target.clone(), emitter: ort_emitter()?, unchecked_bounds: false, recoverable_handles: false,
         rt_mode: compiler.RtMode.Program, rt_bindings: [], rt_callees: [], rt_failures: [], rt_by_name: [],
         callees: [], consts: [], nominals: [], labels: [],
-        simd_isa: compiler.simd_isa_for(llvm_target, flags.view_of()),
+        cpu_level: compiler.cpu_level_for(llvm_target, flags.view_of()),
     }
 }
 

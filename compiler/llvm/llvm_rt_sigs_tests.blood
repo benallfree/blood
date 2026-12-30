@@ -110,8 +110,8 @@ test "attribute set #0 keeps non-leaf frame pointers and writes unwind tables on
 }
 
 test "target_cpu_attr_suffix and unit_attrs_for stamp target-cpu/target-features and omit native" {
-    assert target_cpu_attr_suffix(TargetCpuAttrs {}) == ""
-    assert target_cpu_attr_suffix(TargetCpuAttrs { cpu: "native" }) == ""
+    assert target_cpu_attr_suffix(.X86_64Linux, TargetCpuAttrs {}) == ""
+    assert target_cpu_attr_suffix(.X86_64Linux, TargetCpuAttrs { cpu: "native" }) == ""
     assert unit_attrs_for(UnitUnwind.None, LlvmTarget.Wasm32Unknown, TargetCpuAttrs {}) == UNIT_ATTRS
     assert unit_attrs_for(UnitUnwind.Tables, LlvmTarget.Wasm32Wasi, TargetCpuAttrs {}) == UNIT_ATTRS_UNWIND
     assert unit_attrs_for(UnitUnwind.Foreign, LlvmTarget.Wasm32Unknown, TargetCpuAttrs {}) == UNIT_ATTRS_FOREIGN

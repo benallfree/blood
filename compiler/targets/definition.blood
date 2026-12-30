@@ -159,9 +159,6 @@ pub struct TargetDefinition {
     /// Whether a C caller widens narrow integer and `_Bool` arguments as `c_narrow_int_ext` and
     /// `c_bool_ext` say. Where it may not, the function narrows them itself.
     pub c_callers_extend: bool,
-    /// Whether every CPU the target runs on has Arm's AES, PMULL, SHA-1 and SHA-2 instructions, so a
-    /// program uses them unless the build turns them off.
-    pub arm_crypto_baseline: bool,
     /// The triple clang takes, where it differs from `triple`: macOS names its oldest version there.
     pub clang_triple: Option<str>,
     /// Whether a build can link `std` from an archive made once.

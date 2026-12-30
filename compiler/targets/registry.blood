@@ -59,6 +59,16 @@ pub fn TargetSpec.toolchain(s: TargetSpec) -> blood.drive_core.Toolchain {
     }
 }
 
+/// Every word that `@target_feature` takes. The CPUs with words share the bits of one number.
+pub const TARGET_FEATURE_WORDS: [TargetFeatureWord; 7] = X64_FEATURE_WORDS
+pub const TARGET_FEATURE_ALL_MASK: u16 = X64_FEATURE_BITS
+
+/// Whether `@target_feature` has words for the CPU called `name`.
+pub fn is_target_feature_cpu(name: str) -> bool {
+    for row in TARGET_FEATURE_WORDS { if row.cpu == name { return true } }
+    false
+}
+
 /// The hooks of `s`.
 pub fn TargetSpec.hooks(s: TargetSpec) -> TargetHooks {
     match s {

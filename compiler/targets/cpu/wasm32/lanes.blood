@@ -2,7 +2,7 @@
 namespace compiler;
 
 pub fn wasm32_lane_op(cpu: CpuBuild, shape: LaneShape) -> Option<LaneCode> {
-    if !(cpu.isa is .WasmSimd128) { return .None }
+    if !(wasm32_level(cpu) is .Simd128) { return .None }
     match shape.kind {
         .Swizzle => if shape.width >= 16 { .Some(LaneCode { declare: declare_wasm32_swizzle, write: write_wasm32_swizzle }) } else { .None }
         .Madd => if shape.width == 4 || shape.width == 8 { .Some(LaneCode { declare: declare_wasm32_madd, write: write_wasm32_madd }) } else { .None }

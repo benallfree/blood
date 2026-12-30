@@ -27,15 +27,15 @@ priv fn X64CvttMode.spec(mode: X64CvttMode) -> (u32, str) {
 
 /// Selects the x86-64 `cvttps2dq` intrinsic width for saturating `f32 -> i32`/`u32` vector casts.
 /// Fails closed to `.None` on malformed `attrs`, `+soft-float`,
-/// disabled SSE2, or empty `attrs` paired with `SimdIsa.Generic`.
+/// disabled SSE2, or empty `attrs` paired with [[X64Level]] `Baseline`.
 priv fn x64_cvtt_mode(cpu: CpuBuild, len: u32) -> Option<X64CvttMode> {
     let name = cpu.attrs.cpu.trim()
     let feats = cpu.attrs.features.trim()
     if name == "" && feats == "" {
-        return match fn_simd_isa(cpu.isa, cpu.features) {
-            .X86Avx2 | .X86Avx512Bw => if len >= 8 { .Some(.Avx) } else { .Some(.Sse2) }
-            .X86Ssse3 => .Some(.Sse2)
-            .Generic | .Neon | .NeonCrypto | .WasmSimd128 => .None
+        return match x64_function_level(cpu) {
+            .Avx2 | .Avx512Bw => if len >= 8 { .Some(.Avx) } else { .Some(.Sse2) }
+            .Ssse3 => .Some(.Sse2)
+            .Baseline => .None
         }
     }
     if split_cpu_spec(name).1 is .Some { return .None }

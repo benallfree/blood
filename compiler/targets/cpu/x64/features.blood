@@ -1,6 +1,29 @@
 /// The x86-64 features that `@target_feature` and `cpu_has` name.
 namespace compiler;
 
+pub const TARGET_FEATURE_AVX512_V4: u16 = 1u16
+pub const TARGET_FEATURE_AVX512_VNNI: u16 = 2u16
+pub const TARGET_FEATURE_AVX512_VBMI2: u16 = 4u16
+pub const TARGET_FEATURE_AVX512_BITALG: u16 = 8u16
+pub const TARGET_FEATURE_AVX512_VBMI: u16 = 16u16
+pub const TARGET_FEATURE_AES: u16 = 32u16
+pub const TARGET_FEATURE_VAES: u16 = 64u16
+pub const X64_FEATURE_BITS: u16 = 0x007Fu16
+priv const TARGET_FEATURE_AVX512_MASK: u16 =
+    TARGET_FEATURE_AVX512_V4 | TARGET_FEATURE_AVX512_VNNI | TARGET_FEATURE_AVX512_VBMI2
+        | TARGET_FEATURE_AVX512_BITALG | TARGET_FEATURE_AVX512_VBMI
+
+/// `+evex512` stays on `avx512_v4` for LLVM 18-21 parity (512-bit EVEX lowering on `x86-64-v3`; accepted by LLVM 23).
+pub const X64_FEATURE_WORDS: [TargetFeatureWord; 7] = [
+    TargetFeatureWord { cpu: "x86", bit: TARGET_FEATURE_AVX512_V4, name: "avx512_v4", llvm_features: "+avx512f,+avx512bw,+avx512dq,+avx512cd,+avx512vl,+evex512" },
+    TargetFeatureWord { cpu: "x86", bit: TARGET_FEATURE_AVX512_VNNI, name: "avx512_vnni", llvm_features: "+avx512vnni" },
+    TargetFeatureWord { cpu: "x86", bit: TARGET_FEATURE_AVX512_VBMI2, name: "avx512_vbmi2", llvm_features: "+avx512vbmi2" },
+    TargetFeatureWord { cpu: "x86", bit: TARGET_FEATURE_AVX512_BITALG, name: "avx512_bitalg", llvm_features: "+avx512bitalg" },
+    TargetFeatureWord { cpu: "x86", bit: TARGET_FEATURE_AVX512_VBMI, name: "avx512_vbmi", llvm_features: "+avx512vbmi" },
+    TargetFeatureWord { cpu: "x86", bit: TARGET_FEATURE_AES, name: "aes", llvm_features: "+aes" },
+    TargetFeatureWord { cpu: "x86", bit: TARGET_FEATURE_VAES, name: "vaes", llvm_features: "+vaes" },
+]
+
 pub fn x64_cpu_features() -> CpuFeatureHooks {
     CpuFeatureHooks {
         askable: x64_askable_features, define_query: push_x86_cpu_features_probe,
@@ -11,7 +34,7 @@ pub fn x64_cpu_features() -> CpuFeatureHooks {
 
 /// The feature bits `cpu_has` may ask for.
 /// Starts from the `znver4` baseline so an `x86-64-v3` compile permits runtime probing on wider
-/// CPUs, while `SimdIsa.Generic`, `X86Ssse3`, and `+soft-float` return `0u16`. Optional AVX-512
+/// CPUs, while [[X64Level]] `Baseline` and `Ssse3`, and `+soft-float` return `0u16`. Optional AVX-512
 /// extensions (`-avx512vnni`, `-avx512vbmi2`, `-avx512bitalg`, `-avx512vbmi`) mask off
 /// individually; disabling any v4 baseline bit (`avx512f`, `avx512bw`, `avx512dq`, `avx512cd`,
 /// `avx512vl`), a v4 prerequisite, or `evex512` suppresses only the AVX-512 bits. `aes` requires
@@ -23,7 +46,7 @@ pub fn x64_cpu_features() -> CpuFeatureHooks {
 /// macOS has none of this: it turns AVX-512 on at first use, so asking the CPU before that gets a wrong
 /// answer.
 priv fn x64_askable_features(cpu: CpuBuild) -> u16 {
-    if !(cpu.isa is .X86Avx2 | .X86Avx512Bw) { return 0u16 }
+    if !(x64_level(cpu) is .Avx2 | .Avx512Bw) { return 0u16 }
     let st = eval_x86_crypto_state(
         "znver4",
         parse_cpu_modifiers(cpu.attrs.cpu).view_of(),
@@ -52,11 +75,11 @@ priv fn x64_with_implied_features(features: u16) -> u16 {
     out
 }
 
-/// Comma-joined LLVM feature string for `mask`, in `TARGET_FEATURE_WORDS` order; empty when absent.
+/// Comma-joined LLVM feature string for `mask`, in [[X64_FEATURE_WORDS]] order; empty when absent.
 priv fn x64_feature_llvm_names(mask: u16) -> str {
     if mask == 0u16 { return "" }
     let parts: Vec<str> = []
-    for row in TARGET_FEATURE_WORDS {
+    for row in X64_FEATURE_WORDS {
         if (mask & row.bit) != 0u16 { parts.push(row.llvm_features.clone()) }
     }
     std.text.join(parts, ",")

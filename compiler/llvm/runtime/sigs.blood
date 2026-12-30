@@ -266,12 +266,13 @@ pub fn unit_unwind_words(u: UnitUnwind) -> str {
 }
 
 /// Trailing `"target-cpu"` / `"target-features"` fragment for `attributes #0`, or `""` when empty.
-pub fn target_cpu_attr_suffix(attrs: TargetCpuAttrs) -> str {
+pub fn target_cpu_attr_suffix(target: LlvmTarget, attrs: TargetCpuAttrs) -> str {
+    let llvm_cpu = target_hooks(target).cpu.flags.llvm_cpu
     let raw_cpu = attrs.cpu.trim()
     let raw_feats = attrs.features.trim()
     let out: str = ""
     let (cpu, extra) = if raw_cpu != "" && raw_cpu != "native" {
-        arm_canonical_cpu_with_features(raw_cpu)
+        llvm_cpu(raw_cpu).clone()
     } else {
         ("", "")
     }
@@ -298,12 +299,12 @@ pub fn merge_target_cpu_attrs(attrs: TargetCpuAttrs, extra: str) -> TargetCpuAtt
     TargetCpuAttrs { cpu: attrs.cpu.clone(), features: merged }
 }
 
-/// Builds a deduplicable LLVM attribute-group row (e.g. `#3` or `#4`) that preserves `attrs`'s
-/// `"target-cpu"` (omitting `"native"`) and appends `extra` onto `attrs.features` so LLVM never
+/// Builds a deduplicable LLVM attribute-group row (e.g. `#3` or `#4`) that preserves the build's
+/// `"target-cpu"` (omitting `"native"`) and appends `extra` onto its features so LLVM never
 /// drops negative feature overrides (such as `-avx512f` or `-avx`) on masked native builds.
-/// When `attrs` is empty, emits `attributes <group> = { nounwind "target-features"="<extra>" }\n`.
-pub fn target_feature_attr_row(group: str, extra: str, attrs: TargetCpuAttrs) -> EmitRow {
-    let suffix = target_cpu_attr_suffix(merge_target_cpu_attrs(attrs, extra))
+/// Without CPU settings, emits `attributes <group> = { nounwind "target-features"="<extra>" }\n`.
+pub fn target_feature_attr_row(group: str, extra: str, cpu: CpuBuild) -> EmitRow {
+    let suffix = target_cpu_attr_suffix(cpu.target, merge_target_cpu_attrs(cpu.attrs, extra))
     named_row("attributes ${group}", "attributes ${group} = { nounwind${suffix} }\n")
 }
 
@@ -336,7 +337,7 @@ pub fn unit_stack_probe_attrs(target: LlvmTarget) -> str {
 /// Preserves `unit_attrs(u)` byte-for-byte when both fragments are empty (WebAssembly with empty `attrs`).
 pub fn unit_attrs_for(u: UnitUnwind, target: LlvmTarget, attrs: TargetCpuAttrs) -> str {
     let probe = unit_stack_probe_attrs(target)
-    let suffix = target_cpu_attr_suffix(attrs)
+    let suffix = target_cpu_attr_suffix(target, attrs)
     if probe == "" && suffix == "" { return unit_attrs(u) }
     format_unit_attrs(u, "${probe}${suffix}")
 }

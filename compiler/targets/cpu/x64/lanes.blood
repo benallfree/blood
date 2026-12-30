@@ -2,14 +2,14 @@
 namespace compiler;
 
 pub fn x64_lane_op(cpu: CpuBuild, shape: LaneShape) -> Option<LaneCode> {
-    let level = fn_simd_isa(cpu.isa, cpu.features)
-    let shuffles = level is .X86Ssse3 | .X86Avx2 | .X86Avx512Bw
+    let level = x64_function_level(cpu)
+    let shuffles = level is .Ssse3 | .Avx2 | .Avx512Bw
     let bytes = shape.width * bit_width(shape.scalar) / 8
     match shape.kind {
         .Swizzle => if shuffles && shape.width >= 16 { .Some(LaneCode { declare: declare_x64_swizzle, write: write_x64_swizzle }) } else { .None }
         .Alignr => if shuffles && shape.width == 16 && shape.scalar is .U8 { .Some(LaneCode { declare: declare_x64_shuffle, write: write_x64_alignr }) } else { .None }
         .Madd => if x64_pairs(level, shape.width).is_some() { .Some(LaneCode { declare: declare_x64_pairs, write: write_x64_madd }) } else { .None }
-        .UsDot if (cpu.features & TARGET_FEATURE_AVX512_VNNI) != 0 || target_has_avx512_vnni(cpu.target, cpu.attrs, bytes) =>
+        .UsDot if (cpu.features & TARGET_FEATURE_AVX512_VNNI) != 0 || x64_has_avx512_vnni(cpu.attrs, bytes) =>
             .Some(LaneCode { declare: declare_x64_pairs, write: write_x64_vpdpbusd })
         .UDot | .SDot | .UsDot => if shuffles { .Some(LaneCode { declare: declare_x64_pairs, write: write_x64_dot }) } else { .None }
         .Compress => if x64_has_compress(cpu, shape.scalar, bytes) {
@@ -17,15 +17,15 @@ pub fn x64_lane_op(cpu: CpuBuild, shape: LaneShape) -> Option<LaneCode> {
         } else if shuffles && shape.scalar is .U8 {
             .Some(LaneCode { declare: declare_x64_compress, write: write_x64_table_compress })
         } else { .None }
-        .Fma => if shape.scalar is .F16 && target_has_f16_fma(cpu.target, cpu.attrs, bytes) { .Some(native_fma()) } else { .None }
+        .Fma => if shape.scalar is .F16 && x64_has_f16_fma(cpu.attrs, bytes) { .Some(native_fma()) } else { .None }
         .Movemask => .Some(LaneCode { declare: declare_x64_mask, write: write_x64_mask })
         _ => .None
     }
 }
 
 /// The widest vector up to `w` bytes that one instruction works on.
-priv fn x64_vector_bytes(level: SimdIsa, w: u64) -> u64 {
-    if level is .X86Avx512Bw && w >= 64 { 64 } else if !(level is .X86Ssse3) && w >= 32 { 32 } else { 16 }
+priv fn x64_vector_bytes(level: X64Level, w: u64) -> u64 {
+    if level is .Avx512Bw && w >= 64 { 64 } else if !(level is .Ssse3) && w >= 32 { 32 } else { 16 }
 }
 
 priv fn x64_shuffle_name(bytes: u64) -> str {
@@ -39,7 +39,7 @@ priv fn x64_shuffle_name(bytes: u64) -> str {
 priv const X64_SHUFFLE_16: str = "llvm.x86.ssse3.pshuf.b.128"
 
 priv fn declare_x64_swizzle(cpu: CpuBuild, shape: LaneShape, mut set: Vec<EmitRow>) {
-    let w = x64_vector_bytes(fn_simd_isa(cpu.isa, cpu.features), shape.width)
+    let w = x64_vector_bytes(x64_function_level(cpu), shape.width)
     let shuffle = x64_shuffle_name(w)
     set.push(c_decl("llvm.uadd.sat.v${w}i8", "declare <$w x i8> @llvm.uadd.sat.v${w}i8(<$w x i8>, <$w x i8>) nounwind readnone"))
     set.push(c_decl(shuffle, "declare <$w x i8> @$shuffle(<$w x i8>, <$w x i8>) nounwind readnone"))
@@ -47,7 +47,7 @@ priv fn declare_x64_swizzle(cpu: CpuBuild, shape: LaneShape, mut set: Vec<EmitRo
 
 priv fn write_x64_swizzle(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, d: u32, n: u64, v: [str]) -> str {
     let cpu = ctx.c.cpu()
-    swizzle_in_chunks(mut out, mut fe, ctx, v, x64_vector_bytes(fn_simd_isa(cpu.isa, cpu.features), ctx.w), write_x64_shuffle)
+    swizzle_in_chunks(mut out, mut fe, ctx, v, x64_vector_bytes(x64_function_level(cpu), ctx.w), write_x64_shuffle)
 }
 
 /// `pshufb` only returns 0 for an index with bit 7 set. Adding 112 with saturation sets it for every
@@ -76,17 +76,17 @@ priv fn write_x64_alignr(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, d: u32
 }
 
 /// Widest x86 `pmaddwd` intrinsic and native `i32` output lane count for `out_w` pairwise `i16`
-/// multiply-adds (`out_w` in `{4, 8, 16, 32}`). `X86Avx512Bw` implies `avx512bw` and 512-bit EVEX,
+/// multiply-adds (`out_w` in `{4, 8, 16, 32}`). `Avx512Bw` implies `avx512bw` and 512-bit EVEX,
 /// and `pmaddw.d.512` does not require `avx512vl`.
-priv fn x64_pairs(level: SimdIsa, out_w: u64) -> Option<(str, u64)> {
+priv fn x64_pairs(level: X64Level, out_w: u64) -> Option<(str, u64)> {
     if !(out_w == 4 || out_w == 8 || out_w == 16 || out_w == 32) { return .None }
     match level {
-        .X86Ssse3 => .Some(("llvm.x86.sse2.pmadd.wd", 4))
-        .X86Avx2 => if out_w >= 8 { .Some(("llvm.x86.avx2.pmadd.wd", 8)) } else { .Some(("llvm.x86.sse2.pmadd.wd", 4)) }
-        .X86Avx512Bw => if out_w >= 16 { .Some(("llvm.x86.avx512.pmaddw.d.512", 16)) }
+        .Ssse3 => .Some(("llvm.x86.sse2.pmadd.wd", 4))
+        .Avx2 => if out_w >= 8 { .Some(("llvm.x86.avx2.pmadd.wd", 8)) } else { .Some(("llvm.x86.sse2.pmadd.wd", 4)) }
+        .Avx512Bw => if out_w >= 16 { .Some(("llvm.x86.avx512.pmaddw.d.512", 16)) }
             else if out_w >= 8 { .Some(("llvm.x86.avx2.pmadd.wd", 8)) }
             else { .Some(("llvm.x86.sse2.pmadd.wd", 4)) }
-        .Generic | .Neon | .NeonCrypto | .WasmSimd128 => .None
+        .Baseline => .None
     }
 }
 
@@ -94,20 +94,20 @@ priv fn x64_pairs(level: SimdIsa, out_w: u64) -> Option<(str, u64)> {
 priv fn x64_pair_count(shape: LaneShape) -> u64 { if shape.kind is .Madd { shape.width } else { shape.width * 2 } }
 
 priv fn declare_x64_pairs(cpu: CpuBuild, shape: LaneShape, mut set: Vec<EmitRow>) {
-    let .Some((name, lanes)) = x64_pairs(fn_simd_isa(cpu.isa, cpu.features), x64_pair_count(shape)) else { return }
+    let .Some((name, lanes)) = x64_pairs(x64_function_level(cpu), x64_pair_count(shape)) else { return }
     push_madd_decl(mut set, name, lanes)
 }
 
 priv fn write_x64_madd(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, d: u32, n: u64, v: [str]) -> str {
     let cpu = ctx.c.cpu()
-    let .Some(pairs) = x64_pairs(fn_simd_isa(cpu.isa, cpu.features), ctx.w) else { return "" }
+    let .Some(pairs) = x64_pairs(x64_function_level(cpu), ctx.w) else { return "" }
     emit_lane_madd_chunks(mut out, fe, n, "lmadd", pairs, ctx.w, v[0], v[1])
     "%lmadd_r_$n"
 }
 
 priv fn write_x64_dot(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, d: u32, n: u64, v: [str]) -> str {
     let cpu = ctx.c.cpu()
-    lane_dot_by_widening(mut out, fe, ctx, n, v, x64_pairs(fn_simd_isa(cpu.isa, cpu.features), ctx.w * 2))
+    lane_dot_by_widening(mut out, fe, ctx, n, v, x64_pairs(x64_function_level(cpu), ctx.w * 2))
 }
 
 priv fn write_x64_vpdpbusd(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, d: u32, n: u64, v: [str]) -> str {
@@ -124,15 +124,15 @@ priv fn write_x64_vpdpbusd(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, d: u
 /// Whether `vpcompress` works on a vector of `bytes` bytes in this function.
 priv fn x64_has_compress(cpu: CpuBuild, scalar: BirScalar, bytes: u64) -> bool {
     if scalar is .U8 {
-        (cpu.features & TARGET_FEATURE_AVX512_VBMI2) != 0 || target_has_avx512_vbmi2(cpu.target, cpu.attrs, bytes)
+        (cpu.features & TARGET_FEATURE_AVX512_VBMI2) != 0 || x64_has_avx512_vbmi2(cpu.attrs, bytes)
     } else {
-        (cpu.features & TARGET_FEATURE_AVX512_V4) != 0 || target_has_avx512f(cpu.target, cpu.attrs, bytes)
+        (cpu.features & TARGET_FEATURE_AVX512_V4) != 0 || x64_has_avx512f(cpu.attrs, bytes)
     }
 }
 
 /// `vpcompress` is declared where it is used, so this only has what a build without it calls.
 priv fn declare_x64_compress(cpu: CpuBuild, shape: LaneShape, mut set: Vec<EmitRow>) {
-    if shape.scalar is .U8 && !(fn_simd_isa(cpu.isa, cpu.features) is .Generic) { declare_compress_by_table(mut set, X64_SHUFFLE_16) }
+    if shape.scalar is .U8 && !(x64_function_level(cpu) is .Baseline) { declare_compress_by_table(mut set, X64_SHUFFLE_16) }
     else { declare_compress_by_scan(mut set) }
 }
 
@@ -161,7 +161,7 @@ priv fn write_x64_mask(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, d: u32, 
     let w = ctx.w
     let dreg = reg_ssa(fe, d)
     let cpu = ctx.c.cpu()
-    let native_w: u64 = match fn_simd_isa(cpu.isa, cpu.features) { .X86Avx512Bw => 64, .X86Avx2 => 32, _ => 16 }
+    let native_w: u64 = match x64_function_level(cpu) { .Avx512Bw => 64, .Avx2 => 32, _ => 16 }
     let hides = !(movemask_analyze(mut fe, ctx.c.f, d, w, .ScanOnly) is .ScanOnly)
     let raw_dst = if hides { ir_id("%lmm_raw_", n) } else { dreg.clone() }
     mask_by_bitcast(mut out, fe, w, n, v[0], native_w, raw_dst)

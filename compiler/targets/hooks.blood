@@ -241,8 +241,10 @@ pub struct BitPermuteInstructions {
     pub write: fn(mut str, FnEmitter, BirBinOp, u64, str, str, str) -> ()
 }
 
+/// A word that `@target_feature` takes after the name of a CPU, such as `x86: "aes"`.
+pub struct TargetFeatureWord { cpu: str, bit: u16, name: str, llvm_features: str }
+
 /// The features that `@target_feature` and `cpu_has` name, as bits.
-@derive(Copy)
 pub struct CpuFeatureHooks {
     /// The features a program may ask the CPU for. A build that turns a feature off leaves it out.
     pub askable: fn(CpuBuild) -> u16
@@ -254,6 +256,30 @@ pub struct CpuFeatureHooks {
     pub llvm_names: fn(u16) -> str
     /// Other LLVM attributes for a function with these features, each after a space.
     pub llvm_attributes: fn(u16) -> str
+}
+
+/// How a CPU reads the flags for the C compiler, which choose the CPUs that a build is for, and the
+/// `BLOOD_CPU` override.
+pub struct CpuFlagHooks {
+    /// The vector instructions that the flags guarantee.
+    pub level: fn([str]) -> CpuLevel
+    /// LLVM's name for the CPU when no flag names one.
+    pub default_cpu: fn(LlvmTarget) -> str
+    /// LLVM's name for the CPU that a flag names, or `None` when the flag names none. It also gets the
+    /// default CPU, which an empty name and `native` stand for.
+    pub named_cpu: fn(str, str) -> Option<str>
+    /// LLVM's features for the flags, separated by commas.
+    pub features: fn([str]) -> str
+    /// The name every supported LLVM version has for a CPU, and the features that name leaves out.
+    pub llvm_cpu: fn(str) -> (str, str)
+    /// Whether an override, which may be meant for the host's CPU, is one for this CPU.
+    pub accepts_override: fn(str) -> bool
+    /// The start of the flag for an override without one, such as `-march=`.
+    pub override_flag: str
+    /// The C compiler's name for this CPU without extensions. Clang takes no `-march=generic` for x86-64.
+    pub baseline_cpu: str
+    /// The flag that picks the host's CPU, where the C compiler can tell what that is.
+    pub native_flag: Option<str>
 }
 
 /// What the code of one CPU does its own way. An operation is `None` when the build's CPU settings
@@ -274,6 +300,7 @@ pub struct CpuHooks {
     pub crc32c: fn(CpuBuild) -> Option<Crc32cInstruction>
     pub bit_permute: fn(CpuBuild) -> Option<BitPermuteInstructions>
     pub features: CpuFeatureHooks
+    pub flags: CpuFlagHooks
 }
 
 pub struct TargetHooks {
@@ -370,7 +397,7 @@ pub fn software_cpu_hooks() -> CpuHooks {
         spin_hint: no_spin_hint, sha1: no_routine, sha256: no_routine, sha512: no_routine,
         crc32: no_routine, aes_ctr: no_routine, ghash: no_ghash_routine, clmul: no_clmul_instructions,
         lane_op: no_lane_code, f32_to_int: no_float_to_int_code, crc32c: no_crc32c_instruction,
-        bit_permute: no_bit_permute_instructions, features: no_cpu_features(),
+        bit_permute: no_bit_permute_instructions, features: no_cpu_features(), flags: plain_cpu_flags(),
     }
 }
 
@@ -398,6 +425,39 @@ priv fn no_askable_features(cpu: CpuBuild) -> u16 { 0 }
 priv fn no_feature_query(mut traps: TrapSiteTable) {}
 priv fn same_features(features: u16) -> u16 { features }
 priv fn no_feature_text(features: u16) -> str { "" }
+
+/// For a CPU without flags of its own.
+pub fn plain_cpu_flags() -> CpuFlagHooks {
+    CpuFlagHooks {
+        level: baseline_level_for_flags, default_cpu: generic_cpu, named_cpu: plain_named_cpu,
+        features: no_driver_features, llvm_cpu: same_llvm_cpu, accepts_override: no_override,
+        override_flag: "-mcpu=", baseline_cpu: "generic", native_flag: .None,
+    }
+}
+
+priv fn baseline_level_for_flags(flags: [str]) -> CpuLevel { BASELINE_LEVEL }
+priv fn generic_cpu(target: LlvmTarget) -> str { "generic" }
+priv fn no_driver_features(flags: [str]) -> str { "" }
+priv fn no_override(override: str) -> bool { false }
+
+/// LLVM's name for the CPU is the one that Clang takes.
+pub fn same_llvm_cpu(cpu: str) -> (str, str) { (cpu.clone(), "") }
+
+/// The CPU after `-march=` or `-mcpu=`.
+pub fn plain_named_cpu(flag: str, default_cpu: str) -> Option<str> {
+    let from: u64 = if flag.starts_with("-march=") && !flag.contains("+") { 7 } else if flag.starts_with("-mcpu=") { 6 } else { return .None }
+    let name = flag[from..flag.len()].trim()
+    .Some(if name == "" || std.text.eq_ignore_ascii_case(name, "native") { default_cpu.clone() } else { name })
+}
+
+/// The vector instructions that `flags` guarantee on `target`. Each CPU reads `-march=<spec>`,
+/// `-mcpu=<spec>`, `-m<feat>`/`-mno-<feat>`, `-mgeneral-regs-only` and `-target-feature <list>` as far
+/// as it has them. Driver flags apply before `-target-feature` lists, as in Clang's cc1, and
+/// [[step_cc_flag]] skips flags that take an operand.
+pub fn cpu_level_for(target: LlvmTarget, flags: [str]) -> CpuLevel {
+    let level = target_hooks(target).cpu.flags.level
+    level(flags)
+}
 
 /// The features a program built for `cpu` may ask the CPU for while it runs.
 pub fn askable_features(cpu: CpuBuild) -> u16 {

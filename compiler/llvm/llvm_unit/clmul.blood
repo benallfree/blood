@@ -324,7 +324,7 @@ priv fn resolve_clmul_unit_decision(
     let clmul = input.clmul
     if clmul.self_mode is .Disabled { return ClmulUnitDecision {} }
     if !input.optimized || input.monotonic_contracts { return ClmulUnitDecision {} }
-    let copies = clmul_copies(CpuBuild { target, isa: input.simd_isa, attrs: input.target_attrs })
+    let copies = clmul_copies(CpuBuild { target, level: input.cpu_level, attrs: input.target_attrs })
     if copies.is_none() { return ClmulUnitDecision {} }
     let all_twins: Vec<u32> = []
     let emit_leaf_twins: Vec<u32> = []
@@ -391,7 +391,7 @@ priv fn emit_clmul_twin_copy(
             ownership: ownership.clone(), strings: move strs,
             recoverable_handles: bc.recoverable_handles,
             never_static: bc.never_static.clone(),
-            simd_isa: bc.simd_isa, rt_mode: bc.rt_mode,
+            cpu_level: bc.cpu_level, rt_mode: bc.rt_mode,
             target_attrs: bc.target_attrs.clone(),
             monotonic_contracts: bc.monotonic_contracts,
             hoist_buf_grow: bc.hoist_buf_grow,

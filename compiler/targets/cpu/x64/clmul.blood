@@ -4,7 +4,7 @@ namespace compiler;
 
 pub fn x64_clmul(cpu: CpuBuild) -> Option<ClmulInstructions> {
     if !eval_x86_crypto(cpu.attrs).clmul { return .None }
-    if target_has_pclmul(cpu.target, cpu.attrs) { return .Some(.InPlace { write: write_pclmul }) }
+    if x64_has_pclmul(cpu.attrs) { return .Some(.InPlace { write: write_pclmul }) }
     let routine = CpuRoutine { function: "@__blood_clmul_u64_x86", asks_cpu: false, declare: no_declarations, define: define_clmul_x86 }
     .Some(.Call {
         routine,
@@ -33,7 +33,7 @@ priv fn write_pclmul(mut out: str, mut fe: FnEmitter, l: str, r: str, d: str) {
 /// a caller compiled without `+pclmul`.
 priv fn define_clmul_x86(cpu: CpuBuild, mut traps: TrapSiteTable) {
     push_x86_pclmul_decl(mut traps)
-    traps.sites.push(target_feature_attr_row("#3", "+pclmul", cpu.attrs))
+    traps.sites.push(target_feature_attr_row("#3", "+pclmul", cpu))
     push_x86_has_pclmul(mut traps)
     traps.allocs.push(text_def_row("@__blood_clmul_u64_pclmul", clmul_u64_pclmul_ir(), true))
     traps.allocs.push(clmul_software_row())

@@ -3,7 +3,7 @@ namespace compiler;
 
 pub fn arm64_aes_ctr(cpu: CpuBuild) -> Option<CpuRoutine> {
     if !eval_arm_crypto(cpu.attrs).aes { return .None }
-    if cpu.isa is .NeonCrypto {
+    if arm64_level(cpu) is .NeonCrypto {
         return .Some(CpuRoutine { function: "@__blood_aes_ctr_arm", asks_cpu: false, declare: declare_aes_arm, define: define_aes_arm })
     }
     if target_arm_feature(cpu.target, .Aes).is_none() { return .None }
@@ -12,7 +12,7 @@ pub fn arm64_aes_ctr(cpu: CpuBuild) -> Option<CpuRoutine> {
 
 pub fn arm64_ghash(cpu: CpuBuild) -> Option<GhashRoutine> {
     if !eval_arm_crypto(cpu.attrs).clmul { return .None }
-    if cpu.isa is .NeonCrypto {
+    if arm64_level(cpu) is .NeonCrypto {
         let key = CpuRoutine { function: "@__blood_ghash_arm", asks_cpu: false, declare: no_declarations, define: define_ghash_arm }
         return .Some(GhashRoutine { key, powers: "@__blood_ghash_pows_arm" })
     }
@@ -31,7 +31,7 @@ priv fn declare_aes_arm_probed(cpu: CpuBuild, mut set: Vec<EmitRow>) {
 priv fn define_aes_arm(cpu: CpuBuild, mut traps: TrapSiteTable) {
     traps.sites.push(c_decl("llvm.aarch64.crypto.aese", "declare <16 x i8> @llvm.aarch64.crypto.aese(<16 x i8>, <16 x i8>) nounwind readnone"))
     traps.sites.push(c_decl("llvm.aarch64.crypto.aesmc", "declare <16 x i8> @llvm.aarch64.crypto.aesmc(<16 x i8>) nounwind readnone"))
-    traps.sites.push(target_feature_attr_row("#3", "+aes", cpu.attrs))
+    traps.sites.push(target_feature_attr_row("#3", "+aes", cpu))
     traps.allocs.push(text_def_row("@__blood_aes_ctr_mk_arm", aes_make_ctr_ir("@__blood_aes_ctr_mk_arm", "#3"), true))
     traps.allocs.push(text_def_row("@__blood_aes_ctr_arm", aes_ctr_arm_ir(), true))
 }
@@ -45,7 +45,7 @@ priv fn define_aes_arm_probed(cpu: CpuBuild, mut traps: TrapSiteTable) {
 }
 
 priv fn define_ghash_arm(cpu: CpuBuild, mut traps: TrapSiteTable) {
-    push_pmull_decls(cpu.attrs, mut traps)
+    push_pmull_decls(cpu, mut traps)
     traps.allocs.push(text_def_row("@__blood_crc32_arm_clmul", crc32_arm_clmul_ir(), true))
     push_ghash_common_helpers("@__blood_ghash_arm", "@__blood_ghash_pows_arm", "@__blood_crc32_arm_clmul", true, mut traps)
 }

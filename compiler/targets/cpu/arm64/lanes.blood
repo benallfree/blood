@@ -2,12 +2,12 @@
 namespace compiler;
 
 pub fn arm64_lane_op(cpu: CpuBuild, shape: LaneShape) -> Option<LaneCode> {
-    let neon = cpu.isa is .Neon | .NeonCrypto
+    let neon = arm64_level(cpu) is .Neon | .NeonCrypto
     match shape.kind {
         .Swizzle => if neon && shape.width >= 16 { .Some(LaneCode { declare: declare_arm64_table, write: write_arm64_swizzle }) } else { .None }
-        .UDot | .SDot => if target_has_dotprod(cpu.target, cpu.attrs) { .Some(LaneCode { declare: declare_arm64_dot, write: write_arm64_dot }) } else { .None }
+        .UDot | .SDot => if arm64_has_dotprod(cpu.attrs) { .Some(LaneCode { declare: declare_arm64_dot, write: write_arm64_dot }) } else { .None }
         .Compress => if neon && shape.scalar is .U8 { .Some(LaneCode { declare: declare_arm64_compress, write: write_arm64_compress }) } else { .None }
-        .Fma => if shape.scalar is .F16 && target_has_f16_fma(cpu.target, cpu.attrs, shape.width * 2) { .Some(native_fma()) } else { .None }
+        .Fma => if shape.scalar is .F16 && arm64_has_f16_fma(cpu.attrs) { .Some(native_fma()) } else { .None }
         .Movemask => if neon && (shape.width == 16 || shape.width == 32 || shape.width == 64) { .Some(LaneCode { declare: declare_neon_mask, write: write_neon_mask }) } else { .None }
         _ => .None
     }

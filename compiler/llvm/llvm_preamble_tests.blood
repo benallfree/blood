@@ -1489,27 +1489,27 @@ test "AArch64 crypto probes emit nonlazybind getauxval on Linux only and dedupli
         let merged: Vec<EmitRow> = []
 
         let sha256_rows: Vec<EmitRow> = []
-        push_sha256_decls(CpuBuild { target: target, isa: .Neon, attrs: no_attrs }, mut sha256_rows)
+        push_sha256_decls(CpuBuild { target: target, level: Arm64Level.Neon.level(), attrs: no_attrs }, mut sha256_rows)
         record_getauxval_probe(mut merged, move sha256_rows, want_text)
 
         let clmul_rows: Vec<EmitRow> = []
-        push_clmul_u64_decls(CpuBuild { target: target, isa: .Neon, attrs: no_attrs }, mut clmul_rows)
+        push_clmul_u64_decls(CpuBuild { target: target, level: Arm64Level.Neon.level(), attrs: no_attrs }, mut clmul_rows)
         record_getauxval_probe(mut merged, move clmul_rows, want_text)
 
         let aes_rows: Vec<EmitRow> = []
-        push_aes_gcm_decls(CpuBuild { target: target, isa: .Neon, attrs: no_attrs }, .AesCtr, mut aes_rows)
+        push_aes_gcm_decls(CpuBuild { target: target, level: Arm64Level.Neon.level(), attrs: no_attrs }, .AesCtr, mut aes_rows)
         record_getauxval_probe(mut merged, move aes_rows, want_text)
 
         let crc32_rows: Vec<EmitRow> = []
-        push_crc32_ieee_decls(CpuBuild { target: target, isa: .Neon, attrs: no_attrs }, mut crc32_rows)
+        push_crc32_ieee_decls(CpuBuild { target: target, level: Arm64Level.Neon.level(), attrs: no_attrs }, mut crc32_rows)
         record_getauxval_probe(mut merged, move crc32_rows, want_text)
 
         let sha1_rows: Vec<EmitRow> = []
-        push_sha1_decls(CpuBuild { target: target, isa: .Neon, attrs: no_attrs }, mut sha1_rows)
+        push_sha1_decls(CpuBuild { target: target, level: Arm64Level.Neon.level(), attrs: no_attrs }, mut sha1_rows)
         record_getauxval_probe(mut merged, move sha1_rows, want_text)
 
         let sha512_rows: Vec<EmitRow> = []
-        push_sha512_decls(CpuBuild { target: target, isa: .Neon, attrs: no_attrs }, mut sha512_rows)
+        push_sha512_decls(CpuBuild { target: target, level: Arm64Level.Neon.level(), attrs: no_attrs }, mut sha512_rows)
         record_getauxval_probe(mut merged, move sha512_rows, want_text)
 
         sort_and_dedup(mut merged)?

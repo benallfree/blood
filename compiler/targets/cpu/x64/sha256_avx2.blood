@@ -1,6 +1,6 @@
 /// Double-buffered 8-block `<8 x i32>` (plus 4-block `<4 x i32>` tail for `4..=7` blocks) AVX2
-/// FIPS 180-4 SHA-256 compressor for x86-64 builds targeting `SimdIsa.X86Avx2` or
-/// `SimdIsa.X86Avx512Bw` when runtime CPUID reports no SHA-NI.
+/// FIPS 180-4 SHA-256 compressor for x86-64 builds targeting [[X64Level]] `Avx2` or
+/// `Avx512Bw` when runtime CPUID reports no SHA-NI.
 ///
 /// Mirrors `std.crypto.sha512_compress_quads` at 8-lane width:
 /// - `@__blood_sha256_avx2` allocates three 2048-byte stack schedule buffers (`%w`, `%wk0`, `%wk1`,

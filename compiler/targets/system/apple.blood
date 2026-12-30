@@ -153,7 +153,7 @@ pub fn apple_hooks() -> TargetHooks {
         thread_exit: .Some(ThreadExitHooks {
             globals: apple_thread_exit_globals, attach: apple_thread_exit_attach, after_flush: apple_thread_exit_after_flush,
         }),
-        arm_feature: no_arm_feature, cpu: CpuHooks { sha1: arm64_sha1_always, ..arm64_cpu_hooks() }, futex_wake_all: apple_futex_wake_all,
+        arm_feature: no_arm_feature, cpu: apple_arm64_cpu_hooks(), futex_wake_all: apple_futex_wake_all,
         freestanding_runtime: .None, crash_runtime: apple_crash_runtime, chip_startup: .None,
     }
 }
@@ -163,4 +163,11 @@ pub fn macos_x64_hooks() -> TargetHooks {
     // macOS turns AVX-512 on at first use, so a program that asks the CPU earlier gets a wrong answer.
     cpu.features = no_cpu_features()
     TargetHooks { c_symbol_alias: macos_x64_c_symbol_alias, cpu, ..apple_hooks() }
+}
+
+priv fn apple_arm64_cpu_hooks() -> CpuHooks {
+    CpuHooks {
+        sha1: arm64_sha1_always, flags: CpuFlagHooks { level: apple_arm64_level_for_flags, ..arm64_cpu_flags() },
+        ..arm64_cpu_hooks()
+    }
 }

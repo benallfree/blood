@@ -419,7 +419,7 @@ priv fn write_unit_runtime(rt: RtInput, image: CrashImage) -> str fails { BodyGa
     if target_hooks(target).weak_c_library is .Some(write) {
         write(mut out)
         // Match `wasm_rt_ir`: tag #0/#1 with `"no-builtins"` so weak libc/math fallbacks cannot lower into self-calls.
-        let suffix = target_cpu_attr_suffix(rt.target_attrs)
+        let suffix = target_cpu_attr_suffix(target, rt.target_attrs)
         out.push("\nattributes #0 = { nounwind \"no-builtins\" ${UNIT_ATTR_BODY}${suffix} }\nattributes #1 = { cold noreturn nounwind \"no-builtins\" }\n")
     } else {
         if target_hooks(target).compiler_builtins is .Some(write) { write(mut out, target) }

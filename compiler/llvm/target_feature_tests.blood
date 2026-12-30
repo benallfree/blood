@@ -11,10 +11,10 @@ priv fn tf_simple_wire(target: str, sym_id: u64) -> BirWire {
     BirWire { target: target.clone(), entry_abi: EntryAbi.Program, arena_capacity_bytes: 65536, unchecked_bounds: false, module: m, library: Option<AbiPlan>.None }
 }
 
-priv fn tf_simple_unit(target: str, attrs: TargetCpuAttrs, isa: SimdIsa, features: u16, sym_id: u64) -> UnitInput fails { Malformed, BodyGap } {
+priv fn tf_simple_unit(target: str, attrs: TargetCpuAttrs, isa: CpuLevel, features: u16, sym_id: u64) -> UnitInput fails { Malformed, BodyGap } {
     let u = ir_probe_unit(tf_simple_wire(target, sym_id), [])?
     u.target_attrs = attrs.clone()
-    u.simd_isa = isa
+    u.cpu_level = isa
     u.function.target_features = features
     u
 }
@@ -227,37 +227,37 @@ priv fn tf_asm_fn(asm: str, sym: str) -> str {
     out
 }
 
-test "x86_target_feature_effective, x86_target_feature_llvm_str, and fn_simd_isa fold allowed masks" {
+test "function_features, x64_feature_llvm_names, and x64_function_level fold allowed masks" {
     let lx = LlvmTarget.X86_64Linux
     let v3 = TargetCpuAttrs { cpu: "x86-64-v3", features: "" }
-    let avx2 = SimdIsa.X86Avx2
-    assert function_features(CpuBuild { target: lx, isa: avx2, attrs: v3 }, 1u16) == 1u16
-    assert function_features(CpuBuild { target: lx, isa: avx2, attrs: v3 }, 2u16) == 3u16
-    assert function_features(CpuBuild { target: lx, isa: avx2, attrs: v3 }, 15u16) == 15u16
-    assert function_features(CpuBuild { target: lx, isa: avx2, attrs: v3 }, TARGET_FEATURE_AVX512_VBMI) == 17u16
-    assert function_features(CpuBuild { target: lx, isa: avx2, attrs: v3 }, TARGET_FEATURE_AES) == 32u16
-    assert function_features(CpuBuild { target: lx, isa: avx2, attrs: v3 }, TARGET_FEATURE_VAES) == 96u16
-    assert function_features(CpuBuild { target: lx, isa: avx2, attrs: v3 }, TARGET_FEATURE_AVX512_V4 | TARGET_FEATURE_VAES) == 97u16
-    assert function_features(CpuBuild { target: lx, isa: avx2, attrs: v3 }, 0x007Fu16) == 0x007Fu16
-    assert function_features(CpuBuild { target: lx, isa: avx2, attrs: v3 }, 0u16) == 0u16
-    assert function_features(CpuBuild { target: lx, isa: avx2, attrs: v3 }, 0x80u16) == 0u16
+    let avx2 = X64Level.Avx2.level()
+    assert function_features(CpuBuild { target: lx, level: avx2, attrs: v3 }, 1u16) == 1u16
+    assert function_features(CpuBuild { target: lx, level: avx2, attrs: v3 }, 2u16) == 3u16
+    assert function_features(CpuBuild { target: lx, level: avx2, attrs: v3 }, 15u16) == 15u16
+    assert function_features(CpuBuild { target: lx, level: avx2, attrs: v3 }, TARGET_FEATURE_AVX512_VBMI) == 17u16
+    assert function_features(CpuBuild { target: lx, level: avx2, attrs: v3 }, TARGET_FEATURE_AES) == 32u16
+    assert function_features(CpuBuild { target: lx, level: avx2, attrs: v3 }, TARGET_FEATURE_VAES) == 96u16
+    assert function_features(CpuBuild { target: lx, level: avx2, attrs: v3 }, TARGET_FEATURE_AVX512_V4 | TARGET_FEATURE_VAES) == 97u16
+    assert function_features(CpuBuild { target: lx, level: avx2, attrs: v3 }, 0x007Fu16) == 0x007Fu16
+    assert function_features(CpuBuild { target: lx, level: avx2, attrs: v3 }, 0u16) == 0u16
+    assert function_features(CpuBuild { target: lx, level: avx2, attrs: v3 }, 0x80u16) == 0u16
 
     let no_vnni = TargetCpuAttrs { cpu: "x86-64-v3", features: "-avx512vnni" }
-    assert function_features(CpuBuild { target: lx, isa: avx2, attrs: no_vnni }, 2u16) == 0u16
-    assert function_features(CpuBuild { target: lx, isa: avx2, attrs: no_vnni }, 3u16) == 0u16
-    assert function_features(CpuBuild { target: lx, isa: avx2, attrs: no_vnni }, 1u16) == 1u16
-    assert function_features(CpuBuild { target: lx, isa: avx2, attrs: no_vnni }, 5u16) == 5u16
+    assert function_features(CpuBuild { target: lx, level: avx2, attrs: no_vnni }, 2u16) == 0u16
+    assert function_features(CpuBuild { target: lx, level: avx2, attrs: no_vnni }, 3u16) == 0u16
+    assert function_features(CpuBuild { target: lx, level: avx2, attrs: no_vnni }, 1u16) == 1u16
+    assert function_features(CpuBuild { target: lx, level: avx2, attrs: no_vnni }, 5u16) == 5u16
     let no_aes = TargetCpuAttrs { cpu: "x86-64-v3", features: "-aes" }
-    assert function_features(CpuBuild { target: lx, isa: avx2, attrs: no_aes }, TARGET_FEATURE_AES) == 0u16
-    assert function_features(CpuBuild { target: lx, isa: avx2, attrs: no_aes }, TARGET_FEATURE_VAES) == 0u16
-    assert function_features(CpuBuild { target: lx, isa: avx2, attrs: no_aes }, TARGET_FEATURE_AVX512_VBMI) == 17u16
+    assert function_features(CpuBuild { target: lx, level: avx2, attrs: no_aes }, TARGET_FEATURE_AES) == 0u16
+    assert function_features(CpuBuild { target: lx, level: avx2, attrs: no_aes }, TARGET_FEATURE_VAES) == 0u16
+    assert function_features(CpuBuild { target: lx, level: avx2, attrs: no_aes }, TARGET_FEATURE_AVX512_VBMI) == 17u16
     let no_vaes = TargetCpuAttrs { cpu: "x86-64-v3", features: "-vaes" }
-    assert function_features(CpuBuild { target: lx, isa: avx2, attrs: no_vaes }, TARGET_FEATURE_AES) == 32u16
-    assert function_features(CpuBuild { target: lx, isa: avx2, attrs: no_vaes }, TARGET_FEATURE_VAES) == 0u16
+    assert function_features(CpuBuild { target: lx, level: avx2, attrs: no_vaes }, TARGET_FEATURE_AES) == 32u16
+    assert function_features(CpuBuild { target: lx, level: avx2, attrs: no_vaes }, TARGET_FEATURE_VAES) == 0u16
     let no_v4 = TargetCpuAttrs { cpu: "x86-64-v3", features: "-avx512f" }
-    assert function_features(CpuBuild { target: lx, isa: avx2, attrs: no_v4 }, TARGET_FEATURE_AES) == 32u16
-    assert function_features(CpuBuild { target: lx, isa: avx2, attrs: no_v4 }, TARGET_FEATURE_VAES) == 96u16
-    assert function_features(CpuBuild { target: lx, isa: avx2, attrs: no_v4 }, TARGET_FEATURE_AVX512_V4 | TARGET_FEATURE_VAES) == 0u16
+    assert function_features(CpuBuild { target: lx, level: avx2, attrs: no_v4 }, TARGET_FEATURE_AES) == 32u16
+    assert function_features(CpuBuild { target: lx, level: avx2, attrs: no_v4 }, TARGET_FEATURE_VAES) == 96u16
+    assert function_features(CpuBuild { target: lx, level: avx2, attrs: no_v4 }, TARGET_FEATURE_AVX512_V4 | TARGET_FEATURE_VAES) == 0u16
 
     let blocking: Vec<TargetCpuAttrs> = [
         TargetCpuAttrs { cpu: "x86-64-v3", features: "-avx512f" },
@@ -266,46 +266,46 @@ test "x86_target_feature_effective, x86_target_feature_llvm_str, and fn_simd_isa
     ]
     for attrs in blocking {
         for mask in [1u16, 2u16, 3u16, 5u16, 15u16, 16u16] {
-            assert function_features(CpuBuild { target: lx, isa: avx2, attrs: attrs }, mask) == 0u16
+            assert function_features(CpuBuild { target: lx, level: avx2, attrs: attrs }, mask) == 0u16
         }
     }
 
-    for isa in [SimdIsa.Generic, SimdIsa.X86Ssse3] {
+    for isa in [BASELINE_LEVEL, X64Level.Ssse3.level()] {
         for mask in [1u16, 2u16, 3u16, 5u16, 15u16, 16u16, 32u16, 64u16] {
-            assert function_features(CpuBuild { target: lx, isa: isa, attrs: v3 }, mask) == 0u16
+            assert function_features(CpuBuild { target: lx, level: isa, attrs: v3 }, mask) == 0u16
         }
     }
     let arm = TargetCpuAttrs { cpu: "generic", features: "" }
-    assert function_features(CpuBuild { target: LlvmTarget.Aarch64Linux, isa: SimdIsa.Neon, attrs: arm }, 1u16) == 0u16
-    assert function_features(CpuBuild { target: LlvmTarget.Aarch64Linux, isa: SimdIsa.Neon, attrs: arm }, 3u16) == 0u16
-    assert function_features(CpuBuild { target: LlvmTarget.Aarch64Linux, isa: SimdIsa.Neon, attrs: arm }, 32u16) == 0u16
-    assert function_features(CpuBuild { target: LlvmTarget.Wasm32Unknown, isa: SimdIsa.WasmSimd128, attrs: arm }, 1u16) == 0u16
-    assert function_features(CpuBuild { target: LlvmTarget.Wasm32Unknown, isa: SimdIsa.WasmSimd128, attrs: TargetCpuAttrs { cpu: "generic", features: "" } }, 3u16) == 0u16
+    assert function_features(CpuBuild { target: LlvmTarget.Aarch64Linux, level: Arm64Level.Neon.level(), attrs: arm }, 1u16) == 0u16
+    assert function_features(CpuBuild { target: LlvmTarget.Aarch64Linux, level: Arm64Level.Neon.level(), attrs: arm }, 3u16) == 0u16
+    assert function_features(CpuBuild { target: LlvmTarget.Aarch64Linux, level: Arm64Level.Neon.level(), attrs: arm }, 32u16) == 0u16
+    assert function_features(CpuBuild { target: LlvmTarget.Wasm32Unknown, level: Wasm32Level.Simd128.level(), attrs: arm }, 1u16) == 0u16
+    assert function_features(CpuBuild { target: LlvmTarget.Wasm32Unknown, level: Wasm32Level.Simd128.level(), attrs: TargetCpuAttrs { cpu: "generic", features: "" } }, 3u16) == 0u16
 
     assert x64_feature_llvm_names(0u16) == ""
     assert x64_feature_llvm_names(3u16) == "+avx512f,+avx512bw,+avx512dq,+avx512cd,+avx512vl,+evex512,+avx512vnni"
     assert x64_feature_llvm_names(17u16) == "+avx512f,+avx512bw,+avx512dq,+avx512cd,+avx512vl,+evex512,+avx512vbmi"
     assert x64_feature_llvm_names(32u16) == "+aes"
     assert x64_feature_llvm_names(96u16) == "+aes,+vaes"
-    assert fn_simd_isa(SimdIsa.X86Avx2, 0u16) == SimdIsa.X86Avx2
-    assert fn_simd_isa(SimdIsa.X86Avx2, 1u16) == SimdIsa.X86Avx512Bw
-    assert fn_simd_isa(SimdIsa.X86Avx2, 2u16) == SimdIsa.X86Avx512Bw
-    assert fn_simd_isa(SimdIsa.X86Avx2, TARGET_FEATURE_AVX512_VBMI) == SimdIsa.X86Avx512Bw
-    assert fn_simd_isa(SimdIsa.X86Avx2, 17u16) == SimdIsa.X86Avx512Bw
-    assert fn_simd_isa(SimdIsa.X86Avx2, TARGET_FEATURE_AES | TARGET_FEATURE_AVX512_V4) == SimdIsa.X86Avx512Bw
-    assert fn_simd_isa(SimdIsa.X86Avx2, TARGET_FEATURE_AES) == SimdIsa.X86Avx2
-    assert fn_simd_isa(SimdIsa.X86Avx2, TARGET_FEATURE_VAES) == SimdIsa.X86Avx2
-    assert fn_simd_isa(SimdIsa.X86Avx2, TARGET_FEATURE_AES | TARGET_FEATURE_VAES) == SimdIsa.X86Avx2
-    assert fn_simd_isa(SimdIsa.Generic, 3u16) == SimdIsa.X86Avx512Bw
-    assert fn_simd_isa(SimdIsa.Neon, 0u16) == SimdIsa.Neon
-    assert fn_simd_isa(SimdIsa.X86Ssse3, 0u16) == SimdIsa.X86Ssse3
+    let no_cpu = TargetCpuAttrs {}
+    assert x64_function_level(CpuBuild { target: .X86_64Linux, level: X64Level.Avx2.level(), attrs: no_cpu, features: 0u16 }) == X64Level.Avx2
+    assert x64_function_level(CpuBuild { target: .X86_64Linux, level: X64Level.Avx2.level(), attrs: no_cpu, features: 1u16 }) == X64Level.Avx512Bw
+    assert x64_function_level(CpuBuild { target: .X86_64Linux, level: X64Level.Avx2.level(), attrs: no_cpu, features: 2u16 }) == X64Level.Avx512Bw
+    assert x64_function_level(CpuBuild { target: .X86_64Linux, level: X64Level.Avx2.level(), attrs: no_cpu, features: TARGET_FEATURE_AVX512_VBMI }) == X64Level.Avx512Bw
+    assert x64_function_level(CpuBuild { target: .X86_64Linux, level: X64Level.Avx2.level(), attrs: no_cpu, features: 17u16 }) == X64Level.Avx512Bw
+    assert x64_function_level(CpuBuild { target: .X86_64Linux, level: X64Level.Avx2.level(), attrs: no_cpu, features: TARGET_FEATURE_AES | TARGET_FEATURE_AVX512_V4 }) == X64Level.Avx512Bw
+    assert x64_function_level(CpuBuild { target: .X86_64Linux, level: X64Level.Avx2.level(), attrs: no_cpu, features: TARGET_FEATURE_AES }) == X64Level.Avx2
+    assert x64_function_level(CpuBuild { target: .X86_64Linux, level: X64Level.Avx2.level(), attrs: no_cpu, features: TARGET_FEATURE_VAES }) == X64Level.Avx2
+    assert x64_function_level(CpuBuild { target: .X86_64Linux, level: X64Level.Avx2.level(), attrs: no_cpu, features: TARGET_FEATURE_AES | TARGET_FEATURE_VAES }) == X64Level.Avx2
+    assert x64_function_level(CpuBuild { target: .X86_64Linux, level: BASELINE_LEVEL, attrs: no_cpu, features: 3u16 }) == X64Level.Avx512Bw
+    assert x64_function_level(CpuBuild { target: .X86_64Linux, level: X64Level.Ssse3.level(), attrs: no_cpu, features: 0u16 }) == X64Level.Ssse3
 }
 
 test "target_feature emits #19 with copied unwind/fp attrs, folds disabled targets to #0, and isolates Crc32Ieee #3" {
     let x64 = "x86_64-pc-linux-gnu"
     let v3 = TargetCpuAttrs { cpu: "x86-64-v3", features: "" }
 
-    let u19 = tf_simple_unit(x64, v3, SimdIsa.X86Avx2, 3u16, 0xA101u64)?
+    let u19 = tf_simple_unit(x64, v3, X64Level.Avx2.level(), 3u16, 0xA101u64)?
     u19.apple_objc = true
     let ir19 = emit_fn_unit(u19)?
     let def19 = tf_define_line(ir19)
@@ -315,36 +315,36 @@ test "target_feature emits #19 with copied unwind/fp attrs, folds disabled targe
     assert ir19.contains("attributes #0 = { nounwind uwtable \"frame-pointer\"=\"non-leaf\" \"less-precise-fpmad\"=\"false\" \"no-infs-fp-math\"=\"false\" \"no-nans-fp-math\"=\"false\" \"unsafe-fp-math\"=\"false\" \"probe-stack\"=\"inline-asm\" \"stack-probe-size\"=\"4096\" \"warn-stack-size\"=\"16777216\" \"target-cpu\"=\"x86-64-v3\" }")
     assert ir19.contains("attributes #19 = { nounwind uwtable \"frame-pointer\"=\"non-leaf\" \"less-precise-fpmad\"=\"false\" \"no-infs-fp-math\"=\"false\" \"no-nans-fp-math\"=\"false\" \"unsafe-fp-math\"=\"false\" \"probe-stack\"=\"inline-asm\" \"stack-probe-size\"=\"4096\" \"warn-stack-size\"=\"16777216\" \"target-cpu\"=\"x86-64-v3\" \"target-features\"=\"+avx512f,+avx512bw,+avx512dq,+avx512cd,+avx512vl,+evex512,+avx512vnni\" \"prefer-vector-width\"=\"512\" }")
 
-    let u_mono = tf_simple_unit(x64, v3, SimdIsa.X86Avx2, 3u16, 0xA102u64)?
+    let u_mono = tf_simple_unit(x64, v3, X64Level.Avx2.level(), 3u16, 0xA102u64)?
     u_mono.monotonic_contracts = true
     let ir_mono = emit_fn_unit(u_mono)?
     tf_expect_folded(ir_mono)
     assert !ir_mono.contains("avx512")
 
-    let ir_gen = emit_fn_unit(tf_simple_unit(x64, v3, SimdIsa.Generic, 3u16, 0xA103u64)?)?
+    let ir_gen = emit_fn_unit(tf_simple_unit(x64, v3, BASELINE_LEVEL, 3u16, 0xA103u64)?)?
     tf_expect_folded(ir_gen)
     assert !ir_gen.contains("avx512")
 
-    let ir_sse = emit_fn_unit(tf_simple_unit(x64, v3, SimdIsa.X86Ssse3, 3u16, 0xA104u64)?)?
+    let ir_sse = emit_fn_unit(tf_simple_unit(x64, v3, X64Level.Ssse3.level(), 3u16, 0xA104u64)?)?
     tf_expect_folded(ir_sse)
     assert !ir_sse.contains("avx512")
 
-    let ir_nv = emit_fn_unit(tf_simple_unit(x64, TargetCpuAttrs { cpu: "x86-64-v3", features: "-avx512vnni" }, SimdIsa.X86Avx2, 3u16, 0xA105u64)?)?
+    let ir_nv = emit_fn_unit(tf_simple_unit(x64, TargetCpuAttrs { cpu: "x86-64-v3", features: "-avx512vnni" }, X64Level.Avx2.level(), 3u16, 0xA105u64)?)?
     tf_expect_folded(ir_nv)
     assert ir_nv.contains("\"target-features\"=\"-avx512vnni\"")
     assert !ir_nv.contains("avx512f") && !ir_nv.contains("avx512bw")
 
-    let ir_ev = emit_fn_unit(tf_simple_unit(x64, TargetCpuAttrs { cpu: "x86-64-v3", features: "-evex512" }, SimdIsa.X86Avx2, 3u16, 0xA106u64)?)?
+    let ir_ev = emit_fn_unit(tf_simple_unit(x64, TargetCpuAttrs { cpu: "x86-64-v3", features: "-evex512" }, X64Level.Avx2.level(), 3u16, 0xA106u64)?)?
     tf_expect_folded(ir_ev)
     assert !ir_ev.contains("avx512")
 
-    let ir_arm = emit_fn_unit(tf_simple_unit("aarch64-unknown-linux-gnu", TargetCpuAttrs { cpu: "generic", features: "" }, SimdIsa.Neon, 3u16, 0xA107u64)?)?
+    let ir_arm = emit_fn_unit(tf_simple_unit("aarch64-unknown-linux-gnu", TargetCpuAttrs { cpu: "generic", features: "" }, Arm64Level.Neon.level(), 3u16, 0xA107u64)?)?
     tf_expect_folded(ir_arm)
     assert !ir_arm.contains("avx512")
 
     let u_param = ir_probe_unit(tf_simd_param_wire(x64, 0xA108u64), [])?
     u_param.target_attrs = v3.clone()
-    u_param.simd_isa = SimdIsa.X86Avx2
+    u_param.cpu_level = X64Level.Avx2.level()
     u_param.function.target_features = 3u16
     let ir_param = emit_fn_unit(u_param)?
     let def_param = tf_define_line(ir_param)
@@ -357,11 +357,11 @@ test "target_feature emits #19 with copied unwind/fp attrs, folds disabled targe
 
     let base_u = ir_probe_unit(tf_crc32_wire(x64, 0xA109u64), [])?
     base_u.target_attrs = v3.clone()
-    base_u.simd_isa = SimdIsa.X86Avx2
+    base_u.cpu_level = X64Level.Avx2.level()
     let base_ir = emit_fn_unit(base_u)?
     let feat_u = ir_probe_unit(tf_crc32_wire(x64, 0xA109u64), [])?
     feat_u.target_attrs = v3
-    feat_u.simd_isa = SimdIsa.X86Avx2
+    feat_u.cpu_level = X64Level.Avx2.level()
     feat_u.function.target_features = 3u16
     let feat_ir = emit_fn_unit(feat_u)?
     let base3 = tf_attr_line(base_ir, 3u16)
@@ -386,7 +386,7 @@ test "clang lowers target_feature AVX-512 UsDot, Compress, and Swizzle while the
 
         let callee = ir_probe_unit(tf_avx512_wire(target, callee_id), [])?
         callee.target_attrs = v3.clone()
-        callee.simd_isa = SimdIsa.X86Avx2
+        callee.cpu_level = X64Level.Avx2.level()
         callee.function.target_features = TARGET_FEATURE_AVX512_V4 | TARGET_FEATURE_AVX512_VNNI | TARGET_FEATURE_AVX512_VBMI2
         let callee_ir = emit_fn_unit(callee)?
         let callee_def = tf_define_line(callee_ir)
@@ -402,7 +402,7 @@ test "clang lowers target_feature AVX-512 UsDot, Compress, and Swizzle while the
 
         let caller = ir_probe_unit(tf_caller_wire(target, caller_id, callee_id), [])?
         caller.target_attrs = v3
-        caller.simd_isa = SimdIsa.X86Avx2
+        caller.cpu_level = X64Level.Avx2.level()
         caller.callees[0].memory = FnMemory.Impure
         caller.callees[0].willreturn = false
         caller.decl_attrs = ""
@@ -431,19 +431,19 @@ test "target_feature emits distinct attr groups for avx512_vbmi, aes, and vaes a
         let x64 = "x86_64-pc-linux-gnu"
         let v3 = TargetCpuAttrs { cpu: "x86-64-v3", features: "" }
 
-        let ir_vbmi = emit_fn_unit(tf_simple_unit(x64, v3, SimdIsa.X86Avx2, TARGET_FEATURE_AVX512_VBMI, 0xA201u64)?)?
+        let ir_vbmi = emit_fn_unit(tf_simple_unit(x64, v3, X64Level.Avx2.level(), TARGET_FEATURE_AVX512_VBMI, 0xA201u64)?)?
         assert tf_define_line(ir_vbmi).ends_with("#33 {")
         let a33 = tf_attr_line(ir_vbmi, 33u16)
         assert a33.contains("\"target-features\"=\"+avx512f,+avx512bw,+avx512dq,+avx512cd,+avx512vl,+evex512,+avx512vbmi\"")
         assert a33.contains("\"prefer-vector-width\"=\"512\"")
 
-        let ir_aes = emit_fn_unit(tf_simple_unit(x64, v3, SimdIsa.X86Avx2, TARGET_FEATURE_AES, 0xA202u64)?)?
+        let ir_aes = emit_fn_unit(tf_simple_unit(x64, v3, X64Level.Avx2.level(), TARGET_FEATURE_AES, 0xA202u64)?)?
         assert tf_define_line(ir_aes).ends_with("#48 {")
         let a48 = tf_attr_line(ir_aes, 48u16)
         assert a48.contains("\"target-features\"=\"+aes\"")
         assert !a48.contains("avx512") && !a48.contains("prefer-vector-width")
 
-        let ir_vaes = emit_fn_unit(tf_simple_unit(x64, v3, SimdIsa.X86Avx2, TARGET_FEATURE_VAES, 0xA203u64)?)?
+        let ir_vaes = emit_fn_unit(tf_simple_unit(x64, v3, X64Level.Avx2.level(), TARGET_FEATURE_VAES, 0xA203u64)?)?
         assert tf_define_line(ir_vaes).ends_with("#112 {")
         let a112 = tf_attr_line(ir_vaes, 112u16)
         assert a112.contains("\"target-features\"=\"+aes,+vaes\"")
@@ -462,7 +462,7 @@ test "x86_driver_feature_attrs attaches +evex512 for pre-v4 CPUs with AVX-512 an
     for cpu in ["x86-64-v3", "x86-64-v2", "haswell", "skylake", "core2", "alderlake", "native"] {
         let fl: Vec<str> = ["-march=$cpu", "-mavx512bw"]
         assert x86_driver_feature_attrs(fl.view_of()) == "+avx512bw,+evex512"
-        assert simd_isa_for(lx, fl.view_of()) == SimdIsa.X86Avx512Bw
+        assert cpu_level_for(lx, fl.view_of()) == X64Level.Avx512Bw.level()
     }
     let fl_f: Vec<str> = ["-march=x86-64-v3", "-mavx512f"]
     assert x86_driver_feature_attrs(fl_f.view_of()) == "+avx512f,+evex512"
@@ -531,14 +531,14 @@ test "x86_driver_feature_attrs attaches +evex512 for pre-v4 CPUs with AVX-512 an
         assert x86_driver_feature_attrs(fl.view_of()) == want
     }
     let fl_noevex: Vec<str> = ["-march=x86-64-v3", "-mavx512bw", "-mno-evex512"]
-    assert simd_isa_for(lx, fl_noevex.view_of()) == SimdIsa.X86Avx2
+    assert cpu_level_for(lx, fl_noevex.view_of()) == X64Level.Avx2.level()
 
     // Raw TargetCpuAttrs without +evex512 keep 16/32B (with VL) and gate 64B on pre-v4 CPUs.
     let raw_v3 = TargetCpuAttrs { cpu: "x86-64-v3", features: "+avx512vnni,+avx512vbmi2,+avx512vl" }
-    assert target_has_avx512_vnni(lx, raw_v3, 16u64) && target_has_avx512_vnni(lx, raw_v3, 32u64)
-    assert target_has_avx512_vbmi2(lx, raw_v3, 16u64) && target_has_avx512_vbmi2(lx, raw_v3, 32u64)
-    assert !target_has_avx512_vnni(lx, raw_v3, 64u64)
-    assert !target_has_avx512_vbmi2(lx, raw_v3, 64u64)
+    assert x64_has_avx512_vnni(raw_v3, 16u64) && x64_has_avx512_vnni(raw_v3, 32u64)
+    assert x64_has_avx512_vbmi2(raw_v3, 16u64) && x64_has_avx512_vbmi2(raw_v3, 32u64)
+    assert !x64_has_avx512_vnni(raw_v3, 64u64)
+    assert !x64_has_avx512_vbmi2(raw_v3, 64u64)
     let mac = LlvmTarget.X86_64MacOs
     for cpu in ["", "native"] {
         let raw = TargetCpuAttrs {
@@ -546,23 +546,23 @@ test "x86_driver_feature_attrs attaches +evex512 for pre-v4 CPUs with AVX-512 an
             features: "+avx512vnni,+avx512vbmi2,+avx512vl",
         }
         for tgt in [lx, mac] {
-            assert target_has_avx512_vnni(tgt, raw, 16u64)
-            assert target_has_avx512_vbmi2(tgt, raw, 32u64)
-            assert !target_has_avx512_vnni(tgt, raw, 64u64)
-            assert !target_has_avx512_vbmi2(tgt, raw, 64u64)
+            assert x64_has_avx512_vnni(raw, 16u64)
+            assert x64_has_avx512_vbmi2(raw, 32u64)
+            assert !x64_has_avx512_vnni(raw, 64u64)
+            assert !x64_has_avx512_vbmi2(raw, 64u64)
         }
     }
     let ok_empty = TargetCpuAttrs { cpu: "", features: "+avx512vnni,+avx512vbmi2,+evex512" }
-    assert target_has_avx512_vnni(mac, ok_empty, 64u64)
-    assert target_has_avx512_vbmi2(mac, ok_empty, 64u64)
+    assert x64_has_avx512_vnni(ok_empty, 64u64)
+    assert x64_has_avx512_vbmi2(ok_empty, 64u64)
     let ok_v3 = TargetCpuAttrs {
         cpu: "x86-64-v3",
         features: "+avx512vnni,+avx512vbmi2,+evex512",
     }
-    assert target_has_avx512_vnni(lx, ok_v3, 64u64) && target_has_avx512_vbmi2(lx, ok_v3, 64u64)
+    assert x64_has_avx512_vnni(ok_v3, 64u64) && x64_has_avx512_vbmi2(ok_v3, 64u64)
     for cpu in ["x86-64", "generic", "knl", "knm"] {
         let a = TargetCpuAttrs { cpu: cpu.clone(), features: "+avx512vnni,+avx512vbmi2" }
-        assert target_has_avx512_vnni(lx, a, 64u64) && target_has_avx512_vbmi2(lx, a, 64u64)
+        assert x64_has_avx512_vnni(a, 64u64) && x64_has_avx512_vbmi2(a, 64u64)
     }
 }
 
@@ -588,7 +588,7 @@ test "clang lowers pre-v4 target-cpu with synthesized +evex512 for 512-bit AVX-5
         assert drv == want_drv
         let u1 = ir_probe_unit(tf_avx512_wire(target, 0xB301u64), [])?
         u1.target_attrs = TargetCpuAttrs { cpu: "x86-64-v3", features: drv }
-        u1.simd_isa = simd_isa_for(lx, fl.view_of())
+        u1.cpu_level = cpu_level_for(lx, fl.view_of())
         let ir1 = emit_fn_unit(u1)?
 
         // Override-prefix path (mirrors emit_llvm_options joining driver + -target-feature).
@@ -600,7 +600,7 @@ test "clang lowers pre-v4 target-cpu with synthesized +evex512 for 512-bit AVX-5
         let want_ov = "+evex512,-avx512f,+avx512bw,+avx512vnni,+avx512vbmi2"
         let u2 = ir_probe_unit(tf_avx512_wire(target, 0xB302u64), [])?
         u2.target_attrs = TargetCpuAttrs { cpu: "haswell", features: "$pfx,$ov_norm" }
-        u2.simd_isa = simd_isa_for(lx, fl_ov.view_of())
+        u2.cpu_level = cpu_level_for(lx, fl_ov.view_of())
         let ir2 = emit_fn_unit(u2)?
 
         let cases: Vec<(str, str, str, str)> = [

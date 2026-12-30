@@ -420,7 +420,7 @@ test "specialized cell drop grow traps through @__blood_rt_trap in drop-only uni
         let w = BirWire { target: triple.clone(), entry_abi: EntryAbi.Program, arena_capacity_bytes: 65536, unchecked_bounds: false, module: m.clone(), library: Option<AbiPlan>.None }
         let u = fixture_unit_input(w, 0, StepCount.Off, false)?
         u.rt_mode = mode
-        if is_wasm { u.simd_isa = SimdIsa.WasmSimd128 }
+        if is_wasm { u.cpu_level = Wasm32Level.Simd128.level() }
         let needed = needed_unit_rt_syms(u.function, StepCount.Off, false, u.types, u.enums)
         assert needed.contains("@__blood_rt_trap")
         let table = if is_wasm { runtime_decls_for(mode, PtrWidth.B32) } else { runtime_decls_for_target(mode, target) }

@@ -2,8 +2,8 @@
 namespace compiler;
 
 pub fn arm64_clmul(cpu: CpuBuild) -> Option<ClmulInstructions> {
-    if cpu.isa is .Generic || !eval_arm_crypto(cpu.attrs).clmul { return .None }
-    if cpu.isa is .NeonCrypto {
+    if arm64_level(cpu) is .Baseline || !eval_arm_crypto(cpu.attrs).clmul { return .None }
+    if arm64_level(cpu) is .NeonCrypto {
         let routine = CpuRoutine { function: "@__blood_clmul_u64_pmull", asks_cpu: false, declare: no_declarations, define: define_clmul_pmull }
         return .Some(.Call { routine, copies: .None })
     }
@@ -16,19 +16,19 @@ pub fn arm64_clmul(cpu: CpuBuild) -> Option<ClmulInstructions> {
 priv fn declare_pmull_probe(cpu: CpuBuild, mut set: Vec<EmitRow>) { push_arm_probe_c_function(cpu.target, .Pmull, mut set) }
 
 /// Declares `pmull` and the attributes of the functions that run it.
-priv fn push_pmull_decls(attrs: TargetCpuAttrs, mut traps: TrapSiteTable) {
+priv fn push_pmull_decls(cpu: CpuBuild, mut traps: TrapSiteTable) {
     traps.sites.push(c_decl("llvm.aarch64.neon.pmull64", "declare <16 x i8> @llvm.aarch64.neon.pmull64(i64, i64) nounwind readnone"))
-    traps.sites.push(target_feature_attr_row("#3", "+aes", attrs))
+    traps.sites.push(target_feature_attr_row("#3", "+aes", cpu))
 }
 
 priv fn define_clmul_pmull(cpu: CpuBuild, mut traps: TrapSiteTable) {
-    push_pmull_decls(cpu.attrs, mut traps)
+    push_pmull_decls(cpu, mut traps)
     traps.allocs.push(text_def_row("@__blood_clmul_u64_pmull", clmul_u64_pmull_ir(true), true))
 }
 
 priv fn define_clmul_pmull_probed(cpu: CpuBuild, mut traps: TrapSiteTable) {
     let .Some(probe) = target_arm_feature(cpu.target, .Pmull) else { return }
-    push_pmull_decls(cpu.attrs, mut traps)
+    push_pmull_decls(cpu, mut traps)
     traps.sites.push(probe.flag_row())
     traps.allocs.push(text_def_row("@__blood_clmul_u64_pmull", clmul_u64_pmull_ir(false), true))
     traps.allocs.push(clmul_software_row())

@@ -269,7 +269,7 @@ test "clmul shard planner emits loop, same-shard helper, and shared leaf twins i
         callees.push(FrozenCalleeEntry { id: oid, abi: edc_abi_u64_1(oid), failure: .None })
         callees.push(FrozenCalleeEntry { id: lid, abi: edc_abi_u64_1(lid), failure: .None })
         let table = EmitFrozenTable {
-            simd_isa: .X86Avx2,
+            cpu_level: compiler.X64Level.Avx2.level(),
             target_attrs: compiler.TargetCpuAttrs { cpu: "x86-64-v3" },
             callees,
             ..base
@@ -384,7 +384,7 @@ test "clmul shard planner handles inline_never, always_inline, opt_mode, and twi
     callees.push(FrozenCalleeEntry { id: alid, abi: edc_abi_u64_2(alid), failure: .None })
     callees.push(FrozenCalleeEntry { id: nlid, abi: edc_abi_u64_2(nlid), failure: .None })
     let ctx = emit_direct_worker_ctx_from_table(EmitFrozenTable {
-        simd_isa: .X86Avx2,
+        cpu_level: compiler.X64Level.Avx2.level(),
         target_attrs: compiler.TargetCpuAttrs { cpu: "x86-64-v3" },
         callees,
         ..base

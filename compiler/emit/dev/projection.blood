@@ -1040,7 +1040,7 @@ priv enum DevStandaloneAttempt {
 
 priv fn dev_cc_same_codegen(target: compiler.LlvmTarget, a: CcIdentity, b: CcIdentity) -> bool {
     emit_target_cpu_attrs(a) == emit_target_cpu_attrs(b)
-        && compiler.simd_isa_for(target, a.flags.view_of()) == compiler.simd_isa_for(target, b.flags.view_of())
+        && compiler.cpu_level_for(target, a.flags.view_of()) == compiler.cpu_level_for(target, b.flags.view_of())
 }
 
 priv fn dev_roots(prog: blood.query.ClosedBundle) -> DevRoots fails { EmitFault } {

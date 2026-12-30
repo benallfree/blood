@@ -78,11 +78,11 @@ priv fn checked_lane_ir(
     width: u32,
     op: BirBinOp,
     target: str,
-    isa: SimdIsa,
+    isa: CpuLevel,
     sym_id: u64,
 ) -> str fails { Malformed, BodyGap } {
     let u = ir_probe_unit(checked_lane_wire(lane, width, op, target, sym_id), [])?
-    u.simd_isa = isa
+    u.cpu_level = isa
     emit_fn_unit(u)?
 }
 
@@ -94,7 +94,7 @@ priv fn checked_lane_wrap_unit(
     sym_id: u64,
     cname: str,
 ) -> str fails { Malformed, BodyGap } {
-    let raw = checked_lane_ir(lane, width, op, target, .NeonCrypto, sym_id)?
+    let raw = checked_lane_ir(lane, width, op, target, Arm64Level.NeonCrypto.level(), sym_id)?
     let ir = std.text.replace(raw, " = external hidden constant i8", " = internal constant i8 0")
     let sym = fn_symbol(tsym(sym_id))
     ir.push("\ndefine void @$cname(ptr %a, ptr %b, ptr %out) nounwind {\n")
@@ -324,7 +324,7 @@ test "AArch64 checked SIMD arithmetic avoids vector with.overflow while other ta
     ]
     let id: u64 = 0x9400
     for triple in arm_triples {
-        let ir = checked_lane_ir(.U8, 32, .IntAddChecked, triple, .Neon, id)?
+        let ir = checked_lane_ir(.U8, 32, .IntAddChecked, triple, Arm64Level.Neon.level(), id)?
         id += 1
         assert !ir.contains("with.overflow.v")
         assert !ir.contains("vector.reduce.or.v32i1(")
@@ -347,7 +347,7 @@ test "AArch64 checked SIMD arithmetic avoids vector with.overflow while other ta
     ]
     for (lane, width, op, prefix) in add_sub_cases {
         let t = llvm_scalar(lane)
-        let ir = checked_lane_ir(lane, width, op, "aarch64-unknown-linux-gnu", .Neon, id)?
+        let ir = checked_lane_ir(lane, width, op, "aarch64-unknown-linux-gnu", Arm64Level.Neon.level(), id)?
         id += 1
         assert !ir.contains("with.overflow.v")
         assert !ir.contains("vector.reduce.or.v${width}i1(")
@@ -364,7 +364,7 @@ test "AArch64 checked SIMD arithmetic avoids vector with.overflow while other ta
     for (lane, width, ext, wt) in mul_cases {
         let t = llvm_scalar(lane)
         let ir = checked_lane_ir(
-            lane, width, .IntMulChecked, "aarch64-unknown-linux-gnu", .Neon, id,
+            lane, width, .IntMulChecked, "aarch64-unknown-linux-gnu", Arm64Level.Neon.level(), id,
         )?
         id += 1
         assert !ir.contains("with.overflow.v")
@@ -380,7 +380,7 @@ test "AArch64 checked SIMD arithmetic avoids vector with.overflow while other ta
     }
 
     let u_mixed = ir_probe_unit(checked_mixed_decls_wire("aarch64-unknown-linux-gnu", id), [])?
-    u_mixed.simd_isa = .Neon
+    u_mixed.cpu_level = Arm64Level.Neon.level()
     let ir_mixed = emit_fn_unit(u_mixed)?
     assert std.text.count(ir_mixed, "declare <32 x i8> @llvm.uadd.sat.v32i8(") == 1
     assert std.text.count(ir_mixed, "call <32 x i8> @llvm.uadd.sat.v32i8(") == 2
@@ -389,8 +389,8 @@ test "AArch64 checked SIMD arithmetic avoids vector with.overflow while other ta
     id += 1
 
     for (triple, isa) in [
-        ("x86_64-unknown-linux-gnu", SimdIsa.X86Avx2),
-        ("wasm32-unknown-unknown", SimdIsa.WasmSimd128),
+        ("x86_64-unknown-linux-gnu", X64Level.Avx2.level()),
+        ("wasm32-unknown-unknown", Wasm32Level.Simd128.level()),
     ] {
         let ir = checked_lane_ir(.U8, 32, .IntAddChecked, triple, isa, id)?
         id += 1
@@ -425,7 +425,7 @@ test "clang compiles AArch64 checked SIMD IR at O3, Oz, and SVE without reformin
         ]
         let id: u64 = 0x9480
         for (name, lane, width, op) in cases {
-            let ir = checked_lane_ir(lane, width, op, triple, .Neon, id)?
+            let ir = checked_lane_ir(lane, width, op, triple, Arm64Level.Neon.level(), id)?
             id += 1
             for (tag, flags) in modes {
                 let ir_flags = flags.clone()

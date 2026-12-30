@@ -2,7 +2,7 @@
 namespace compiler;
 
 pub fn arm64_crc32c(cpu: CpuBuild) -> Option<Crc32cInstruction> {
-    if !target_has_crc32c(cpu.target, cpu.attrs) { return .None }
+    if !arm64_has_crc32c(cpu.attrs) { return .None }
     .Some(Crc32cInstruction { declare: declare_arm64_crc32c, write: write_arm64_crc32c })
 }
 

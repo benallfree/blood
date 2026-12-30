@@ -880,7 +880,7 @@ priv fn emit_build_frozen_table(
     prog: blood.query.ClosedBundle,
     move consts: Vec<FrozenConstEntry>,
     const_by_hash: Map<blood.Hash, blood.link.UnitId>,
-    simd_isa: compiler.SimdIsa,
+    cpu_level: compiler.CpuLevel,
     move target_attrs: compiler.TargetCpuAttrs,
     move emitter: compiler.UnitEmitterId,
     move rt_bindings: Vec<blood.link.UnitRtBinding>,
@@ -918,7 +918,7 @@ priv fn emit_build_frozen_table(
     EmitFrozenTable {
         target: prog.target.clone(), emitter, unchecked_bounds: false, recoverable_handles: false,
         rt_mode: prog.rt_mode, rt_bindings, rt_callees, rt_failures, rt_by_name, callees, consts,
-        nominals, labels, blame_hashes, nominal_labels: nom_label_rows, apple_objc, simd_isa,
+        nominals, labels, blame_hashes, nominal_labels: nom_label_rows, apple_objc, cpu_level,
         target_attrs,
     }
 }

@@ -186,7 +186,7 @@ pub fn emit_clmul_u64(mut out: str, mut fe: FnEmitter, l: str, r: str, d: str) {
                 return
             }
             let define = routine.define
-            define(CpuBuild { target: fe.target, isa: fe.simd_isa, attrs: fe.target_attrs }, mut fe.traps)
+            define(CpuBuild { target: fe.target, level: fe.cpu_level, attrs: fe.target_attrs }, mut fe.traps)
             routine.function.clone()
         }
         .None => { fe.traps.allocs.push(clmul_software_row()); "@__blood_clmul_u64_sw" }
@@ -259,7 +259,7 @@ priv fn emit_bit_permute(
 /// Lowers `Crc32cRawU64` to the CPU's [[Crc32cInstruction]] or a deduplicated pure `memory(none)` internal helper otherwise. Always
 /// masks `state` to its low 32 bits and returns the 32-bit result zero-extended to `u64`.
 priv fn emit_crc32c_raw_u64(mut out: str, mut fe: FnEmitter, l: str, r: str, d: str) {
-    if crc32c_code(CpuBuild { target: fe.target, isa: fe.simd_isa, attrs: fe.target_attrs }) is .Some(code) {
+    if crc32c_code(CpuBuild { target: fe.target, level: fe.cpu_level, attrs: fe.target_attrs }) is .Some(code) {
         let write = code.write
         write(mut out, mut fe, l, r, d)
         return

@@ -132,10 +132,10 @@ test "arm_driver_feature_attrs clears earlier armv -march= when overridden by a 
     assert arm_driver_feature_attrs(f_gro.view_of()) == "-fp-armv8,-neon"
     let f_fallback_mcpu: Vec<str> = ["-mcpu=neoverse-n1+nofp", "-march=armv8.2-a+dotprod", "-march=native"]
     assert arm_driver_feature_attrs(f_fallback_mcpu.view_of()) == "-fp-armv8"
-    // `simd_isa_for` and `arm_driver_feature_attrs` both discard the earlier `+crypto` on `-march=native`.
+    // `cpu_level_for` and `arm_driver_feature_attrs` both discard the earlier `+crypto` on `-march=native`.
     let f_crypto_nat: Vec<str> = ["-march=armv8.2-a+crypto", "-march=native"]
     assert arm_driver_feature_attrs(f_crypto_nat.view_of()) == ""
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, f_crypto_nat.view_of()) is SimdIsa.Neon
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, f_crypto_nat.view_of()) == Arm64Level.Neon.level()
 }
 
 priv fn r2_lane_mem(m: BirModule, mut memo: EmitMemo, f: BirFunction, abi: FnAbi, own: FnOwnership, kind: LaneOpKind, bounds: Bounds) -> FnMemory {
