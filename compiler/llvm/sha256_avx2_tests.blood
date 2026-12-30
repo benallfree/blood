@@ -233,10 +233,10 @@ test "sha256 and clmul honour disabled CPU crypto and SIMD features" {
     }
 
     let unaligned = TargetCpuAttrs { cpu: "", features: "-sse-unaligned-mem" }
-    assert !clmul_hw_disabled(.X86_64Linux, unaligned) && !aes_hw_disabled(.X86_64Linux, unaligned)
-    assert !clmul_hw_disabled(.X86_64Linux, TargetCpuAttrs { cpu: "", features: "-pclmul,+pclmul" })
-    assert !clmul_hw_disabled(.X86_64Linux, TargetCpuAttrs { cpu: "", features: "-sse2,+sse2,+pclmul" })
-    assert clmul_hw_disabled(.X86_64Linux, TargetCpuAttrs { cpu: "", features: "+pclmul,-pclmul" })
+    assert eval_x86_crypto(unaligned).clmul && eval_x86_crypto(unaligned).aes
+    assert eval_x86_crypto(TargetCpuAttrs { cpu: "", features: "-pclmul,+pclmul" }).clmul
+    assert eval_x86_crypto(TargetCpuAttrs { cpu: "", features: "-sse2,+sse2,+pclmul" }).clmul
+    assert !eval_x86_crypto(TargetCpuAttrs { cpu: "", features: "+pclmul,-pclmul" }).clmul
     for f in ["-pclmul", "+nopclmul", "-crypto", "+nocrypto", "-sse", "-sse2", "-sse,+sse2", "-sse2,+sse2", "-sse2,+sse4.1"] {
         let u = ir_probe_unit(clmul_probe_wire("x86_64-unknown-linux-gnu", 0xC10D), [])?
         u.simd_isa = .X86Avx2
@@ -246,17 +246,17 @@ test "sha256 and clmul honour disabled CPU crypto and SIMD features" {
         assert !ir.contains("attributes #3") && !ir.contains("@__blood_clmul_u64_pclmul") && !ir.contains("@__blood_has_pclmul")
     }
     for keep in ["+v9a,+aes,+sve-aes", "+v9a,+aes,+sve2-aes", "-crypto,-aes,-sha2,-sha3,-sm4,+crypto", "-pmull,+pmull"] {
-        assert clmul_u64_mode(.Aarch64Linux, .NeonCrypto, TargetCpuAttrs { cpu: "", features: keep.clone() }) is .ArmPmull
+        assert clmul_lowering(.Aarch64Linux, .NeonCrypto, TargetCpuAttrs { cpu: "", features: keep.clone() }) == "@__blood_clmul_u64_pmull"
         let u = ir_probe_unit(clmul_probe_wire("aarch64-unknown-linux-gnu", 0xC10D), [])?
         u.simd_isa = .NeonCrypto
         u.target_attrs = TargetCpuAttrs { cpu: "", features: keep.clone() }
         let ir = emit_fn_unit(u)?
         assert ir.contains("@__blood_clmul_u64_pmull") && ir.contains("attributes #3")
     }
-    assert clmul_u64_mode(.Aarch64Linux, .NeonCrypto, TargetCpuAttrs { cpu: "", features: "+v9a,+sve2-aes,-aes" }) is .Software
-    assert clmul_u64_mode(.Aarch64Linux, .NeonCrypto, TargetCpuAttrs { cpu: "cortex-a72+nocrypto", features: "" }) is .Software
-    assert clmul_u64_mode(.Aarch64Linux, .NeonCrypto, TargetCpuAttrs { cpu: "cortex-a72+crypto+nocrypto", features: "" }) is .Software
-    assert clmul_u64_mode(.Aarch64Linux, .NeonCrypto, TargetCpuAttrs { cpu: "cortex-a72+nocrypto+crypto", features: "" }) is .ArmPmull
+    assert clmul_lowering(.Aarch64Linux, .NeonCrypto, TargetCpuAttrs { cpu: "", features: "+v9a,+sve2-aes,-aes" }) == "software"
+    assert clmul_lowering(.Aarch64Linux, .NeonCrypto, TargetCpuAttrs { cpu: "cortex-a72+nocrypto", features: "" }) == "software"
+    assert clmul_lowering(.Aarch64Linux, .NeonCrypto, TargetCpuAttrs { cpu: "cortex-a72+crypto+nocrypto", features: "" }) == "software"
+    assert clmul_lowering(.Aarch64Linux, .NeonCrypto, TargetCpuAttrs { cpu: "cortex-a72+nocrypto+crypto", features: "" }) == "@__blood_clmul_u64_pmull"
     for f in ["-aes", "+noaes", "+v9a,+sve2-aes,-aes", "+v9a -aes", "-pmull", "+nopmull", "-crypto", "+nocrypto", "-neon", "+nosimd", "-fp-armv8", "+nofp"] {
         for (triple, isa) in [("aarch64-apple-darwin", SimdIsa.NeonCrypto), ("aarch64-unknown-linux-gnu", .Neon), ("aarch64-pc-windows-msvc", .Neon), ("aarch64-pc-windows-msvc", .NeonCrypto)] {
             let u = ir_probe_unit(clmul_probe_wire(triple, 0xC10D), [])?

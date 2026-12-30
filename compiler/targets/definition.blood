@@ -158,8 +158,6 @@ pub struct TargetDefinition {
     /// Whether every CPU the target runs on has Arm's AES, PMULL, SHA-1 and SHA-2 instructions, so a
     /// program uses them unless the build turns them off.
     pub arm_crypto_baseline: bool,
-    /// Whether every CPU the target runs on also has Arm's SHA-512 instructions.
-    pub arm_sha512_baseline: bool,
     /// The triple clang takes, where it differs from `triple`: macOS names its oldest version there.
     pub clang_triple: Option<str>,
     /// Whether a build can link `std` from an archive made once.

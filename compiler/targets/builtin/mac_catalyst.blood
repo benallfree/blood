@@ -3,5 +3,5 @@ namespace compiler;
 
 pub const TARGET_MAC_CATALYST: TargetDefinition = TargetDefinition {
     target: .Aarch64MacCatalyst, name: .Some("maccatalyst-arm64"), triple: "arm64-apple-ios17.4-macabi",
-    system: SYSTEM_MAC_CATALYST, clang_triple: .None, std_archive: false, arm_sha512_baseline: false, ..TARGET_MACOS_ARM64
+    system: SYSTEM_MAC_CATALYST, clang_triple: .None, std_archive: false, ..TARGET_MACOS_ARM64
 }

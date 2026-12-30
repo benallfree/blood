@@ -2,12 +2,12 @@
 /// setting says that all its CPUs have them.
 namespace compiler;
 
-pub fn x64_sha1(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs) -> Option<HashInstructions> {
+pub fn x64_sha1(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs) -> Option<CpuRoutine> {
     if !eval_x86_crypto(attrs).sha1 { return .None }
-    .Some(HashInstructions { function: "@__blood_sha1_x86_dispatch", asks_cpu: true, declare: declare_sha1_x86 })
+    .Some(CpuRoutine { function: "@__blood_sha1_x86_dispatch", asks_cpu: true, declare: declare_sha1_x86, define: no_definitions })
 }
 
-priv fn declare_sha1_x86(target: LlvmTarget, attrs: TargetCpuAttrs, mut set: Vec<EmitRow>) {
+priv fn declare_sha1_x86(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs, mut set: Vec<EmitRow>) {
     set.push(c_decl("llvm.bswap.v4i32", DECL_BSWAP_V4I32))
     set.push(c_decl("llvm.x86.sha1rnds4", "declare <4 x i32> @llvm.x86.sha1rnds4(<4 x i32>, <4 x i32>, i8) nounwind readnone"))
     set.push(c_decl("llvm.x86.sha1nexte", "declare <4 x i32> @llvm.x86.sha1nexte(<4 x i32>, <4 x i32>) nounwind readnone"))

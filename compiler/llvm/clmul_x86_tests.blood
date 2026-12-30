@@ -593,17 +593,17 @@ priv fn clmul_sret_loop_wire(target: str, sym_id: u64) -> BirWire {
     }
 }
 
-test "clmul_u64_mode picks direct, probe, or software accurately" {
+test "clmul_lowering picks direct, probe, or software accurately" {
     let lx = LlvmTarget.X86_64Linux
-    assert clmul_u64_mode(lx, .X86Avx2, TargetCpuAttrs { cpu: "haswell" }) is .X86PclmulDirect
+    assert clmul_lowering(lx, .X86Avx2, TargetCpuAttrs { cpu: "haswell" }) == "in place"
     let plus = TargetCpuAttrs { cpu: "x86-64-v3", features: "+pclmul" }
-    assert clmul_u64_mode(lx, .X86Avx2, plus) is .X86PclmulDirect
-    assert clmul_u64_mode(lx, .X86Avx2, TargetCpuAttrs { cpu: "x86-64-v3" }) is .X86Pclmul
-    assert clmul_u64_mode(lx, .Generic, TargetCpuAttrs { cpu: "x86-64" }) is .X86Pclmul
-    assert clmul_u64_mode(lx, .X86Avx512Bw, TargetCpuAttrs { cpu: "x86-64-v4" }) is .X86Pclmul
-    assert clmul_u64_mode(lx, .X86Avx2, TargetCpuAttrs { cpu: "native" }) is .X86Pclmul
+    assert clmul_lowering(lx, .X86Avx2, plus) == "in place"
+    assert clmul_lowering(lx, .X86Avx2, TargetCpuAttrs { cpu: "x86-64-v3" }) == "@__blood_clmul_u64_x86"
+    assert clmul_lowering(lx, .Generic, TargetCpuAttrs { cpu: "x86-64" }) == "@__blood_clmul_u64_x86"
+    assert clmul_lowering(lx, .X86Avx512Bw, TargetCpuAttrs { cpu: "x86-64-v4" }) == "@__blood_clmul_u64_x86"
+    assert clmul_lowering(lx, .X86Avx2, TargetCpuAttrs { cpu: "native" }) == "@__blood_clmul_u64_x86"
     let off = TargetCpuAttrs { cpu: "haswell", features: "-pclmul" }
-    assert clmul_u64_mode(lx, .X86Avx2, off) is .Software
+    assert clmul_lowering(lx, .X86Avx2, off) == "software"
     assert !target_has_pclmul(lx, TargetCpuAttrs { cpu: "haswell", features: "+soft-float" })
     assert !target_has_pclmul(
         lx, TargetCpuAttrs { cpu: "haswell", features: "+soft-float,+pclmul" },
@@ -622,24 +622,24 @@ test "clmul_u64_mode picks direct, probe, or software accurately" {
         lx, TargetCpuAttrs { cpu: "haswell+nopclmul", features: "+pclmul" },
     )
     assert target_has_pclmul(lx, TargetCpuAttrs { cpu: "haswell", features: "+crypto" })
-    assert clmul_u64_mode(
+    assert clmul_lowering(
         lx, .X86Avx2, TargetCpuAttrs { cpu: "x86-64-v3", features: "+soft-float" },
-    ) is .Software
-    assert clmul_u64_mode(
+    ) == "software"
+    assert clmul_lowering(
         lx, .X86Avx2, TargetCpuAttrs { cpu: "haswell", features: "+soft-float" },
-    ) is .Software
-    assert clmul_u64_mode(
+    ) == "software"
+    assert clmul_lowering(
         lx, .X86Avx2, TargetCpuAttrs { cpu: "haswell", features: "+soft-float,+pclmul" },
-    ) is .Software
-    assert clmul_u64_mode(
+    ) == "software"
+    assert clmul_lowering(
         lx, .X86Avx2, TargetCpuAttrs { cpu: "haswell", features: "+pclmul,+soft-float" },
-    ) is .Software
-    assert clmul_u64_mode(
+    ) == "software"
+    assert clmul_lowering(
         lx, .X86Avx2, TargetCpuAttrs { cpu: "haswell", features: "+soft-float,-soft-float" },
-    ) is .X86PclmulDirect
-    assert clmul_u64_mode(
+    ) == "in place"
+    assert clmul_lowering(
         lx, .X86Avx2, TargetCpuAttrs { cpu: "x86-64-v3", features: "+soft-float,-soft-float" },
-    ) is .X86Pclmul
+    ) == "@__blood_clmul_u64_x86"
     let gro_pcl = TargetCpuAttrs { cpu: "x86-64", features: "+general-regs-only,+pclmul" }
     assert !target_has_pclmul(lx, gro_pcl)
 }

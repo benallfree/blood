@@ -5,10 +5,10 @@ namespace compiler;
 
 pub const TARGET_TVOS: TargetDefinition = TargetDefinition {
     target: .Aarch64Tvos, name: .Some("tvos-arm64"), triple: "arm64-apple-tvos17.4",
-    system: SYSTEM_TVOS, cpu_flag: .None, clang_triple: .None, std_archive: false, arm_sha512_baseline: false, ..TARGET_MACOS_ARM64
+    system: SYSTEM_TVOS, cpu_flag: .None, clang_triple: .None, std_archive: false, ..TARGET_MACOS_ARM64
 }
 
 pub const TARGET_TVOS_SIMULATOR: TargetDefinition = TargetDefinition {
     target: .Aarch64TvosSimulator, name: .Some("tvos-sim-arm64"), triple: "arm64-apple-tvos17.4-simulator",
-    system: SYSTEM_TVOS_SIMULATOR, clang_triple: .None, std_archive: false, arm_sha512_baseline: false, ..TARGET_MACOS_ARM64
+    system: SYSTEM_TVOS_SIMULATOR, clang_triple: .None, std_archive: false, ..TARGET_MACOS_ARM64
 }

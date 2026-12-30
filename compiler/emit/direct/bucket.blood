@@ -22,7 +22,7 @@ pub struct DirectBucketJob {
     locate: compiler.LocateMode = compiler.LocateMode.Off
     sanitizer: compiler.Sanitizer = compiler.Sanitizer.None
     optimized: bool = true
-    /// Whether `PCLMULQDQ` twin specialization runs on this bucket (`.Disabled` for `-Os`/`-Oz`).
+    /// Whether carry-less multiply twin specialization runs on this bucket (`.Disabled` for `-Os`/`-Oz`).
     pub clmul_mode: ClmulOptimizationMode = .Enabled
     /// When true, `ext_clean` and `ext_never_static` hold the pre-computed closed-world release
     /// `ParamInout` buffer fixed-point facts for this shard (folded into `spec_digest` under
@@ -511,7 +511,7 @@ priv fn emit_direct_run_bucket_core(
         }
         // The attached leaves join `skip_leaf_ids` and are never picked again.
         clmul_record_emitted_leaf_twins(
-            rows.view_of(), leaf_twin_syms.view_of(), mut emitted_leaf_twins,
+            rows.view_of(), leaf_twin_syms.view_of(), clmul_plan.suffix, mut emitted_leaf_twins,
         )
         for lid in attached {
             if skip_leaf_ids.insert(lid) && remaining_leaves > 0 {

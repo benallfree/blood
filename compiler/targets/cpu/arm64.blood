@@ -60,7 +60,24 @@ pub fn arm64_spin_hint(mut out: str, mut fe: FnEmitter) {
 }
 
 /// The hooks of this CPU on a system where programs ask which instructions it has.
-pub fn arm64_cpu_hooks() -> CpuHooks { CpuHooks { spin_hint: arm64_spin_hint, sha1: arm64_sha1_probed } }
+pub fn arm64_cpu_hooks() -> CpuHooks {
+    CpuHooks {
+        spin_hint: arm64_spin_hint, sha1: arm64_sha1_probed, sha256: arm64_sha256, sha512: arm64_sha512_probed,
+        crc32: arm64_crc32, aes_ctr: arm64_aes_ctr, ghash: arm64_ghash, clmul: arm64_clmul,
+    }
+}
+
+/// Declares the C function that a program asks about `feature`.
+priv fn push_arm_probe_c_function(target: LlvmTarget, feature: ArmFeature, mut set: Vec<EmitRow>) {
+    let .Some(probe) = target_arm_feature(target, feature) else { return }
+    push_c_decls(mut set, [probe.c_function.clone()], target)
+}
+
+/// Cache an ARM64 feature in one byte: 0 unknown, 1 absent, 2 present. The probe
+/// defines `has_var` in `%probe`; both paths leave the cached value in `%cur`.
+pub fn arm64_cached_probe_ir(global_sym: str, probe: str, has_var: str) -> str {
+    "entry:\n  %flag = load atomic i8, ptr $global_sym monotonic, align 1\n  %uninit = icmp eq i8 %flag, 0\n  br i1 %uninit, label %probe, label %check\nprobe:\n${probe}  %fv = select i1 $has_var, i8 2, i8 1\n  store atomic i8 %fv, ptr $global_sym monotonic, align 1\n  br label %check\ncheck:\n  %cur = phi i8 [ %flag, %entry ], [ %fv, %probe ]\n"
+}
 
 /// Shared AArch64 runtime-dispatch wrapper calling `@__blood_has_hwcap_<name>` and `@__blood_<name>_arm`.
 priv fn sha_arm_dispatch_ir(name: str, has_fn: str) -> str {

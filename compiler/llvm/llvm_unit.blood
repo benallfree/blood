@@ -326,7 +326,10 @@ priv fn emit_unit_body_in(
     )
     let spec = cdec.self_decision is .SpecializeLoop
     let clmul_action: ClmulSelfAction = match cdec.self_decision {
-        .SpecializeLoop => .SpecializeLoop { ownership: ownership.clone() }
+        .SpecializeLoop => match cdec.copies {
+            .Some(copies) => .SpecializeLoop { ownership: ownership.clone(), copies: copies.clone() }
+            .None => .None
+        }
         .EmitHelperTwins => .EmitHelperTwins { ownership: ownership.clone() }
         .None => .None
     }
@@ -753,11 +756,11 @@ priv fn finish_fn_unit_in(input: UnitInput, m: BirModule, mut e: Emit, mut parts
     rows.append_move(std.mem.take(mut parts.helpers))
     push_unit_attr_rows(mut rows, unit_unwind_for(target, input.apple_objc, input.rt_mode), target, unit_locate_mode(input), input.target_attrs, input.sanitizer)
     if eff_mask != 0u16 { push_unit_feature_attr_row(mut rows, eff_mask, unit_unwind_for(target, input.apple_objc, input.rt_mode), target, unit_locate_mode(input), input.target_attrs, input.sanitizer) }
-    if parts.clmul_attr is .Needed {
+    if parts.clmul_attr is .Needed && clmul_copies(target, input.simd_isa, input.target_attrs) is .Some(copies) {
         rows.push(format_unit_attr_row(
             CLMUL_ATTR_GROUP, unit_unwind_for(target, input.apple_objc, input.rt_mode),
             target, unit_locate_mode(input),
-            merge_target_cpu_attrs(input.target_attrs, "+pclmul"), input.sanitizer, "",
+            merge_target_cpu_attrs(input.target_attrs, copies.feature), input.sanitizer, "",
         ))
     }
     rows.push(EmitRow { kind: RowKind.Named, key: "!0", text: COLD_PROF_THEN_ROW })

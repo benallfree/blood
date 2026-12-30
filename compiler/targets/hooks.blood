@@ -143,23 +143,62 @@ pub struct TestDoneHooks {
     pub write: fn(mut str, LlvmTarget) -> ()
 }
 
-/// A CPU's own instructions for a hash.
-pub struct HashInstructions {
-    /// The function that hashes whole blocks. It gets the state, the blocks and how many there are.
+/// A CPU's own version of an operation that can also run in software.
+pub struct CpuRoutine {
+    /// The function that does the work.
     pub function: str
-    /// Whether `function` first asks the CPU for the instructions, and returns whether it hashed.
+    /// Whether `function` first asks the CPU for the instructions, and returns whether it did the
+    /// work. SHA-256, CRC-32 and carry-less multiply functions that ask run the software version
+    /// themselves, so they have `false` here.
     pub asks_cpu: bool
-    /// Adds `function` and everything it calls.
-    pub declare: fn(LlvmTarget, TargetCpuAttrs, mut Vec<EmitRow>) -> ()
+    /// Adds the declarations that `function` shares with other operations.
+    pub declare: fn(LlvmTarget, SimdIsa, TargetCpuAttrs, mut Vec<EmitRow>) -> ()
+    /// Adds the functions it calls that `declare` leaves out.
+    pub define: fn(LlvmTarget, SimdIsa, TargetCpuAttrs, mut TrapSiteTable) -> ()
 }
 
-/// What the code of one CPU does its own way.
-@derive(Copy)
+/// The two functions for AES-GCM's authentication tag.
+pub struct GhashRoutine {
+    /// Takes the hash key.
+    pub key: CpuRoutine
+    /// The function that takes the key's first 16 powers, computed before.
+    pub powers: str
+}
+
+/// How code multiplies two 64-bit numbers without carries.
+pub enum ClmulInstructions {
+    /// Every CPU the build allows has the instruction. `write` gets the operands and the result.
+    InPlace { write: fn(mut str, mut FnEmitter, str, str, str) -> () }
+    Call { routine: CpuRoutine, copies: Option<ClmulCopies> }
+}
+
+/// For a loop that multiplies: the compiler makes a copy of the function that has the instruction and
+/// a copy in software, and asks the CPU once which to run.
+pub struct ClmulCopies {
+    /// Ends the name of the copy that has the instruction.
+    pub suffix: str
+    /// The LLVM feature that copy needs.
+    pub feature: str
+    /// The function that returns whether the CPU has the instruction.
+    pub has_fn: str
+    /// Adds `has_fn`.
+    pub define_has_fn: fn(mut TrapSiteTable) -> ()
+    /// Writes the instruction. It gets the operands and the result.
+    pub write: fn(mut str, mut FnEmitter, str, str, str) -> ()
+}
+
+/// What the code of one CPU does its own way. An operation is `None` when the build's CPU settings
+/// leave only the software version.
 pub struct CpuHooks {
     /// Writes the instruction a spinning thread runs between two reads.
     pub spin_hint: fn(mut str, mut FnEmitter) -> ()
-    /// The SHA-1 instructions a build can use, or `None` to hash in software.
-    pub sha1: fn(LlvmTarget, SimdIsa, TargetCpuAttrs) -> Option<HashInstructions>
+    pub sha1: fn(LlvmTarget, SimdIsa, TargetCpuAttrs) -> Option<CpuRoutine>
+    pub sha256: fn(LlvmTarget, SimdIsa, TargetCpuAttrs) -> Option<CpuRoutine>
+    pub sha512: fn(LlvmTarget, SimdIsa, TargetCpuAttrs) -> Option<CpuRoutine>
+    pub crc32: fn(LlvmTarget, SimdIsa, TargetCpuAttrs) -> Option<CpuRoutine>
+    pub aes_ctr: fn(LlvmTarget, SimdIsa, TargetCpuAttrs) -> Option<CpuRoutine>
+    pub ghash: fn(LlvmTarget, SimdIsa, TargetCpuAttrs) -> Option<GhashRoutine>
+    pub clmul: fn(LlvmTarget, SimdIsa, TargetCpuAttrs) -> Option<ClmulInstructions>
 }
 
 pub struct TargetHooks {
@@ -226,7 +265,7 @@ pub fn single_thread_hooks() -> TargetHooks {
         compiler_builtins: .None, weak_c_library: .None,
         lacks_c_function: is_system_c_function, c_symbol_alias: same_c_symbol, errno_function: errno_location,
         runtime_c_functions: no_runtime_c_functions, environ_cell: own_environ_cell, park: .None,
-        thread_exit: .None, arm_feature: no_arm_feature, cpu: CpuHooks { spin_hint: no_spin_hint, sha1: no_hash_instructions },
+        thread_exit: .None, arm_feature: no_arm_feature, cpu: software_cpu_hooks(),
         futex_wake_all: single_thread_futex_wake_all, freestanding_runtime: .None,
         crash_runtime: push_crash_stubs, chip_startup: .None,
     }
@@ -250,8 +289,25 @@ pub fn no_arm_feature(feature: ArmFeature) -> Option<ArmFeatureProbe> { .None }
 /// The CPU has no instruction for it.
 pub fn no_spin_hint(mut out: str, mut fe: FnEmitter) {}
 
-/// Hashes run in software.
-pub fn no_hash_instructions(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs) -> Option<HashInstructions> { .None }
+/// The hooks of a CPU that does all of it in software.
+pub fn software_cpu_hooks() -> CpuHooks {
+    CpuHooks {
+        spin_hint: no_spin_hint, sha1: no_routine, sha256: no_routine, sha512: no_routine,
+        crc32: no_routine, aes_ctr: no_routine, ghash: no_ghash_routine, clmul: no_clmul_instructions,
+    }
+}
+
+pub fn no_routine(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs) -> Option<CpuRoutine> { .None }
+
+priv fn no_ghash_routine(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs) -> Option<GhashRoutine> { .None }
+
+priv fn no_clmul_instructions(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs) -> Option<ClmulInstructions> { .None }
+
+/// For a [[CpuRoutine]] that shares no declarations.
+pub fn no_declarations(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs, mut set: Vec<EmitRow>) {}
+
+/// For a [[CpuRoutine]] whose `declare` adds everything.
+pub fn no_definitions(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs, mut traps: TrapSiteTable) {}
 
 priv fn no_runtime_c_functions(mut out: str, mut decls: Vec<EmitRow>, target: LlvmTarget) {}
 

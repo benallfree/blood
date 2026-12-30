@@ -12,7 +12,7 @@ pub const TARGET_WASM32_UNKNOWN: TargetDefinition = TargetDefinition {
     c_callers_extend: false, stack_probe_attrs: "",
     c_ignores_record_align: false, c_packs_stack_args: false,
     clang_triple: .None, std_archive: false,
-    arm_crypto_baseline: false, arm_sha512_baseline: false, probes_avx512: false, variadic_floats_in_gprs: false, objc_stret: false,
+    arm_crypto_baseline: false, probes_avx512: false, variadic_floats_in_gprs: false, objc_stret: false,
     data_layout: "e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-i128:128-n32:64-S128-ni:1:10:20",
     cpu_flag: .Some("-msimd128"),
     crash_layout: .None,
@@ -23,5 +23,5 @@ pub const TARGET_WASM32_UNKNOWN: TargetDefinition = TargetDefinition {
 priv fn wasm_freestanding_runtime(rt: RtInput) -> Result<str, BodyGap> { try rt.emit_wasm_rt_ir() }
 
 pub fn wasm32_unknown_hooks() -> TargetHooks {
-    TargetHooks { freestanding_runtime: .Some(wasm_freestanding_runtime), ..single_thread_hooks() }
+    TargetHooks { freestanding_runtime: .Some(wasm_freestanding_runtime), cpu: wasm32_cpu_hooks(), ..single_thread_hooks() }
 }

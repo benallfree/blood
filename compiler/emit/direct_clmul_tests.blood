@@ -337,19 +337,19 @@ test "clmul shard planner handles inline_never, always_inline, opt_mode, and twi
     let cands: Vec<(blood.link.UnitId, str)> = [(lid, sym)]
 
     let e1: Set<blood.link.UnitId> = Set.new()
-    clmul_record_emitted_leaf_twins([def_hw.clone()], cands.view_of(), mut e1)
+    clmul_record_emitted_leaf_twins([def_hw.clone()], cands.view_of(), ".pclmul", mut e1)
     assert !e1.contains(lid)
 
     let e2: Set<blood.link.UnitId> = Set.new()
-    clmul_record_emitted_leaf_twins([def_sw.clone()], cands.view_of(), mut e2)
+    clmul_record_emitted_leaf_twins([def_sw.clone()], cands.view_of(), ".pclmul", mut e2)
     assert !e2.contains(lid)
 
     let e3: Set<blood.link.UnitId> = Set.new()
-    clmul_record_emitted_leaf_twins([def_hw.clone(), decl_sw], cands.view_of(), mut e3)
+    clmul_record_emitted_leaf_twins([def_hw.clone(), decl_sw], cands.view_of(), ".pclmul", mut e3)
     assert !e3.contains(lid)
 
     let e4: Set<blood.link.UnitId> = Set.new()
-    clmul_record_emitted_leaf_twins([def_hw, def_sw], cands.view_of(), mut e4)
+    clmul_record_emitted_leaf_twins([def_hw, def_sw], cands.view_of(), ".pclmul", mut e4)
     assert e4.contains(lid)
 
     // @inline(always) loop is not specialized and does not pull helper twins; @inline(never) loop

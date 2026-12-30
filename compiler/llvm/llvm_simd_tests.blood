@@ -231,20 +231,20 @@ test "simd_isa_for maps target triples and clang CPU flags accurately" {
     assert simd_isa_for(LlvmTarget.Aarch64Windows, arm9.view_of()) == SimdIsa.Neon
     assert simd_isa_for(LlvmTarget.Aarch64Linux, arm9c.view_of()) == SimdIsa.NeonCrypto
     let no_attrs = TargetCpuAttrs {}
-    assert clmul_u64_mode(.Aarch64Linux, simd_isa_for(.Aarch64Linux, arm9.view_of()), no_attrs) is .ArmPmullProbe
-    assert clmul_u64_mode(.Aarch64Linux, simd_isa_for(.Aarch64Linux, arm9c.view_of()), no_attrs) is .ArmPmull
+    assert clmul_lowering(.Aarch64Linux, simd_isa_for(.Aarch64Linux, arm9.view_of()), no_attrs) == "@__blood_clmul_u64_arm"
+    assert clmul_lowering(.Aarch64Linux, simd_isa_for(.Aarch64Linux, arm9c.view_of()), no_attrs) == "@__blood_clmul_u64_pmull"
     assert simd_isa_for(LlvmTarget.Aarch64Linux, neo.view_of()) == SimdIsa.NeonCrypto
     assert simd_isa_for(LlvmTarget.Aarch64Linux, neono.view_of()) == SimdIsa.Neon
     assert simd_isa_for(LlvmTarget.Aarch64Linux, neonoa.view_of()) == SimdIsa.Neon
     // Armv9 Neoverse leaves crypto/PMULL optional in Clang; bare n2/v2 stay Neon, +crypto opts in.
     assert simd_isa_for(LlvmTarget.Aarch64Linux, neo_n2.view_of()) == SimdIsa.Neon
     assert simd_isa_for(LlvmTarget.Aarch64Linux, neo_v2.view_of()) == SimdIsa.Neon
-    assert clmul_u64_mode(.Aarch64Linux, simd_isa_for(.Aarch64Linux, neo_n2.view_of()), no_attrs) is .ArmPmullProbe
-    assert clmul_u64_mode(.Aarch64Linux, simd_isa_for(.Aarch64Linux, neo_v2.view_of()), no_attrs) is .ArmPmullProbe
+    assert clmul_lowering(.Aarch64Linux, simd_isa_for(.Aarch64Linux, neo_n2.view_of()), no_attrs) == "@__blood_clmul_u64_arm"
+    assert clmul_lowering(.Aarch64Linux, simd_isa_for(.Aarch64Linux, neo_v2.view_of()), no_attrs) == "@__blood_clmul_u64_arm"
     assert simd_isa_for(LlvmTarget.Aarch64Linux, neo_n2c.view_of()) == SimdIsa.NeonCrypto
     assert simd_isa_for(LlvmTarget.Aarch64Linux, neo_v2c.view_of()) == SimdIsa.NeonCrypto
-    assert clmul_u64_mode(.Aarch64Linux, simd_isa_for(.Aarch64Linux, neo_n2c.view_of()), no_attrs) is .ArmPmull
-    assert clmul_u64_mode(.Aarch64Linux, simd_isa_for(.Aarch64Linux, neo_v2c.view_of()), no_attrs) is .ArmPmull
+    assert clmul_lowering(.Aarch64Linux, simd_isa_for(.Aarch64Linux, neo_n2c.view_of()), no_attrs) == "@__blood_clmul_u64_pmull"
+    assert clmul_lowering(.Aarch64Linux, simd_isa_for(.Aarch64Linux, neo_v2c.view_of()), no_attrs) == "@__blood_clmul_u64_pmull"
     assert simd_isa_for(LlvmTarget.Aarch64MacOs, empty.view_of()) == SimdIsa.NeonCrypto
     assert simd_isa_for(LlvmTarget.Aarch64MacOs, m3.view_of()) == SimdIsa.NeonCrypto
     // Unprobed literal -march=native stays at conservative baseline (matching LLVM fallback).
@@ -270,30 +270,30 @@ test "simd_isa_for maps target triples and clang CPU flags accurately" {
     assert simd_isa_for(LlvmTarget.Aarch64Linux, arm_crypto_off.view_of()) == SimdIsa.Neon
     assert simd_isa_for(LlvmTarget.Aarch64Windows, arm_sha2_only.view_of()) == SimdIsa.Neon
     assert simd_isa_for(LlvmTarget.Aarch64Windows, arm_aes_sha2.view_of()) == SimdIsa.NeonCrypto
-    // Apple arm64 clmul_u64_mode respects masked-off ISA tiers instead of assuming pmull.
+    // Apple arm64 clmul_lowering respects masked-off ISA tiers instead of assuming pmull.
     let mac_no_aes: Vec<str> = ["-mcpu=apple-m1", "-Xclang", "-target-feature", "-Xclang", "-aes"]
     let mac_no_neon: Vec<str> = ["-mcpu=apple-m1", "-Xclang", "-target-feature", "-Xclang", "-neon"]
     assert simd_isa_for(LlvmTarget.Aarch64MacOs, mac_no_aes.view_of()) == SimdIsa.Neon
     assert simd_isa_for(LlvmTarget.Aarch64MacOs, mac_no_neon.view_of()) == SimdIsa.Generic
-    assert clmul_u64_mode(.X86_64Linux, .X86Avx2, no_attrs) is .X86Pclmul
-    assert clmul_u64_mode(.X86_64Linux, .X86Avx512Bw, no_attrs) is .X86Pclmul
-    assert clmul_u64_mode(.X86_64MacOs, .X86Avx2, no_attrs) is .X86Pclmul
-    assert clmul_u64_mode(.X86_64Windows, .X86Avx512Bw, no_attrs) is .X86Pclmul
-    assert clmul_u64_mode(.X86_64Linux, .Generic, no_attrs) is .X86Pclmul
-    assert clmul_u64_mode(.X86_64Linux, .X86Ssse3, no_attrs) is .X86Pclmul
-    assert clmul_u64_mode(.Aarch64MacOs, .NeonCrypto, no_attrs) is .ArmPmull
-    assert clmul_u64_mode(.Aarch64MacOs, .Neon, no_attrs) is .Software
-    assert clmul_u64_mode(.Aarch64MacOs, .Generic, no_attrs) is .Software
-    assert clmul_u64_mode(.Aarch64Linux, .NeonCrypto, no_attrs) is .ArmPmull
-    assert clmul_u64_mode(.Aarch64Linux, .Neon, no_attrs) is .ArmPmullProbe
-    assert clmul_u64_mode(.Aarch64Linux, .Generic, no_attrs) is .Software
-    assert clmul_u64_mode(.Aarch64Windows, .NeonCrypto, no_attrs) is .ArmPmull
-    assert clmul_u64_mode(.Aarch64Windows, .Neon, no_attrs) is .ArmPmullProbe
-    assert clmul_u64_mode(.Aarch64Windows, .Generic, no_attrs) is .Software
-    assert clmul_u64_mode(.Wasm32Unknown, .WasmSimd128, no_attrs) is .Software
-    assert clmul_u64_mode(.Wasm32Unknown, .X86Avx2, no_attrs) is .Software
-    assert clmul_u64_mode(.Wasm32Wasi, .Generic, no_attrs) is .Software
-    assert clmul_u64_mode(.Wasm32Wasi, .NeonCrypto, no_attrs) is .Software
+    assert clmul_lowering(.X86_64Linux, .X86Avx2, no_attrs) == "@__blood_clmul_u64_x86"
+    assert clmul_lowering(.X86_64Linux, .X86Avx512Bw, no_attrs) == "@__blood_clmul_u64_x86"
+    assert clmul_lowering(.X86_64MacOs, .X86Avx2, no_attrs) == "@__blood_clmul_u64_x86"
+    assert clmul_lowering(.X86_64Windows, .X86Avx512Bw, no_attrs) == "@__blood_clmul_u64_x86"
+    assert clmul_lowering(.X86_64Linux, .Generic, no_attrs) == "@__blood_clmul_u64_x86"
+    assert clmul_lowering(.X86_64Linux, .X86Ssse3, no_attrs) == "@__blood_clmul_u64_x86"
+    assert clmul_lowering(.Aarch64MacOs, .NeonCrypto, no_attrs) == "@__blood_clmul_u64_pmull"
+    assert clmul_lowering(.Aarch64MacOs, .Neon, no_attrs) == "software"
+    assert clmul_lowering(.Aarch64MacOs, .Generic, no_attrs) == "software"
+    assert clmul_lowering(.Aarch64Linux, .NeonCrypto, no_attrs) == "@__blood_clmul_u64_pmull"
+    assert clmul_lowering(.Aarch64Linux, .Neon, no_attrs) == "@__blood_clmul_u64_arm"
+    assert clmul_lowering(.Aarch64Linux, .Generic, no_attrs) == "software"
+    assert clmul_lowering(.Aarch64Windows, .NeonCrypto, no_attrs) == "@__blood_clmul_u64_pmull"
+    assert clmul_lowering(.Aarch64Windows, .Neon, no_attrs) == "@__blood_clmul_u64_arm"
+    assert clmul_lowering(.Aarch64Windows, .Generic, no_attrs) == "software"
+    assert clmul_lowering(.Wasm32Unknown, .WasmSimd128, no_attrs) == "software"
+    assert clmul_lowering(.Wasm32Unknown, .X86Avx2, no_attrs) == "software"
+    assert clmul_lowering(.Wasm32Wasi, .Generic, no_attrs) == "software"
+    assert clmul_lowering(.Wasm32Wasi, .NeonCrypto, no_attrs) == "software"
 
     // Exact flag tokens and left-to-right last-flag-wins ordering on x86-64, ARM64, and wasm32.
     let x_avx2_off: Vec<str> = ["-mavx2", "-mno-avx2"]
@@ -4523,7 +4523,7 @@ test "x86 simd_target matches LLVM 23 CPU names, soft-float, +nosoft-float, and 
     let hw_nosf = TargetCpuAttrs { cpu: "haswell", features: "+soft-float,+nosoft-float" }
     let hw_clr = TargetCpuAttrs { cpu: "haswell", features: "+soft-float,-soft-float" }
     assert !target_has_pclmul(lx, hw_nosf)
-    assert clmul_u64_mode(lx, .X86Avx2, hw_nosf) is .Software
+    assert clmul_lowering(lx, .X86Avx2, hw_nosf) == "software"
     assert target_has_pclmul(lx, hw_clr)
     assert !target_has_pclmul(lx, TargetCpuAttrs { cpu: "haswell", features: "+nopclmul" })
     let cpu_nosf = TargetCpuAttrs { cpu: "haswell+soft-float+nosoft-float", features: "" }
@@ -4592,7 +4592,7 @@ test "x86-64 +soft-float disables AVX-512 VNNI/VBMI2, cpu_has mask, and all x86 
                 assert !target_has_avx512_vnni(t, a, w)
                 assert !target_has_avx512_vbmi2(t, a, w)
             }
-            let cs = target_crypto_state(t, a)
+            let cs = eval_x86_crypto(a)
             assert !cs.ssse3 && !cs.avx2 && !cs.aes && !cs.clmul && !cs.sha1 && !cs.sha256
         }
         for t in [lx, win] {
@@ -4603,7 +4603,7 @@ test "x86-64 +soft-float disables AVX-512 VNNI/VBMI2, cpu_has mask, and all x86 
             ) == 0u16
         }
     }
-    let cpu_sf = target_crypto_state(lx, TargetCpuAttrs { cpu: "znver4+soft-float", features: "" })
+    let cpu_sf = eval_x86_crypto(TargetCpuAttrs { cpu: "znver4+soft-float", features: "" })
     assert !cpu_sf.ssse3 && !cpu_sf.avx2 && !cpu_sf.aes
     assert !cpu_sf.clmul && !cpu_sf.sha1 && !cpu_sf.sha256
 
@@ -4613,7 +4613,7 @@ test "x86-64 +soft-float disables AVX-512 VNNI/VBMI2, cpu_has mask, and all x86 
         assert target_has_avx512_vnni(lx, clr, w)
         assert target_has_avx512_vbmi2(lx, clr, w)
     }
-    let cs_clr = target_crypto_state(lx, clr)
+    let cs_clr = eval_x86_crypto(clr)
     assert cs_clr.ssse3 && cs_clr.avx2 && cs_clr.aes
     assert cs_clr.clmul && cs_clr.sha1 && cs_clr.sha256
     assert x86_cpu_has_mask_allowed(lx, clr, SimdIsa.X86Avx2) == TARGET_FEATURE_ALL_MASK

@@ -1097,6 +1097,11 @@ priv fn eval_x86_crypto_state(
     st
 }
 
+/// Evaluates `attrs.cpu` modifiers followed by `attrs.features` in order,
+/// preserving unspecified features as allowed so runtime probes stay enabled until disabled.
+/// Matches fail-closed LLVM `ClearImpliedBits` cascades rather than every `ApplyFeatureFlag`
+/// prerequisite implication on `+feat` (for example, `"-sse2,+aes"` and `"-neon,+sha3"` stay
+/// disabled unless the base SIMD feature is also re-enabled).
 priv fn eval_x86_crypto(attrs: TargetCpuAttrs) -> TargetCryptoState {
     let st = eval_x86_crypto_state(
         "znver4",
@@ -1191,18 +1196,6 @@ priv fn eval_wasm_crypto(attrs: TargetCpuAttrs) -> TargetCryptoState {
         if e.feat == "simd128" { simd128 = e.toggle is .Enable }
     }
     TargetCryptoState { wasm_simd128: simd128 }
-}
-
-/// Evaluates `attrs.cpu` modifiers followed by `attrs.features` in order for `target`,
-/// preserving unspecified features as allowed so runtime probes stay enabled until disabled.
-/// Matches fail-closed LLVM `ClearImpliedBits` cascades rather than every `ApplyFeatureFlag`
-/// prerequisite implication on `+feat` (for example, `"-sse2,+aes"` and `"-neon,+sha3"` stay
-/// disabled unless the base SIMD feature is also re-enabled).
-priv fn target_crypto_state(target: LlvmTarget, attrs: TargetCpuAttrs) -> TargetCryptoState {
-    if is_x86_64_target(target) { return eval_x86_crypto(attrs) }
-    if target_is_arm64(target) { return eval_arm_crypto(attrs) }
-    if target_cpu(target).arch is .Wasm32 { return eval_wasm_crypto(attrs) }
-    TargetCryptoState {}
 }
 
 pub const TARGET_FEATURE_AVX512_V4: u16 = 1u16

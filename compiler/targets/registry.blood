@@ -63,6 +63,7 @@ pub fn TargetSpec.toolchain(s: TargetSpec) -> blood.drive_core.Toolchain {
 pub fn TargetSpec.hooks(s: TargetSpec) -> TargetHooks {
     match s {
         .Darwin(.MacOs(.X86_64)) => macos_x64_hooks(),
+        .Darwin(.MacOs(.Aarch64)) => macos_arm64_hooks(),
         .Darwin => apple_hooks(),
         .Linux { arch: .X86_64, .. } => linux_x64_hooks(),
         .Linux { arch: .Aarch64, .. } => linux_arm64_hooks(),

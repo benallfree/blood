@@ -126,7 +126,7 @@ test "clang lowers CryptoSha512Blocks on AArch64 Linux through a cached HWCAP_SH
         }
         let ir_grace_off = sha512_ir_for("aarch64-unknown-linux-gnu", .NeonCrypto, TargetCpuAttrs { cpu: "grace+crypto+nocrypto", features: "" })?
         assert !sha512_has_helpers(ir_grace_off) && !ir_grace_off.contains("getauxval")
-        let st_neon_sha3 = target_crypto_state(.Aarch64Linux, TargetCpuAttrs { cpu: "", features: "-neon,+sha3" })
+        let st_neon_sha3 = eval_arm_crypto(TargetCpuAttrs { cpu: "", features: "-neon,+sha3" })
         assert st_neon_sha3.sha3 is .Disabled && !st_neon_sha3.sha512
         for on_f in ["-sha3,+sha3", "+sha3,-sha2,+sha3", "+sha3,-aes"] {
             let ir_re = sha512_ir_for("aarch64-unknown-linux-gnu", .NeonCrypto, TargetCpuAttrs { cpu: "", features: on_f.clone() })?

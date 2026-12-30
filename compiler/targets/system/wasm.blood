@@ -81,6 +81,6 @@ pub fn wasi_hooks() -> TargetHooks {
     TargetHooks {
         runtime_c_functions: wasi_runtime_c_functions, entry_c_functions: wasi_entry_c_functions,
         start_function: wasi_start_function, weak_c_library: .Some(push_wasi_weak_libc_fallbacks),
-        ..single_thread_hooks()
+        cpu: wasm32_cpu_hooks(), ..single_thread_hooks()
     }
 }

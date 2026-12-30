@@ -1,0 +1,67 @@
+/// Carry-less multiply with x86-64's `PCLMULQDQ`. No x86-64 level promises it, not even x86-64-v3, so
+/// a program asks CPUID unless the build names a CPU that has it.
+namespace compiler;
+
+pub fn x64_clmul(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs) -> Option<ClmulInstructions> {
+    if !eval_x86_crypto(attrs).clmul { return .None }
+    if target_has_pclmul(target, attrs) { return .Some(.InPlace { write: write_pclmul }) }
+    let routine = CpuRoutine { function: "@__blood_clmul_u64_x86", asks_cpu: false, declare: no_declarations, define: define_clmul_x86 }
+    .Some(.Call {
+        routine,
+        copies: .Some(ClmulCopies {
+            suffix: ".pclmul", feature: "+pclmul", has_fn: "@__blood_has_pclmul",
+            define_has_fn: push_x86_has_pclmul, write: write_pclmul,
+        }),
+    })
+}
+
+priv fn write_pclmul(mut out: str, mut fe: FnEmitter, l: str, r: str, d: str) {
+    push_x86_pclmul_decl(mut fe.traps)
+    let n = fresh_tmp(mut fe)
+    let ins_a = "  %clm_a_~n = insertelement <2 x i64> zeroinitializer, i64 ~0, i32 0\n"
+    let ins_b = "  %clm_b_~n = insertelement <2 x i64> zeroinitializer, i64 ~0, i32 0\n"
+    let mul_t =
+        "  %clm_p_~n = call ~0 @llvm.x86.pclmulqdq(~0 %clm_a_~n, ~0 %clm_b_~n, i8 0)\n"
+    let ext_t = "  ~0 = extractelement <2 x i64> %clm_p_~n, i32 0\n"
+    emit_ir1(mut out, fe, ins_a, n, l)
+    emit_ir1(mut out, fe, ins_b, n, r)
+    emit_ir1(mut out, fe, mul_t, n, "<2 x i64>")
+    emit_ir1(mut out, fe, ext_t, n, d)
+}
+
+/// The hardware function keeps its own attributes and no `inlinehint`, so LLVM never inlines it into
+/// a caller compiled without `+pclmul`.
+priv fn define_clmul_x86(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs, mut traps: TrapSiteTable) {
+    push_x86_pclmul_decl(mut traps)
+    traps.sites.push(target_feature_attr_row("#3", "+pclmul", attrs))
+    push_x86_has_pclmul(mut traps)
+    traps.allocs.push(text_def_row("@__blood_clmul_u64_pclmul", clmul_u64_pclmul_ir(), true))
+    traps.allocs.push(clmul_software_row())
+    traps.allocs.push(text_def_row("@__blood_clmul_u64_x86", clmul_u64_x86_dispatch_ir(), true))
+}
+
+/// Marks the software fallback call `noinline` so dispatched callers do not copy the 64-round
+/// loop at every site while the software version keeps `inlinehint` on its direct call.
+priv fn clmul_u64_x86_dispatch_ir() -> str {
+    let out = "define internal fastcc i64 @__blood_clmul_u64_x86(i64 %a, i64 %b) #0 {\nentry:\n"
+    out.push("  %hw = call fastcc i1 @__blood_has_pclmul()\n")
+    out.push("  br i1 %hw, label %use_hw, label %use_sw, !prof ${COLD_PROF_ELSE_WEIGHTS}\n")
+    out.push("use_hw:\n  %rh = tail call fastcc i64 @__blood_clmul_u64_pclmul(i64 %a, i64 %b)\n")
+    out.push("  ret i64 %rh\nuse_sw:\n")
+    out.push("  %rs = tail call fastcc i64 @__blood_clmul_u64_sw(i64 %a, i64 %b) noinline\n")
+    out.push("  ret i64 %rs\n}\n")
+    out
+}
+
+/// Builds `@__blood_clmul_u64_pclmul` under attribute group `#3` (`+pclmul`) for runtime-probed
+/// x86-64 callers.
+priv fn clmul_u64_pclmul_ir() -> str {
+    let out = "define internal fastcc i64 @__blood_clmul_u64_pclmul(i64 %a, i64 %b) "
+    out.push("nofree nosync memory(none) #3 {\nentry:\n")
+    out.push("  %va = insertelement <2 x i64> zeroinitializer, i64 %a, i32 0\n")
+    out.push("  %vb = insertelement <2 x i64> zeroinitializer, i64 %b, i32 0\n")
+    out.push("  %p = call <2 x i64> @llvm.x86.pclmulqdq(<2 x i64> %va, <2 x i64> %vb, i8 0)\n")
+    out.push("  %r = extractelement <2 x i64> %p, i32 0\n")
+    out.push("  ret i64 %r\n}\n")
+    out
+}
