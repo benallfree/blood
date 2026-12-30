@@ -613,17 +613,6 @@ test "profile static: cross-target L1I uses target is_apple, rejects Linux objdu
     }
 }
 
-test "profile: android NDK resolve prefers BLOOD_CC over NDK clang and ignores non-Android" {
-    let android = blood.drive_core.ANDROID_ARM64
-    let linux = blood.drive_core.LINUX_X64
-    assert profile_resolve_android_cc(android, "", Option<str>.None) == .Err(blood.drive_core.android_ndk_missing_message())
-    assert profile_resolve_android_cc(android, "/usr/bin/clang", Option<str>.None) == .Ok(Option.Some("/usr/bin/clang"))
-    assert profile_resolve_android_cc(android, "", Option.Some("/ndk/clang")) == .Ok(Option.Some("/ndk/clang"))
-    assert profile_resolve_android_cc(android, "/usr/bin/clang", Option.Some("/ndk/clang")) == .Ok(Option.Some("/usr/bin/clang"))
-    assert profile_resolve_android_cc(linux, "", Option<str>.None) == .Ok(Option<str>.None)
-    assert profile_resolve_android_cc(linux, "/usr/bin/clang", Option.Some("/ndk/clang")) == .Ok(Option<str>.None)
-}
-
 test "profile static: selects --macho for Mach-O targets and parses llvm-objdump --macho offset-0 output" {
     let macho_arm_flags: Vec<str> = ["--macho", "-d", "--no-show-raw-insn", "-r", "--mattr=+all"]
     let macho_x64_flags: Vec<str> = ["--macho", "-d", "--no-show-raw-insn", "-r"]

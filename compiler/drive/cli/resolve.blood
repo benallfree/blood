@@ -1289,13 +1289,14 @@ priv fn cli_build_explicit_out(out: str, kind: blood.drive_core.LinkKind, target
     let .Some(parsed) = (try blood.drive_core.Target.parse_or_host(target)).ok() else {
         return out.clone()
     }
-    if !parsed.system().msvc_link { return out.clone() }
+    let suffix = parsed.toolchain().program_suffix
+    if suffix == "" { return out.clone() }
     if out.len() == 0 || blood.drive_core.path_is_sep(out.byte(out.len() - 1)) {
         return out.clone()
     }
     if std.path.file_name_view_in(.Windows, out) is .None { return out.clone() }
     if std.path.extension_view_in(.Windows, out) is .Some(_) { return out.clone() }
-    "$out${parsed.profile().exe_ext()}"
+    "$out$suffix"
 }
 
 /// Fill omitted `entry` (from the nearest enclosing `package.blood`, stopping at `workspace.blood`

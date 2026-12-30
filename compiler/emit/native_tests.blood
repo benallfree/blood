@@ -618,7 +618,7 @@ test "native sources compile once, link through LinkPlan and answer a real binar
             objs_dir: "$dir/objs"
             cc_path: cc_path.clone()
             cc
-            target_flag: blood.drive_core.link_target_flag(blood.drive_core.host_target())
+            target_flag: blood.drive_core.link_effective_target_flag(blood.drive_core.host_target())
             c_flags: ["-O0"]
             include_dirs: [inc.clone()]
             sources: [NativeSource { path: "$dir/answer.c" }, NativeSource { path: "$dir/main.c" }]
@@ -668,10 +668,10 @@ test "a release link diets the binary and a test link adds no flag" {
     assert nn_eq(blood.drive_core.link_flags(blood.drive_core.EmitPurpose.Release, blood.drive_core.LinkFlavor.Apple), ["-Wl,-x"])
 }
 
-/// Parse `text` and answer its `link_target_flag`, so each row below names the spelling a user or
+/// Parse `text` and answer its `link_effective_target_flag`, so each row below names the spelling a user or
 /// `clang -dumpmachine` writes.
 priv fn nn_link_target_flag(text: str) -> str fails { blood.drive_core.TargetInvalid } {
-    blood.drive_core.link_target_flag(blood.drive_core.Target.parse(text)?)
+    blood.drive_core.link_effective_target_flag(blood.drive_core.Target.parse(text)?)
 }
 
 /// Whether `Target.parse` refuses `text` outright.
@@ -679,7 +679,7 @@ priv fn nn_target_refused(text: str) -> bool {
     (try blood.drive_core.Target.parse(text)).ok() is Option.None
 }
 
-test "link_target_flag pins every Apple destination's deployment floor and nothing elsewhere" {
+test "link_effective_target_flag pins every Apple destination's deployment floor and names other triples as they are" {
     assert nn_link_target_flag("arm64-apple-darwin27.0.0")? == "--target=arm64-apple-macosx15.0"
     assert nn_link_target_flag(" x86_64-apple-darwin ")? == "--target=x86_64-apple-macosx15.0"
     assert nn_link_target_flag("aarch64-apple-darwin")? == "--target=arm64-apple-macosx15.0"
@@ -700,10 +700,10 @@ test "link_target_flag pins every Apple destination's deployment floor and nothi
     assert nn_link_target_flag("arm64-apple-watchos26.0")? == "--target=arm64-apple-watchos26.0"
     assert nn_link_target_flag("arm64-apple-watchos-simulator")?
         == "--target=arm64-apple-watchos10.4-simulator"
-    assert nn_link_target_flag("x86_64-unknown-linux-gnu")? == ""
-    assert nn_link_target_flag("aarch64-unknown-linux-gnu")? == ""
-    assert nn_link_target_flag("x86_64-redhat-linux-gnu")? == ""
-    assert nn_link_target_flag("wasm32-wasip1")? == ""
+    assert nn_link_target_flag("x86_64-unknown-linux-gnu")? == "--target=x86_64-unknown-linux-gnu"
+    assert nn_link_target_flag("aarch64-unknown-linux-gnu")? == "--target=aarch64-unknown-linux-gnu"
+    assert nn_link_target_flag("x86_64-redhat-linux-gnu")? == "--target=x86_64-unknown-linux-gnu"
+    assert nn_link_target_flag("wasm32-wasip1")? == "--target=wasm32-wasip1"
     assert nn_link_target_flag("x86_64-pc-windows-msvc")? == "--target=x86_64-pc-windows-msvc"
     // A device version below the watchOS floor and an x86_64 iOS device name no target at all, so
     // `Target.parse` refuses them before any flag is rendered.

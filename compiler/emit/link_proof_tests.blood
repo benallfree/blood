@@ -2387,19 +2387,12 @@ test "lp_preflight leaves android-arm64 unreceipted" {
     }
 }
 
-/// No shipped target is COFF without Microsoft's linker, so the test builds that system.
-test "a link proof rejects a COFF target of another OS before probing tools" {
-    let win = compiler.target_system(.X86_64Windows)
-    assert link_proof_target_supported(win, .Msvc)
-    let coff_only = compiler.TargetSystem { msvc_link: false, ..win }
-    assert coff_only.obj_format is .Coff
-    assert !link_proof_target_supported(coff_only, .Msvc)
-    assert !link_proof_target_supported(coff_only, .Wasm)
-    assert !link_proof_target_supported(compiler.target_system(.X86_64Linux), .Musl)
-    assert !link_proof_target_supported(compiler.target_system(.Aarch64Android), .Android)
-    assert link_proof_target_supported(compiler.target_system(.X86_64Linux), .Gnu)
-    assert link_proof_target_supported(compiler.target_system(.Aarch64MacOs), .Darwin)
-    assert link_proof_target_supported(compiler.target_system(.Wasm32Unknown), .Wasm)
+test "only targets whose links Blood can describe have a link proof" {
+    for t in [
+        blood.drive_core.WINDOWS_X64, blood.drive_core.LINUX_X64, blood.drive_core.MACOS_ARM64,
+        blood.drive_core.WASM32_UNKNOWN,
+    ] { assert t.toolchain().link_proof }
+    for t in [blood.drive_core.LINUX_X64_MUSL, blood.drive_core.ANDROID_ARM64] { assert !t.toolchain().link_proof }
 }
 
 test "prove_native_inputs preserves exact blood.native.inputs.v9 digest across ld_flags" {
@@ -3762,7 +3755,7 @@ test "native host_cache shares c*.o across workspaces, honors ReadOnly, and neve
             }
             // An identity without compilation-dir pins still keeps `-g` objects local.
             let unpinned_cc = CcIdentity {
-                flags: [f.clone() for f in cc.flags if f != REPRO_FILE_COMP_DIR_FLAG && f != REPRO_DEBUG_COMP_DIR_FLAG],
+                flags: [f.clone() for f in cc.flags if f != blood.drive_core.REPRO_FILE_COMP_DIR_FLAG && f != blood.drive_core.REPRO_DEBUG_COMP_DIR_FLAG],
                 ..cc.clone()
             }
             let (_, dbg_sp, _, dbg_objs) = link_package_with_proof(

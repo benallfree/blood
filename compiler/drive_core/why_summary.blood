@@ -1099,12 +1099,9 @@ priv enum WindowsSdkHint { X64, Arm64 }
 /// target was supplied. Non-Windows targets (such as Wasm or Linux) need no Windows SDK.
 priv fn windows_sdk_hint_for(target: Option<Target>, host_arch: Option<compiler.TargetArch>) -> Option<WindowsSdkHint> {
     match target {
-        .Some(t) => if !t.system().msvc_link {
-            .None
-        } else if t.arch() is .Aarch64 {
-            .Some(.Arm64)
-        } else {
-            .Some(.X64)
+        .Some(t) => {
+            let install_hint = t.toolchain().install_hint
+            install_hint(t.arch())
         }
         .None => match host_arch {
             .Some(.Aarch64) => .Some(.Arm64)

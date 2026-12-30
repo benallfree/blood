@@ -180,9 +180,9 @@ test "Windows MSVC targets emit valid Win64/AAPCS64 IR with _errno and pass clan
         assert target_from_triple("x86_64-windows-msvc") is Option.Some(LlvmTarget.X86_64Windows)
         assert target_from_triple("aarch64-pc-windows-msvc") is Option.Some(LlvmTarget.Aarch64Windows)
         assert target_from_triple("arm64-pc-windows-msvc") is Option.Some(LlvmTarget.Aarch64Windows)
-        assert target_system(LlvmTarget.X86_64Windows).msvc_link && target_system(LlvmTarget.Aarch64Windows).msvc_link
+        assert (target_system(LlvmTarget.X86_64Windows).os is .Windows) && (target_system(LlvmTarget.Aarch64Windows).os is .Windows)
         assert !target_system(LlvmTarget.X86_64Windows).objc_runtime && !target_system(LlvmTarget.Aarch64Windows).objc_runtime
-        assert !target_system(LlvmTarget.X86_64Linux).msvc_link && !target_system(LlvmTarget.Aarch64MacOs).msvc_link
+        assert !(target_system(LlvmTarget.X86_64Linux).os is .Windows) && !(target_system(LlvmTarget.Aarch64MacOs).os is .Windows)
         assert target_stores_le(LlvmTarget.X86_64Windows) && target_stores_le(LlvmTarget.Aarch64Windows)
         assert target_blame_section(LlvmTarget.X86_64Windows) == ""
         assert target_blame_section(LlvmTarget.Aarch64Windows) == ""

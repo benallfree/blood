@@ -54,8 +54,8 @@ priv fn link_scratch_lease_cleanup(move lease: LinkScratchLease) needs { std.os.
     link_pinned_stage_cleanup(move scratch)
 }
 
-/// Exclusively create this attempt's private `0700` scratch directory (and Windows PE stage dir
-/// when targeting COFF) through [[link_create_pinned_stage_dir]], pinning empty directories via
+/// Exclusively create this attempt's private `0700` scratch directory (and the folder of
+/// [[Toolchain.output_stage]]) through [[link_create_pinned_stage_dir]], pinning empty directories via
 /// `O_NOFOLLOW` + `FileId`, stamping `.blood-stage-owner` leases, and failing `EEXIST` without
 /// touching pre-existing entries.
 priv fn link_open_scratch(plan: LinkPlan, pid: i32, nonce: u64, inputs: LinkInputs) -> (LinkScratch, LinkScratchLease) needs { std.os.Libc } fails { std.os.Errno } {
@@ -65,9 +65,8 @@ priv fn link_open_scratch(plan: LinkPlan, pid: i32, nonce: u64, inputs: LinkInpu
     let pinned_scratch = link_create_pinned_stage_dir(path_parent_dir(scratch_dir), path_basename(scratch_dir), scratch_dir, scratch_payload)?
     let scratch = LinkScratch.of(path_join_sep(scratch_dir.clone(), "link"), pid, nonce)
     scratch.scratch_dir = .Some(scratch_dir)
-    let pinned_pe: Option<PinnedStageDir> = if plan.target.is_coff() {
-        let pdb_mode = WinPdbMode.for_system(plan.target.system(), inputs.ld_flags)
-        let st = windows_pe_stage(plan.out_path, plan.kind, pid, nonce, pdb_mode)
+    let pinned_pe: Option<PinnedStageDir> = if plan.target.toolchain().output_stage is .Some(output_stage) {
+        let st = output_stage(plan, inputs, pid, nonce).clone()
         let pe_ok_name = !ascii_eq_ignore_case(link_trim_win_trailing_dots_spaces(path_basename(plan.out_path)), LINK_STAGE_OWNER_FILE)
         let pe_payload: Option<str> = if pid > 0 && pe_ok_name { link_stage_prepare_payload(.WinPe, pid.to_u32()) } else { .None }
         let pe_dir = try {
@@ -308,81 +307,19 @@ fn link_stage_response(plan: LinkPlan, inputs: LinkInputs, scratch: LinkScratch)
     write_rsp_exclusive(scratch.rsp, link_rsp_text_with_res(plan, inputs, win_res_path))?
 }
 
-/// Final compiler-driver argv for a link that may inject an Android NDK sysroot. On Android
-/// compiler-driver links, and whenever a non-blank `sysroot` is supplied, blank `--sysroot`
-/// tokens in the package's `ld_flags` are dropped before `link_argv_with_ver` sees them, even
-/// when a valid `--sysroot` is already present. When a non-blank `sysroot` is supplied and the
-/// resulting argv names no sysroot, `--sysroot=<sysroot>` goes in front of it: Clang applies
-/// last-flag-wins to `--sysroot`, so a trailing blank `--sysroot` in `ld_flags` would override an
-/// injected or earlier valid sysroot, and prepending keeps an injected one ahead of every package
-/// `ld_flags` operand, including a dangling two-argument flag that would swallow an appended
-/// value. The blank-token strip runs once before `link_argv_with_ver`, so the argv inspected here
-/// holds no blank `--sysroot` and does not need a second walk. Only this wrapper strips blank
-/// tokens; direct-linker recipes and wasm links call `link_argv_with_ver` or `link_wasm_argv`
-/// directly and see `ld_flags` unchanged.
+/// The arguments for the NDK's clang. Blank `--sysroot` tokens in the package's `ld_flags` are dropped
+/// first, because Clang applies last-flag-wins to `--sysroot` and a trailing blank one would override
+/// a valid one. A non-blank `sysroot` goes in front of the arguments when they name none, ahead of any
+/// two-argument flag in `ld_flags` that would swallow an appended value.
 pub fn link_argv_with_android_sysroot(
     plan: LinkPlan, inputs: LinkInputs, rsp: str, tmp: str, lld: LinkLld, knobs: LinkKnobs, ver_path: str,
     sysroot: Option<str>,
 ) -> Vec<str> {
-    let trimmed = match sysroot { .Some(sr) => sr.trim(), .None => "" }
-    let clean = if plan.target.system().ndk || trimmed != "" {
-        LinkInputs { ld_flags: cc_flags_strip_blank_sysroot(inputs.ld_flags.clone()), ..inputs.clone() }
-    } else {
-        inputs.clone()
-    }
+    let clean = LinkInputs { ld_flags: cc_flags_strip_blank_sysroot(inputs.ld_flags.clone()), ..inputs.clone() }
     let argv = link_argv_with_ver(plan, clean, rsp, tmp, lld, knobs, ver_path)
+    let trimmed = (sysroot ?? "").trim()
     if trimmed == "" { return argv }
     cc_flags_prepend_android_sysroot(move argv, trimmed)
-}
-
-priv struct DirectLinkPaths {
-    rsp: str,
-    ver_path: str,
-    link_out: str,
-    cc_prog: str,
-}
-
-/// A missing recipe or a flag we cannot translate sends the whole link through Clang. The bool
-/// is true when the direct recipe inlined every object path and never read paths.rsp.
-fn direct_link_command(
-    plan: LinkPlan, inputs: LinkInputs, paths: DirectLinkPaths, lld: LinkLld, mold: Option<(str, LinkInputs)>,
-) -> Option<(std.sys.Command, bool)> needs { std.os.Libc } {
-    let target = plan.target
-    match target.obj_format() {
-        compiler.ObjFormat.Coff => {
-            if !target.system().msvc_link || !(std.os.target() is .Windows) || !win_direct_lld_enabled_from(env_text("BLOOD_WIN_DIRECT_LLD")) { return .None }
-            let .Some(tc) = discover_win_lld_toolchain_cached(toolchain_cache_dir(), paths.cc_prog, target) else { return .None }
-            let .Some(argv) = link_win_lld_argv(plan, inputs, paths.rsp, paths.link_out, tc.lib_paths) else { return .None }
-            Option.Some((link_cc_command(tc.lld_link, argv, false), false))
-        }
-        compiler.ObjFormat.MachO => {
-            if !direct_ld_enabled() || !link_can_use_direct_ld(target, paths.cc_prog, lld) { return .None }
-            let filelist = "${paths.rsp}.filelist"
-            if !(std.os.target() is .MacOs) || !write_darwin_filelist(filelist, plan, inputs) { return .None }
-            let .Some(tc) = discover_darwin_ld_toolchain_cached(toolchain_cache_dir(), paths.cc_prog, target) else { return .None }
-            let .Some(argv) = darwin_direct_ld_argv(tc, plan, inputs, filelist, paths.link_out, paths.ver_path) else { return .None }
-            Option.Some((link_cc_command(tc.ld, argv, false), false))
-        }
-        compiler.ObjFormat.Elf => {
-            if !direct_ld_enabled() || !link_can_use_direct_ld(target, paths.cc_prog, lld) { return .None }
-            let .Some(tc) = discover_elf_lld_toolchain_cached(toolchain_cache_dir(), paths.cc_prog, target, lld, link_is_shared(plan.kind)) else { return .None }
-            let lld_prog = tc.lld.clone()
-            match mold {
-                Option.Some((mp, mi)) => {
-                    match elf_direct_mold_argv(tc.clone(), plan.clone(), mi, paths.link_out.clone(), lld.clone(), paths.ver_path.clone()) {
-                        Option.Some(margv) => return Option.Some((link_cc_command(mp, margv, false), true)),
-                        Option.None => ()
-                    }
-                }
-                Option.None => ()
-            }
-            match elf_direct_lld_argv_with_inline(tc, plan, inputs, paths.rsp, paths.link_out, lld, paths.ver_path) {
-                Option.Some((argv, inlined)) => Option.Some((link_cc_command(lld_prog, argv, false), inlined)),
-                Option.None => Option.None,
-            }
-        }
-        compiler.ObjFormat.Wasm | .BareElf => .None
-    }
 }
 
 /// Run `cmd` through `std.sys.Process`, mapping spawn failure to `LinkFault.Spawn` and nonzero
@@ -836,156 +773,26 @@ priv fn link_objects_staged(
         }
     }
     let target = plan.target
-    let fmt = target.obj_format()
-    let wasm = fmt is compiler.ObjFormat.Wasm
-    let apple = fmt is compiler.ObjFormat.MachO
-    let elf = fmt is compiler.ObjFormat.Elf
-    let chip: Option<compiler.ChipDescription> = match inputs.chip {
-        .Some(described) => .Some(described.clone())
-        .None => compiler.built_in_chip(target.spec)
+    let toolchain = target.toolchain()
+    let refuse = toolchain.refuse
+    if refuse(plan, inputs) is .Some(why) {
+        fail LinkFault.Cc { at: "link ${plan.out_path}", exit: 1u32, stderr: why.clone() }
     }
-    if chip is .None && fmt is compiler.ObjFormat.BareElf {
-        fail LinkFault.Cc { at: "link ${plan.out_path}", exit: 1u32, stderr: "no package describes the chip of this target" }
+    let program: str = if toolchain.own_linker is .Some(own_linker) { own_linker() } else {
+        link_cc_program(plan.kind, target, resolved_cc, plan.knobs.lto)
     }
-    let cc_prog = if wasm { link_wasm_ld_program() } else if chip is .Some(_) { link_bare_elf_ld_program() } else { link_cc_program(plan.kind, target, resolved_cc, plan.knobs.lto) }
-    let is_clang = link_cc_is_clang(cc_prog)
-    if apple {
-        if link_first_bad_framework_flag(inputs.ld_flags) is Option.Some(bad) {
-            fail LinkFault.Cc {
-                at: "link ${plan.out_path}",
-                exit: 1u32,
-                stderr: "unpinned macOS framework search path `$bad`: only /System/Library/Frameworks and /Library/Frameworks are allowed",
-            }
-        }
-    }
-    let rpath_target: RpathTarget = if apple { .MachO } else { .Other }
-    if link_first_bad_rpath_flag(inputs.ld_flags, rpath_target) is .Some(bad) {
-        fail LinkFault.Cc {
-            at: "link ${plan.out_path}",
-            exit: 1u32,
-            stderr: "refused unsafe rpath `$bad`: @ requires Mach-O; no empty or relative rpath",
-        }
-    }
-    if apple {
-        for tok in link_at_rpath_tokens(inputs.ld_flags) {
-            let rel = tok[1u64..tok.len()].clone()
-            if link_response_file_present(rel) {
-                fail LinkFault.Cc {
-                    at: "link ${plan.out_path}",
-                    exit: 1u32,
-                    stderr: "refused rpath `$tok`: collides with existing path `$rel` in cwd",
-                }
-            }
-        }
-        if plan.kind is .Dylib | .CDylib {
-            let base = path_basename(plan.out_path)
-            if base.contains(",") {
-                fail LinkFault.Cc {
-                    at: "link ${plan.out_path}",
-                    exit: 1u32,
-                    stderr: "refused Mach-O dylib name `$base`: comma splits -Wl,-install_name",
-                }
-            }
-            if base != "" && link_response_file_present("rpath/$base") {
-                fail LinkFault.Cc {
-                    at: "link ${plan.out_path}",
-                    exit: 1u32,
-                    stderr: "refused install name `@rpath/$base`: collides with `rpath/$base`",
-                }
-            }
-        }
-    }
-    let musl: Vec<str> = if elf && target.env() is compiler.ParsedEnv.Musl {
-        musl_link_args(target, plan.kind)?
-    } else { [] }
-    let non_lld_override = ld_flags_linker_non_lld(inputs.ld_flags) is .Some(true)
-    let lto = plan.knobs.lto
-    // Reuse caller-probed `probed_target` / `probed_lld` / `probed_tlsdesc` (from `link_package`
-    // across a shared ThinLTO `flock` or fallback) so a re-probe cannot diverge. Non-runtime links
-    // stay on canonical `target.triple()` without spawning `-dumpmachine`.
-    let ElfLinkChoice { target_triple: driver_triple, lld, lld_tlsdesc } = if elf {
-        link_resolve_elf_choice(
-            plan, inputs.ld_flags, raw_cc, cc_prog, physical_host_target(),
-        )
-    } else {
-        ElfLinkChoice { target_triple: target.triple(), lld: .Absent, lld_tlsdesc: false }
-    }
-    if elf && is_clang && plan.purpose is .Release && !(lto is .Off) && lld is .Absent {
-        let may_diverge = non_lld_override || inputs.ld_flags.len() > 0 || plan.knobs.probed_lld is .Some(_)
-        if may_diverge {
-            let compile_lld = link_elf_lld(ElfLldRequest {
-                target, cc_path: cc_prog.clone(), raw_cc: .Some(raw_cc.clone()),
-            })
-            if !(compile_lld is .Absent) {
-                let detail = if non_lld_override {
-                    "GNU ld cannot link them. Drop the -fuse-ld/--ld-path override"
-                } else if inputs.ld_flags.len() > 0 {
-                    "no compatible ld.lld matches these ld_flags. Adjust ld_flags"
-                } else {
-                    "no compatible ld.lld is available for this link"
-                }
-                let stderr = "Release objects are LTO bitcode: $detail, or set BLOOD_NO_LTO=1 and rebuild."
-                fail LinkFault.Cc { at: "link ${plan.out_path}", exit: 1, stderr }
-            }
-        }
-    }
-    let linked_objs = plan.objects.clone()
-    if elf_rosetta_data_anchor_needed(target, plan.kind) {
-        let anchor_path = "${scratch.tmp}.rosetta.o"
-        let anchor_bytes = elf_rosetta_data_anchor_bytes()
-        write_file_bytes(anchor_path, anchor_bytes.view_of())?
-        linked_objs.push(anchor_path)
-    }
-    let linked = LinkPlan {
-        objects: linked_objs,
-        knobs: LinkKnobs { lld_tlsdesc, ..plan.knobs.clone() },
-        ..plan.clone()
-    }
-    let elf_has_linker_override = elf && ld_flags_have_linker_override(inputs.ld_flags)
-    let elf_rt_or_vendor = elf && (driver_triple != target.triple()
-        || link_needs_clang_rt(linked.kind, linked.purpose, linked.knobs))
-    let elf_can_direct = elf && is_clang && musl.len() == 0 && !target.system().ndk
-        && !elf_has_linker_override && !elf_rt_or_vendor
-        && direct_ld_enabled() && link_can_use_direct_ld(target, cc_prog, lld)
-    let want_mold = elf_can_direct && elf_mold_eligible(
-        elf_mold_mode(), std.os.linux(), target == physical_host_target(), target, linked.kind, linked.purpose, linked.knobs,
-        env_text("BLOOD_LD"), inputs.ld_flags.view_of(),
-    )
-    let has_caller_objs = plan.objects.len() > 0u64 || (!(plan.kind is LinkKind.Dylib) && inputs.native_objs.len() > 0u64)
-    let mold_candidate_objs: Vec<str> = if want_mold && has_caller_objs { elf_direct_dedup_objects(linked, inputs) } else { [] }
-    let mold_prog: Option<str> = if want_mold && mold_candidate_objs.len() >= 1u64 && elf_direct_can_inline(mold_candidate_objs.view_of()) {
-        elf_mold_path()
-    } else { Option.None }
-    let base_need_deplibs = link_needs_elf_deplibs(target, lld, cc_prog, inputs.ld_flags)
-    let (eff_inputs, mold_inputs): (LinkInputs, Option<LinkInputs>) = if elf {
-        let disk = system_disk()
-        link_inputs_resolve_elf_pair(plan, inputs, mut disk, base_need_deplibs, mold_prog is Option.Some(_))?
-    } else {
-        (inputs.clone(), Option.None)
-    }
-    let mold_spec: Option<(str, LinkInputs)> = match mold_prog {
-        .Some(mp) => match move mold_inputs {
-            .Some(mi) => Option.Some((mp, mi)),
-            .None => Option.None,
-        },
-        .None => Option.None,
-    }
-    if plan.kind is LinkKind.CDylib {
-        if elf { write_rsp_exclusive(scratch.ver, cdylib_elf_version_script_prefixed(plan.export_symbols.clone(), plan.rt_prefix, target))? }
-        else if apple && plan.export_symbols is Option.Some(exports) { write_rsp_exclusive(scratch.ver, cdylib_apple_export_list_for(exports, plan.rt_prefix))? }
-    }
-    if chip is .Some(c) { write_rsp_exclusive(scratch.ver, bare_elf_linker_script(c))? }
+    let prepare = toolchain.prepare
+    let prepared = link_step(prepare(LinkStart {
+        plan: plan.clone(), inputs: inputs.clone(), raw_cc: raw_cc.clone(), program, scratch_tmp: scratch.tmp.clone(),
+    }))?
+    let script = toolchain.script
+    if script(plan, inputs) is .Some(text) { write_rsp_exclusive(scratch.ver, text)? }
+    let stage_out = toolchain.stage_out
+    let link_out: str = link_step(stage_out(scratch, scratch_dir, plan.out_path))?
+    let linked = prepared.plan.clone()
+    let lld = prepared.lld.clone()
     // Only ThinLTO keeps a backend cache; a full-LTO link names none (including wasm-ld).
     // Shared partitions are already created and verified under an exclusive flock by the caller.
-    let link_out = if scratch.pe_stage is Option.Some(st) {
-        st.pe_tmp.clone()
-    } else if apple {
-        link_apple_stage_out(scratch.tmp.clone(), plan.out_path)?
-    } else if wasm {
-        link_wasm_stage_out(scratch_dir)
-    } else {
-        scratch.tmp.clone()
-    }
     let thinlto_shared = linked.knobs.thinlto_cache_shared
     // Per-DB partitions hold the shared sibling `<name>.lock` while creating and linking so
     // cache pruning cannot retire a live partition, and the cache is disabled if the lock or
@@ -1021,38 +828,13 @@ priv fn link_objects_staged(
         defer link_close_opt_fd(move thinlto_lock)
         let active_thinlto_cache = link_thinlto_cache_dir(linked, lld, linked.knobs)
         let outcome: LinkRunOutcome = {
-            // The direct ELF recipe uses the host's dynamic PIE CRT, never musl's static CRT,
-            // Android NDK's, a vendor-triple link, or a `compiler-rt` link (skipping a wasted
-            // `clang -###` and `elf-lld.v2-<canon>.cache` write before driver fallback).
-            let can_direct_cmd = !wasm && is_clang && musl.len() == 0
-                && !target.system().ndk && !elf_has_linker_override && !elf_rt_or_vendor
-            let direct: Option<(std.sys.Command, bool)> = if can_direct_cmd {
-                let paths = DirectLinkPaths { rsp: scratch.rsp.clone(), ver_path: scratch.ver.clone(), link_out: link_out.clone(), cc_prog: cc_prog.clone() }
-                direct_link_command(linked, eff_inputs, paths, lld, mold_spec)
-            } else { Option.None }
+            let attempt = PreparedLink { plan: linked.clone(), ..prepared.clone() }
+            let paths = DirectLinkPaths { rsp: scratch.rsp.clone(), ver_path: scratch.ver.clone(), link_out: link_out.clone(), cc_prog: attempt.program.clone() }
+            let direct_command = toolchain.direct_command
+            let direct: Option<(std.sys.Command, bool)> = if attempt.direct { direct_command(attempt, paths).clone() } else { .None }
             let (cmd, used_inline_objs) = match direct {
                 .Some((command, inlined)) => (command, inlined)
-                .None => {
-                    let android_sysroot: Option<str> = if musl.len() == 0u64 && elf && is_clang && target.system().ndk && !cc_flags_have_sysroot(eff_inputs.ld_flags) {
-                        android_ndk_sysroot_for(cc_prog)
-                    } else { Option.None }
-                    let argv = if wasm { link_wasm_argv(linked, eff_inputs, scratch.rsp, link_out) }
-                        else if chip is .Some(_) { link_bare_elf_argv(linked, eff_inputs, scratch.rsp, scratch.ver, link_out) }
-                        else { link_argv_with_android_sysroot(linked, eff_inputs, scratch.rsp, link_out, lld, linked.knobs, scratch.ver, android_sysroot) }
-                    if elf && is_clang && driver_triple != target.triple() {
-                        link_argv_replace_target(
-                            mut argv, link_effective_target_flag(target), "--target=$driver_triple",
-                        )
-                    }
-                    if musl.len() > 0 {
-                        musl.append_move(move argv)
-                        argv = musl
-                    }
-                    if apple && is_clang && target.uses_macos_sdk() && !cc_flags_have_apple_sysroot(eff_inputs.ld_flags) {
-                        argv = cc_flags_with_apple_sysroot(move argv, macos_link_sdk_for(cc_prog))
-                    }
-                    (link_cc_command(cc_prog, argv, elf && !is_clang && target == host_target()), false)
-                }
+                .None => (link_driver_command(toolchain, attempt, paths), false)
             }
             try {
                 if !used_inline_objs {
@@ -1086,17 +868,9 @@ priv fn link_objects_staged(
             }
         }
     }
-    if link_is_image(plan.kind) && apple { link_sign_apple(plan, link_out)? }
-    let dsym_stage: Option<str> = Option<str>.None
-    let warnings: Vec<str> = []
-    if plan.debug_symbols && apple && std.os.target() is .MacOs && link_is_image(plan.kind) {
-        let (staged, warn) = link_stage_dsym_apple(link_out)
-        dsym_stage = staged
-        if warn is Option.Some(msg) {
-            warnings.push(msg)
-        }
-    }
-    let flash_copies: Vec<StagedSidecar> = if chip is .Some(c) { write_bare_elf_copies(link_out, c, scratch.tmp, plan.out_path)? } else { [] }
+    let finish = toolchain.finish
+    let finished = link_step(finish(plan, inputs, link_out, scratch.tmp))?
+    let flash_copies = finished.flash_copies.clone()
     // Publishing renames the staged copies away, so this removes them only when a step below fails.
     defer { for copy in flash_copies.clone() { std.os.unlink_quiet(copy.tmp) } }
     link_publish(plan, LinkScratch {
@@ -1106,7 +880,7 @@ priv fn link_objects_staged(
         state: scratch.state.clone(),
         ver: scratch.ver.clone(),
         pe_stage: scratch.pe_stage.clone(),
-        dsym_stage,
+        dsym_stage: finished.dsym_stage.clone(),
     })?
     let native_count = if plan.kind is LinkKind.Dylib { 0u64 } else { inputs.native_objs.len() }
     let link_ms = (std.rt.monotonic_ns() - started_ns) / 1000000
@@ -1114,8 +888,20 @@ priv fn link_objects_staged(
         bin_path: plan.out_path.clone(),
         objects: plan.objects.len() + native_count,
         link_ms,
-        warnings,
+        warnings: finished.warnings.clone(),
     }
+}
+
+/// The command that links `link` through its C compiler or the target's own linker.
+priv fn link_driver_command(toolchain: Toolchain, link: PreparedLink, paths: DirectLinkPaths) -> std.sys.Command {
+    let driver_args = toolchain.driver_args
+    let argv = link.first_args.clone()
+    let rest = driver_args(link, paths).clone()
+    if link.driver_triple is .Some(triple) {
+        link_argv_replace_target(mut rest, link_effective_target_flag(link.plan.target), "--target=$triple")
+    }
+    argv.append_move(move rest)
+    link_cc_command(link.program, argv, link.omit_target_flag)
 }
 
 /// Environment variables that can alter Clang's target or target-scoped config lookup.

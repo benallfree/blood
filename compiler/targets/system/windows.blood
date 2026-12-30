@@ -5,13 +5,13 @@ pub const SYSTEM_WINDOWS: TargetSystem = TargetSystem {
     os: .Windows, env: .Msvc, obj_format: .Coff, weak_strategy: .CoffComdat,
     blame_section: .Omitted, nonlazy_c_calls: false,
     has_host_process: true, objc_runtime: false, unwind_tables: true,
-    posix_c_library: false, aligned_free: true, environ_from_main: true, msvc_link: true,
+    posix_c_library: false, aligned_free: true, environ_from_main: true,
     mmap_arenas: false,
     starts_at_start: false, compact_traps: false, long_is_pointer_wide: false, nfds_bits: 32, off_bits: 32,
     dso_local_data: true, small_memory: false,
     tls_by_accessor: false, initial_exec_tls: false, export_mark: .DllExport, runs_test_batches: true,
     std_os: .Windows, freestanding: false, apple_sdk: .None, macho_platform: 0, runs_on_mac: false,
-    ndk: false, jni_entry_points: false, library_soname: false, max_page_bytes: 0, ffi_section: .Windows,
+    ffi_section: .Windows,
 }
 
 priv const DECL_WAKE_BY_ADDRESS_ALL_LINE: str = base_c_decl_line("WakeByAddressAll", PtrWidth.B64)

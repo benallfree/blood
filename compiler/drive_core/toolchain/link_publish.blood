@@ -503,7 +503,7 @@ pub fn link_publish(plan: LinkPlan, scratch: LinkScratch) needs { std.os.Libc } 
 
 priv fn link_publish_wait(plan: LinkPlan, scratch: LinkScratch, wait_ms: u64) needs { std.os.Libc, std.sys.Clock } fails { std.os.Errno, LinkFault } {
     let keep_syms = link_effective_keep_syms(plan, plan.knobs, false)
-    let retire_dsym = plan.target.is_apple() && (!keep_syms || plan.debug_symbols)
+    let retire_dsym = plan.target.toolchain().dsym && (!keep_syms || plan.debug_symbols)
     let sidecars = PublishSidecars {
         keep_syms,
         retire_dsym,

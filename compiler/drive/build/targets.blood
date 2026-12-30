@@ -318,7 +318,7 @@ pub fn qv2_link_refusal(kind: blood.drive_core.LinkKind, target: str, emit_heade
     if parsed_opt is .Some(pt) && blood.drive_core.link_is_apple_app(pt) && !blood.drive_core.link_is_archive(kind) {
         return .Some("Apple app targets build static archives only: pass --staticlib")
     }
-    if parsed_opt is .Some(pt) && blood.drive_core.link_is_wasm(pt)
+    if parsed_opt is .Some(pt) && pt.is_wasm()
         && kind is .Dylib | .HostExport
     {
         let shown = if target != "" {
@@ -340,14 +340,12 @@ pub fn qv2_link_refusal(kind: blood.drive_core.LinkKind, target: str, emit_heade
         let archive_shown = if target != "" { target.clone() } else { blood.drive_core.host_target_triple() }
         match parsed_opt {
             .Some(at) => {
-                if blood.drive_core.link_is_linux_elf(at) {
-                    return .None
-                }
-                if !blood.drive_core.link_is_apple(at) {
+                let .Some(writer) = at.toolchain().archive else {
                     return .Some("--staticlib is supported for arm64 Apple and Linux ELF targets only; '$archive_shown' is not supported")
                 }
-                if !blood.drive_core.link_is_apple_arm64(at) {
-                    return .Some("--staticlib supports Blood's arm64 Apple slices only (macos-arm64, ios-arm64, ios-sim-arm64, maccatalyst-arm64, tvos-arm64, tvos-sim-arm64, visionos-arm64, visionos-sim-arm64, watchos-arm64, watchos-sim-arm64); '$archive_shown' is not one of them")
+                let limit = writer.limit
+                if limit(at) is .Some(only) {
+                    return .Some("--staticlib supports $only; '$archive_shown' is not one of them")
                 }
             }
             .None => {
@@ -708,13 +706,8 @@ priv fn qv2_header_overlaps_outputs(
     let cwd_cache: Option<Option<str>> = .None
     let resolved_header = qv2_resolve_output_path(flavor, header, mut cwd_cache)
     let managed: Vec<str> = [out.clone(), "${out}.state-abi.json"]
-    if target.is_apple() { managed.push("${out}.dSYM") }
-    if target.is_coff() {
-        managed.push(blood.drive_core.windows_pdb_path(out, out, kind))
-        if blood.drive_core.link_is_shared(kind) {
-            managed.push(blood.drive_core.windows_implib_path(out, out))
-        }
-    }
+    let companion_paths = target.toolchain().companion_paths
+    for path in companion_paths(out, kind) { managed.push(path.clone()) }
     for cand in managed {
         let resolved_cand = qv2_resolve_output_path(flavor, cand, mut cwd_cache)
         if qv2_output_path_eq(flavor, ci, resolved_cand, resolved_header)

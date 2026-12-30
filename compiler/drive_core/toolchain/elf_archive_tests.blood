@@ -41,11 +41,8 @@ priv fn elf_test_outcome(plan: LinkPlan, cc_path: str, scratch: LinkScratch) -> 
 }
 
 test "elf staticlib: target predicates, tool selection policy, keep list and argv builders" {
-    assert LINUX_X64.is_linux() && LINUX_ARM64.is_linux() && LINUX_X64_MUSL.is_linux() && LINUX_ARM64_MUSL.is_linux()
-    assert link_is_linux_elf(LINUX_X64) && link_is_linux_elf(LINUX_ARM64)
-    assert link_is_linux_elf(LINUX_X64_MUSL) && link_is_linux_elf(LINUX_ARM64_MUSL)
-    assert !ANDROID_ARM64.is_linux() && !link_is_linux_elf(ANDROID_ARM64)
-    assert !MACOS_ARM64.is_linux() && !WINDOWS_X64.is_linux() && !WASM32_UNKNOWN.is_linux()
+    for t in [LINUX_X64, LINUX_ARM64, LINUX_X64_MUSL, LINUX_ARM64_MUSL, MACOS_ARM64] { assert t.toolchain().archive.is_some() }
+    for t in [ANDROID_ARM64, WINDOWS_X64, WASM32_UNKNOWN] { assert t.toolchain().archive.is_none() }
 
     // Archiver prefers llvm-ar everywhere and only falls back to plain ar on Linux.
     assert elf_staticlib_ar_program_with(true, .Some("/bin/llvm-ar"), .Some("/bin/ar")) == .Some("/bin/llvm-ar")
@@ -224,7 +221,7 @@ test "elf staticlib: preserves pre-existing scratch entries on EEXIST and sweeps
 
 test "elf staticlib: builds deterministic plain and prefixed archives and links two prefixed archives with COMDAT" {
     let host = host_target()
-    if !link_is_linux_elf(host) { return }
+    if !(host.system().os is .Linux) { return }
     provide { std.os.Libc } {
         let dir = scratch_work_dir("elf-static-e2e")?
         defer { std.os.remove_all(dir) ?? () }
@@ -282,7 +279,7 @@ test "elf staticlib: builds deterministic plain and prefixed archives and links 
 
 test "elf staticlib: lowers ThinLTO and FullLTO bitcode to deterministic PIC ELF archives linked by GNU ld" {
     let host = host_target()
-    if !link_is_linux_elf(host) { return }
+    if !(host.system().os is .Linux) { return }
     provide { std.os.Libc } {
         let cc = cc_program()
         if !link_cc_is_clang(cc) || !elf_test_ok([cc.clone(), "--version"]) || elf_staticlib_ar_program(cc) is .None || elf_staticlib_lld_program(host, cc) is .None { return }

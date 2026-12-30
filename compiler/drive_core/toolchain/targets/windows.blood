@@ -1,0 +1,129 @@
+/// Microsoft's libraries and SDK with clang and `lld-link`.
+namespace blood.drive_core;
+
+/// COFF-only flag so Clang's GNU driver omits `-mincremental-linker-compatible` and zeros the COFF
+/// header `TimeDateStamp` (matching `clang-cl /Brepro`, paired with `lld-link /Brepro` at link
+/// time).
+pub const COFF_ZERO_TIMESTAMP_FLAG: str = "-mno-incremental-linker-compatible"
+
+/// Dynamic UCRT flag pinned for Windows targets.
+pub const WINDOWS_UCRT_FLAG: str = "-fms-runtime-lib=dll"
+
+pub fn windows_toolchain() -> Toolchain {
+    Toolchain {
+        c_flags: windows_c_flags, ms_extensions: true, install_hint: windows_install_hint,
+        platform_args: windows_platform_args, image_args: windows_image_args, kind_args: windows_kind_args,
+        alias_args: windows_alias_args, system_libs: windows_system_libs,
+        lto: LtoLinker {
+            reads_bitcode: always_reads_bitcode, level: windows_lto_level, cache_dir: windows_lto_cache_dir,
+            cache_policy: windows_lto_cache_policy, jobs: windows_lto_jobs, cpu: windows_lto_cpu,
+            features: windows_lto_features, shared_cache: true, slash_options: true,
+            ..no_lto_linker()
+        },
+        stage_out: windows_stage_out, direct_command: windows_direct_command,
+        resources: true, output_stage: .Some(windows_output_stage), companion_paths: windows_companion_paths,
+        program_suffix: ".exe", powershell_bootstrap: true, link_proof: true,
+        ..plain_toolchain()
+    }
+}
+
+/// The C library in a DLL, and object files without a time stamp.
+priv fn windows_c_flags() -> Vec<str> {
+    let out: Vec<str> = [WINDOWS_UCRT_FLAG.clone()]
+    for f in REPRO_COMP_DIR_FLAGS { out.push(f.clone()) }
+    out.push(COFF_ZERO_TIMESTAMP_FLAG.clone())
+    out
+}
+
+priv fn windows_install_hint(arch: compiler.TargetArch) -> Option<WindowsSdkHint> {
+    if arch is .Aarch64 { .Some(.Arm64) } else { .Some(.X64) }
+}
+
+/// `/Brepro`, `/STACK:8388608` on executables/hosts, `/OPT:REF` + `/OPT:SAFEICF` on Release
+/// (`/OPT:NOREF` on `HostExport`/`Dylib`, since omitting `/OPT:REF` leaves GC on by default),
+/// `/OPT:NOREF` + `/INCREMENTAL:NO` on Dev/Test, and `/DEBUG` + `/pdbaltpath:%_PDB%` with
+/// `keep_syms`, else `/DEBUG:NONE`.
+priv fn windows_platform_args(on: PlatformLink) -> Vec<str> {
+    let out: Vec<str> = [WINDOWS_UCRT_FLAG.clone(), "-fuse-ld=lld", "-Wl,/Brepro", "-Wl,/NODEFAULTLIB:libcmt"]
+    if on.kind is .Executable | .HostExport { out.push(WINDOWS_STACK_RESERVE_FLAG.clone()) }
+    if on.purpose is .Release {
+        if link_keeps_unreached(on.kind) { out.push("-Wl,/OPT:NOREF") } else { out.push("-Wl,/OPT:REF") }
+        out.push("-Wl,/OPT:SAFEICF")
+    } else {
+        out.push("-Wl,/OPT:NOREF")
+        out.push("-Wl,/INCREMENTAL:NO")
+    }
+    if on.keep_syms {
+        out.push("-Wl,/DEBUG")
+        out.push("-Wl,/pdbaltpath:%_PDB%")
+    } else {
+        out.push("-Wl,/DEBUG:NONE")
+    }
+    out
+}
+
+priv fn windows_image_args(plan: LinkPlan, inputs: LinkInputs, tmp: str, keep_syms: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    if keep_syms && WinPdbMode.for_flags(inputs.ld_flags) is .Managed {
+        out.push("-Xlinker")
+        out.push("/PDB:${windows_pdb_path(plan.out_path, tmp, plan.kind)}")
+    }
+    if win_res_should_embed(plan, inputs) { out.push("-Wl,/MANIFEST:NO") }
+    // Blood emits `@main` rather than `WinMain`; under `/SUBSYSTEM:WINDOWS`, `lld-link` and
+    // `link.exe` default to `WinMainCRTStartup` unless `/ENTRY:mainCRTStartup` is explicit.
+    if plan.kind is .Executable | .HostExport
+        && win_ld_flags_is_gui_subsystem(inputs.ld_flags)
+        && !win_ld_flags_has_entry(inputs.ld_flags) {
+        out.push(WINDOWS_MAIN_CRT_ENTRY_FLAG.clone())
+    }
+    out
+}
+
+priv fn windows_kind_args(plan: LinkPlan, tmp: str, script: str, lld: LinkLld) -> Vec<str> {
+    if !link_is_shared(plan.kind) { return [] }
+    ["-shared", "-Xlinker", "/IMPLIB:${windows_implib_path(plan.out_path, tmp)}"]
+}
+
+priv fn windows_alias_args(old: str, new: str) -> Vec<str> { ["-Xlinker", "/EXPORT:${new}=${old}"] }
+
+/// `lld-link` and `link.exe` reference `__delayLoadHelper2` for `/DELAYLOAD:` imports. `delayimp`
+/// comes after the package's libraries, so a custom helper definition still wins.
+priv fn windows_system_libs(inputs: LinkInputs) -> Vec<str> {
+    let out: Vec<str> = []
+    if win_ld_flags_has_delayload(inputs.ld_flags) { out.push(WINDOWS_DELAYIMP_LIB_FLAG.clone()) }
+    for lib in WINDOWS_SYSTEM_LIBS { out.push(lib.clone()) }
+    out
+}
+
+/// `lld-link` ignores clang's `-O<n>`.
+priv fn windows_lto_level(digit: str) -> Vec<str> { ["-Xlinker", "/opt:lldlto=$digit"] }
+priv fn windows_lto_cache_dir(dir: str) -> Vec<str> { ["-Xlinker", "/lldltocache:$dir"] }
+priv fn windows_lto_cache_policy(policy: str) -> Vec<str> { ["-Xlinker", "/lldltocachepolicy:$policy"] }
+priv fn windows_lto_jobs(jobs: u64) -> Vec<str> { ["-Xlinker", "/opt:lldltojobs=$jobs"] }
+priv fn windows_lto_cpu(cpu: str) -> Vec<str> { ["-Wl,/mllvm:-mcpu=$cpu"] }
+priv fn windows_lto_features(features: str) -> Vec<str> { ["-Xlinker", "/mllvm:-mattr=$features"] }
+
+priv fn windows_output_stage(plan: LinkPlan, inputs: LinkInputs, pid: i32, nonce: u64) -> WindowsPeStage {
+    windows_pe_stage(plan.out_path, plan.kind, pid, nonce, WinPdbMode.for_flags(inputs.ld_flags))
+}
+
+priv fn windows_companion_paths(out_path: str, kind: LinkKind) -> Vec<str> {
+    let pdb = windows_pdb_path(out_path, out_path, kind)
+    if link_is_shared(kind) { [pdb, windows_implib_path(out_path, out_path)] } else { [pdb] }
+}
+
+priv fn windows_stage_out(scratch: LinkScratch, scratch_dir: str, out_path: str) -> Result<str, LinkStop> {
+    match scratch.pe_stage {
+        .Some(stage) => .Ok(stage.pe_tmp.clone())
+        .None => .Ok(scratch.tmp.clone())
+    }
+}
+
+priv fn windows_direct_command(link: PreparedLink, paths: DirectLinkPaths) -> Option<(std.sys.Command, bool)> {
+    provide { std.os.Libc } {
+        if !(std.os.target() is .Windows) || !win_direct_lld_enabled_from(env_text("BLOOD_WIN_DIRECT_LLD")) { return .None }
+        let .Some(tc) = discover_win_lld_toolchain_cached(toolchain_cache_dir(), paths.cc_prog, link.plan.target) else { return .None }
+        let .Some(argv) = link_win_lld_argv(link.plan, link.inputs, paths.rsp, paths.link_out, tc.lib_paths) else { return .None }
+        .Some((link_cc_command(tc.lld_link, argv, false), false))
+    }
+}

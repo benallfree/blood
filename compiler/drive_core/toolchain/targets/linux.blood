@@ -1,0 +1,69 @@
+/// A Linux distribution's clang, with glibc or a static musl.
+namespace blood.drive_core;
+
+pub fn linux_gnu_toolchain() -> Toolchain {
+    Toolchain {
+        library_hint: glibc_library_hint, mold: true, platform_args: glibc_platform_args,
+        loader_packs_relocations: .Some(glibc_version_packs_relr), link_proof: true,
+        ..linux_toolchain()
+    }
+}
+
+pub fn linux_musl_toolchain() -> Toolchain {
+    Toolchain { tls_descriptors: musl_tls_descriptors, prepare: musl_prepare, ..linux_toolchain() }
+}
+
+priv fn linux_toolchain() -> Toolchain {
+    Toolchain {
+        in_process_llvm: true, distribution_clang: true, links_directly: found_lld,
+        direct_command: elf_direct_command,
+        archive: .Some(ArchiveWriter {
+            limit: elf_archive_limit, refuse: elf_archive_refuse, write: elf_archive_write,
+            objects_command: elf_archive_objects_command,
+        }),
+        ..elf_toolchain()
+    }
+}
+
+/// glibc before 2.34 has `dl*` and `pthread_*` in libraries of their own. Later versions keep the two
+/// as empty stubs, which `--as-needed` drops.
+priv fn glibc_platform_args(on: PlatformLink) -> Vec<str> { push_elf_platform_args(on, ["-lm", "-ldl", "-lpthread"], []) }
+
+priv fn glibc_library_hint(stderr: str, target: Target, os: std.os.Os, host_arch: Option<compiler.TargetArch>) -> Option<str> {
+    if !stderr_is_linux_glibc_cross_sysroot(stderr, target, os, host_arch) { return .None }
+    .Some(linux_glibc_cross_sysroot_hint(target))
+}
+
+/// glibc's targets keep the default dialect: on an older glibc the TLSDESC resolver can clobber live
+/// vector registers on a thread's first access (glibc bug 31372), and the build host can't tell which
+/// glibc will load the library.
+priv fn musl_tls_descriptors(arch: compiler.TargetArch) -> bool { arch is .X86_64 }
+
+/// musl's folders come first on the command line, and the host's dynamic start files don't fit it.
+priv fn musl_prepare(start: LinkStart) -> Result<PreparedLink, LinkStop> {
+    provide { std.os.Libc } {
+        let first_args = try { musl_link_args(start.plan.target, start.plan.kind)? } catch { fault => return .Err(.Fault { fault }) }
+        elf_prepare_with(start, first_args, false)
+    }
+}
+
+priv fn elf_archive_limit(target: Target) -> Option<str> { .None }
+priv fn elf_archive_refuse(plan: LinkPlan) -> Option<str> { .None }
+
+priv fn elf_archive_write(plan: LinkPlan, inputs: LinkInputs, cc_path: str, scratch: LinkScratch, started_ns: u64) -> Result<LinkReceipt, LinkStop> {
+    provide { std.os.Libc } {
+        try { .Ok(link_elf_static_archive(plan, inputs, cc_path, scratch, started_ns)?) } catch {
+            std.os.Errno { code } => .Err(.Io { code })
+            fault => .Err(.Fault { fault })
+        }
+    }
+}
+
+priv fn elf_archive_objects_command(cc_path: str, rsp: str, out: str) -> std.sys.Command {
+    let ar = provide { std.os.Libc } {
+        find_host_tool_for_cc("llvm-ar", .Llvm, cc_path) ?? (find_host_tool("ar", .Plain) ?? "ar")
+    }
+    let cmd = std.sys.command(ar)
+    for a in ["rcsD", out.clone(), "@$rsp"] { std.sys.arg(mut cmd, a) }
+    cmd
+}

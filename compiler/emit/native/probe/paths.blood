@@ -1176,7 +1176,7 @@ priv fn np_plan_target_triple(plan: NativePlan) -> str {
 /// Whether `triple` resolves to a supported Windows MSVC target (blank selects the host target;
 /// unrecognized and non-MSVC triples fail closed to `false`).
 priv fn np_is_windows_target_triple(triple: str) -> bool {
-    cc_target_resolved(triple.trim()) is .Some(t) && t.system().msvc_link && t.env() is .Msvc
+    cc_target_resolved(triple.trim()) is .Some(t) && t.toolchain().ms_extensions
 }
 
 /// Whether `plan` compiles for a Windows MSVC target (native or cross-compiled from Unix).

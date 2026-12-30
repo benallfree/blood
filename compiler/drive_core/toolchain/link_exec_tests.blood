@@ -192,7 +192,7 @@ test "drive test_runner: CDylib dead-strips hidden unreachable runtime symbols w
         write_rsp("$dir/lib.c", "int b2_keep_export(int x) { return x + 1; }\nint __blood_dead_rt_probe(int x) { return x + 99; }\n")?
         let c_argv: Vec<str> = [cc.clone(), "-c", "-O0", "-ffunction-sections", "-fdata-sections"]
         if std.os.target() is .Linux { c_argv.push("-fPIC") }
-        let tf = link_target_flag(host)
+        let tf = link_effective_target_flag(host)
         if tf != "" { c_argv.push(tf) }
         c_argv.push("$dir/lib.c"); c_argv.push("-o"); c_argv.push("$dir/lib.o")
         assert run_cmd_ok(c_argv)
@@ -208,7 +208,7 @@ test "drive test_runner: CDylib dead-strips hidden unreachable runtime symbols w
         assert link_bytes_has(obj_bytes.view_of(), "__blood_dead_rt_probe")
         assert link_bytes_has(lib_bytes.view_of(), "b2_keep_export")
         assert !link_bytes_has(lib_bytes.view_of(), "__blood_dead_rt_probe")
-        if link_is_apple(host) {
+        if host.is_apple() {
             // Prove dyld loads the renamed dylib via @rpath/libprobe.dylib instead of the deleted .tmp path.
             write_rsp("$dir/caller.c", "extern int b2_keep_export(int x);\nint main(void) { return b2_keep_export(41) == 42 ? 0 : 1; }\n")?
             let caller_cc = link_cc_program(LinkKind.Executable, host, cc, LtoMode.Off)

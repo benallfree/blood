@@ -78,14 +78,14 @@ test "drive test_runner: every Apple Mach-O link kind re-signs under the final b
 
 test "drive test_runner: a static archive is a real BSD ar and links into a C consumer" {
     let host = host_target()
-    if !link_is_apple(host) { return }
+    if !host.is_apple() { return }
     provide { std.os.Libc } {
         let dir = scratch_work_dir("staticlib-e2e")?
         defer { std.os.remove_all(dir) ?? () }
         let cc = cc_program()
         write_rsp("$dir/lib.c", "int b2_static_probe(int x) { return x + 1; }\n")?
         let c_argv: Vec<str> = [cc.clone(), "-c", "-O0"]
-        let tf = link_target_flag(host)
+        let tf = link_effective_target_flag(host)
         if tf != "" { c_argv.push(tf) }
         c_argv.push("$dir/lib.c"); c_argv.push("-o"); c_argv.push("$dir/lib.o")
         assert run_cmd_ok(c_argv)
@@ -670,7 +670,7 @@ test "macOS driver and direct links override a stale Homebrew Clang SDK while pr
         host_setenv("HOME", "$dir/home")
         host_unsetenv("SDKROOT")
         let host = host_target()
-        let tf = link_target_flag(host)
+        let tf = link_effective_target_flag(host)
         write_rsp("$dir/main.c", "int main(void) { return 42; }\n")?
         assert run_cmd_ok(["/usr/bin/clang", tf.clone(), "-c", "$dir/main.c", "-o", "$dir/main.o"])
         let cfg = "$dir/brew.cfg"
@@ -741,7 +741,7 @@ priv fn codesign_ident_of(path: str) -> Option<str> {
 /// identifier and install name use only the final basename.
 test "drive test_runner: two Apple cdylibs with one final basename are byte-identical with final signature names" {
     let host = host_target()
-    if !link_is_apple(host) { return }
+    if !host.is_apple() { return }
     provide { std.os.Libc } {
         let signed: bool = try { std.os.exists("/usr/bin/codesign")? } catch { std.os.Errno { .. } => false }
         if !signed { return }
@@ -775,7 +775,7 @@ test "drive test_runner: two Apple cdylibs with one final basename are byte-iden
 /// basename reaches `ld` and `codesign`.
 test "drive test_runner: two Apple executables with one final basename are byte-identical and signed under its basename" {
     let host = host_target()
-    if !link_is_apple(host) { return }
+    if !host.is_apple() { return }
     provide { std.os.Libc } {
         let signed: bool = try { std.os.exists("/usr/bin/codesign")? } catch { std.os.Errno { .. } => false }
         if !signed { return }

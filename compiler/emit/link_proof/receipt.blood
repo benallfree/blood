@@ -207,7 +207,7 @@ priv fn lp_stamp_optional_companion(
 /// accurate presence flags while returning `ok: false`.
 ///
 /// `pdb_mode` alone gates `<stem>.pdb`, and both callers take it from
-/// [[blood.drive_core.WinPdbMode.for_system]]: staged [[link_package_with_proof]] passes its `ld_flags`,
+/// [[blood.drive_core.WinPdbMode.for_flags]]: staged [[link_package_with_proof]] passes its `ld_flags`,
 /// so an explicit user `/PDB:` or `-PDB:` file is neither claimed nor retired;
 /// [[capture_output_receipt]] sees only `LinkPlan` and passes none, so on Windows an unexpected
 /// sibling `.pdb` fails closed when `!keep_syms`.
@@ -222,7 +222,7 @@ priv fn lp_plan_output_companions(
     mut disk: blood.drive_core.Disk,
 ) -> LpCompanionPlan needs { std.os.Libc } {
     let keep_syms = blood.drive_core.link_effective_keep_syms(plan, knobs, blood.drive_core.env_is_one("BLOOD_KEEP_SYMS"))
-    let retire_dsym = plan.target.is_apple() && !keep_syms
+    let retire_dsym = plan.target.toolchain().dsym && !keep_syms
     let sidecars = blood.drive_core.PublishSidecars { keep_syms, retire_dsym }
     let ok = true
     let live = scope is .Live
@@ -244,7 +244,7 @@ priv fn lp_plan_output_companions(
         absent.push(dst_abi)
     }
 
-    if plan.target.is_coff() {
+    if plan.target.toolchain().output_stage.is_some() {
         let src_dir = blood.drive_core.path_parent_dir(src_out)
         let dst_dir = blood.drive_core.path_parent_dir(plan.out_path)
         let stem = lp_windows_stem(blood.drive_core.path_basename(plan.out_path), plan.kind)
@@ -313,7 +313,7 @@ pub fn capture_output_receipt(
         plan,
         plan.knobs,
         plan.out_path,
-        blood.drive_core.WinPdbMode.for_system(plan.target.system(), []),
+        blood.drive_core.WinPdbMode.for_flags([]),
         .Live,
         mut companions,
         mut absent,

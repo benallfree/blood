@@ -45,6 +45,20 @@ pub fn compiler.target_definition(t: LlvmTarget) -> TargetDefinition { TargetSpe
 /// The hooks of `t`, which the emitter calls instead of asking which target it has.
 pub fn compiler.target_hooks(t: LlvmTarget) -> TargetHooks { TargetSpec.from_llvm(t).hooks() }
 
+/// The C compiler and linker `s` builds with. It is apart from [[TargetSpec.hooks]] because the
+/// emitter's worker threads read those, and a toolchain calls C functions that workers may not.
+pub fn TargetSpec.toolchain(s: TargetSpec) -> blood.drive_core.Toolchain {
+    match s {
+        .Darwin => blood.drive_core.apple_toolchain(),
+        .Linux { libc: .Gnu, .. } => blood.drive_core.linux_gnu_toolchain(),
+        .Linux { libc: .Musl, .. } => blood.drive_core.linux_musl_toolchain(),
+        .Windows => blood.drive_core.windows_toolchain(),
+        .Android => blood.drive_core.android_toolchain(),
+        .Wasm32 => blood.drive_core.wasm_toolchain(),
+        .Nrf52 | .CortexM4 => blood.drive_core.bare_metal_toolchain(),
+    }
+}
+
 /// The hooks of `s`.
 pub fn TargetSpec.hooks(s: TargetSpec) -> TargetHooks {
     match s {

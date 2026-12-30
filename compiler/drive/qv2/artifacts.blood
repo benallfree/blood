@@ -736,15 +736,15 @@ priv fn qv2_shared_thinlto_root(hc_dir: str) -> Option<str> needs { std.os.Libc 
 /// synthesizing an unlocked per-DB partition inside the shared host-cache root.
 priv fn qv2_plan_thinlto_cache_dir(purpose: blood.drive_core.EmitPurpose, kind: blood.drive_core.LinkKind, target: blood.drive_core.Target, cc: blood.emit.CcIdentity, dir: str, host_cache: Option<str>, host_cache_access: blood.emit.HostCacheAccess) -> (Option<str>, bool) needs { std.os.Libc } {
     let is_thin = blood.drive_core.link_knobs_of_flags(cc.flags, false).lto is blood.drive_core.LtoMode.Thin
+    let lto = target.toolchain().lto
     let is_rel_lto_img = purpose is blood.drive_core.EmitPurpose.Release
         && blood.drive_core.link_is_image(kind)
-        && (target.is_wasm() || is_thin)
+        && (lto.release_default || is_thin)
     if !is_rel_lto_img { return (Option<str>.None, false) }
     let Option.Some { value: hc_dir } = host_cache else { return (Option<str>.None, false) }
-    let fmt = target.obj_format()
     if is_thin
         && host_cache_access is blood.emit.HostCacheAccess.ReadWrite
-        && ((fmt is compiler.ObjFormat.Elf) || (fmt is compiler.ObjFormat.Coff))
+        && lto.shared_cache
     {
         if qv2_shared_thinlto_root(hc_dir) is Option.Some { value: valid_hc } {
             if blood.emit.emit_thinlto_cache_dir(valid_hc, dir, cc, target) is Option.Some { value: sdir } {
@@ -798,7 +798,7 @@ priv fn qv2_binary_archived(
     let purpose: blood.drive_core.EmitPurpose = if dev { .Dev } else { .Release }
     // Preflight both cold builds and warm link-only rebuilds before IR emission, object receipts,
     // or `wasm-ld` so a Clang lacking the `wasm32` backend is blamed up front.
-    if target.is_wasm() && blood.drive_core.check_cc_supports_target(blood.drive_core.toolchain_cache_dir(), cc_path, target) is .Some(diag) {
+    if blood.drive_core.check_cc_supports_target(blood.drive_core.toolchain_cache_dir(), cc_path, target) is .Some(diag) {
         fail HostRefusal { text: diag }
     }
     let keep_syms = symbols || purpose is .Dev

@@ -6,13 +6,13 @@ pub const SYSTEM_BARE_METAL: TargetSystem = TargetSystem {
     os: .BareMetal, env: .Eabi, obj_format: .BareElf, weak_strategy: .ElfComdat,
     blame_section: .Omitted, nonlazy_c_calls: false,
     has_host_process: false, objc_runtime: false, unwind_tables: false,
-    posix_c_library: true, aligned_free: false, environ_from_main: false, msvc_link: false,
+    posix_c_library: true, aligned_free: false, environ_from_main: false,
     mmap_arenas: false,
     starts_at_start: false, compact_traps: false, long_is_pointer_wide: true, nfds_bits: 32, off_bits: 64,
     dso_local_data: true, small_memory: true,
     tls_by_accessor: false, initial_exec_tls: true, export_mark: .None, runs_test_batches: false,
     std_os: .Wasm, freestanding: true, apple_sdk: .None, macho_platform: 0, runs_on_mac: false,
-    ndk: false, jni_entry_points: false, library_soname: false, max_page_bytes: 0, ffi_section: .BareMetal,
+    ffi_section: .BareMetal,
 }
 /// Functions take and return floats in floating-point registers.
 pub const SYSTEM_BARE_METAL_HARD_FLOAT: TargetSystem = TargetSystem { env: .Eabihf, ..SYSTEM_BARE_METAL }

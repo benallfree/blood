@@ -155,13 +155,6 @@ pub fn Target.is_musl(t: Target) -> bool {
     t.env() is compiler.ParsedEnv.Musl
 }
 
-/// Whether `t` targets Linux (GNU or musl, excluding Android).
-@budget(max_heap_allocs: 0)
-pub fn Target.is_linux(t: Target) -> bool {
-    let on = t.system()
-    on.std_os is .Linux && !on.ndk
-}
-
 /// The target `text` names: one of the twenty-five short names (`macos-arm64`, `wasm32-wasi`,
 /// `ios-arm64`, `ios-sim-arm64`, `maccatalyst-arm64`, `tvos-sim-arm64`, `watchos-arm64`, ...),
 /// one of the three bare WebAssembly spellings (`wasm32`, `wasi`, `wasip1`), or an LLVM triple

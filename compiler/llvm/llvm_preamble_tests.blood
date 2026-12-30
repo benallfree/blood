@@ -1387,7 +1387,7 @@ test "64-bit Linux runtime and entry C declarations emit nonlazybind; other targ
         assert rows.len() == 2
         assert rows[0].text == "declare i64 @getauxval(i64) nounwind${nonlazy_attr}\n"
         assert rows[1].text == "declare i64 @syscall(i64, ...) nounwind${nonlazy_attr}\n"
-        if !target_system(t).msvc_link {
+        if !(target_system(t).os is .Windows) {
             let sj = target_setjmp_abi(t)
             assert sj.setjmp_decl
                 == "declare i32 @_setjmp(ptr) returns_twice nounwind${nonlazy_attr}"

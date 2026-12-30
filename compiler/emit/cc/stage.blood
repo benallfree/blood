@@ -549,7 +549,7 @@ priv fn compile_objects_backed(
         .Some(pt) => blood.drive_core.cc_resolve_for_target(cfg.cc_path, pt)
         .None => cfg.cc_path.clone()
     }
-    if !in_process && cc_target is .Some(pt) && pt.is_wasm() {
+    if !in_process && cc_target is .Some(pt) {
         if blood.drive_core.check_cc_supports_target(emit_toolchain_cache_dir(), eff_cc, pt) is .Some(diag) {
             fail .BodyGap { item: pt.triple(), reason: diag }
         }

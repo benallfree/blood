@@ -203,11 +203,11 @@ priv fn android_ndk_resolve_cc_in_path_with(
     }
 }
 
-/// Resolved Android `ld.lld` choice alongside whether both the chosen driver spelling and its
+/// The `ld.lld` that comes with an SDK, alongside whether both the chosen driver spelling and its
 /// canonical executable are Clang drivers ([[link_cc_is_clang]]).
-priv struct AndroidLldChoice {
-    priv lld: LinkLld
-    priv driver_is_clang: bool
+pub struct SdkLld {
+    pub lld: LinkLld
+    pub driver_is_clang: bool
 }
 
 /// The sibling `ld.lld` beside `cc_path` under `style` and whether both `cc_path` and its
@@ -224,13 +224,13 @@ priv fn android_ndk_sibling_lld_choice_in_path_with(
     pathext_env: str,
     extra_win_dirs: Vec<str>,
     style: PathStyle,
-) -> AndroidLldChoice needs { std.os.Libc } {
+) -> SdkLld needs { std.os.Libc } {
     let .Some(resolved) = android_ndk_resolve_cc_in_path_with(cc_path, path_env, pathext_env, extra_win_dirs, style) else {
-        return AndroidLldChoice { lld: .Absent, driver_is_clang: false }
+        return SdkLld { lld: .Absent, driver_is_clang: false }
     }
     let lld = android_ndk_sibling_lld_for(resolved, style)
     let driver_is_clang = link_cc_is_clang(cc_path) && link_cc_is_clang(resolved)
-    AndroidLldChoice { lld, driver_is_clang }
+    SdkLld { lld, driver_is_clang }
 }
 
 /// Candidate `<prebuilt>/sysroot` path derived from `<prebuilt>/bin/<cc>`, or `None` when

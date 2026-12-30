@@ -68,8 +68,6 @@ pub struct TargetSystem {
     pub aligned_free: bool,
     /// Whether the environment reaches the runtime only as the third argument of `main`.
     pub environ_from_main: bool,
-    /// Whether programs link with Microsoft's linker, or LLVM's in its place, and Microsoft's libraries.
-    pub msvc_link: bool,
     /// Whether the host starts a program at `_start` instead of `main`.
     pub starts_at_start: bool,
     /// Whether a release build's trap reports numbers, which the host looks up, in place of text.
@@ -105,16 +103,8 @@ pub struct TargetSystem {
     pub macho_platform: u32,
     /// Whether an Apple system runs on an Apple Silicon Mac, so its code may need that CPU.
     pub runs_on_mac: bool,
-    /// Whether C code compiles and links through Android's NDK.
-    pub ndk: bool,
-    /// Whether a shared library keeps the functions Java calls when it loads one.
-    pub jni_entry_points: bool,
-    /// Whether a shared library carries its own file name.
-    pub library_soname: bool,
     /// Which section of a package's `ffi` applies besides `common`.
     pub ffi_section: FfiSection,
-    /// The largest page an ELF image has to load on, or 0 for the linker's default.
-    pub max_page_bytes: u64,
 }
 
 /// How an exported symbol is marked: not at all, as COFF's `dllexport`, or with a WebAssembly export

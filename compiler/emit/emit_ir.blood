@@ -62,7 +62,7 @@ priv fn emit_ir_bootstrap_res() -> Vec<u8> {
 /// from `blood.drive_core.link_win_bootstrap_args`. Runs in Windows PowerShell 5.1 and PowerShell 7,
 /// and returns the caller to its own directory.
 pub fn emit_ir_bootstrap_ps1(target: str) -> str {
-    let (link_flags, sys_libs) = blood.drive_core.link_win_bootstrap_args(cc_target_or_host(target))
+    let (link_flags, sys_libs) = blood.drive_core.link_win_bootstrap_args()
     link_flags.push("-Wl,/MANIFEST:NO")
     let flags_arr = emit_ir_ps1_array(link_flags)
     let libs_arr = emit_ir_ps1_array(sys_libs)
@@ -239,7 +239,7 @@ priv fn emit_ir_files(mut disk: blood.drive_core.Disk, out_dir: str, target: str
     }
     emit_ir_write(mut disk, "$out_dir/MANIFEST.txt", man)?
     emit_ir_write(mut disk, "$out_dir/bootstrap.sh", emit_ir_bootstrap())?
-    if cc_target_resolved(target) is .Some(pt) && pt.system().msvc_link {
+    if cc_target_resolved(target) is .Some(pt) && pt.toolchain().powershell_bootstrap {
         emit_ir_write_bytes(mut disk, "$out_dir/blood0.res", emit_ir_bootstrap_res())?
         emit_ir_write(mut disk, "$out_dir/bootstrap.ps1", emit_ir_bootstrap_ps1(target))?
     }

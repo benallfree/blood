@@ -2217,28 +2217,14 @@ test "drive test_runner: blank --sysroot flags cannot override an injected Andro
     assert !mixed_none_argv.contains("--sysroot=/ndk/sysroot")
     assert !mixed_none_argv.contains("--sysroot")
 
-    // Non-Android direct caller: a non-blank injected sysroot still strips blank --sysroot tokens,
-    // while no sysroot leaves ld_flags untouched.
+    // Another target's link keeps the package's ld_flags as they are.
     let host_plan = LinkPlan { objects: ["/o/a.o"], out_path: "out/app", purpose: EmitPurpose.Release, target: LINUX_X64 }
     let host_inputs = LinkInputs { ld_flags: ["-O2", "--sysroot", ""] }
-    let host_argv = link_argv_with_android_sysroot(host_plan, host_inputs, "r.rsp", "out.tmp", LinkLld.Absent, LinkKnobs {}, "r.ver", Option<str>.Some("/ndk/sysroot"))
-    assert host_argv[0] == "--sysroot=/ndk/sysroot"
-    assert host_argv.contains("-O2")
-    assert !host_argv.contains("--sysroot")
-    assert !host_argv.contains("")
-    let host_ws_inputs = LinkInputs { ld_flags: ["-O2", "--sysroot", "   "] }
-    let host_ws_argv = link_argv_with_android_sysroot(host_plan, host_ws_inputs, "r.rsp", "out.tmp", LinkLld.Absent, LinkKnobs {}, "r.ver", Option<str>.Some("/ndk/sysroot"))
-    assert host_ws_argv[0] == "--sysroot=/ndk/sysroot"
-    assert host_ws_argv.contains("-O2")
-    assert !host_ws_argv.contains("--sysroot")
-    assert !host_ws_argv.contains("") && !host_ws_argv.contains("   ")
-    let host_none_inputs = LinkInputs { ld_flags: ["-O2", "--sysroot", ""] }
-    let host_none_argv = link_argv_with_android_sysroot(host_plan, host_none_inputs, "r.rsp", "out.tmp", LinkLld.Absent, LinkKnobs {}, "r.ver", Option<str>.None)
-    assert host_none_argv.contains("--sysroot")
-    assert !host_none_argv.contains("--sysroot=/ndk/sysroot")
-    let host_ws_sysroot_argv = link_argv_with_android_sysroot(host_plan, LinkInputs { ld_flags: ["-O2"] }, "r.rsp", "out.tmp", LinkLld.Absent, LinkKnobs {}, "r.ver", Option<str>.Some("   "))
-    assert host_ws_sysroot_argv.contains("-O2")
-    for a in host_ws_sysroot_argv { assert !a.starts_with("--sysroot=") }
+    let host_argv = link_argv_with_ver(host_plan, host_inputs, "r.rsp", "out.tmp", LinkLld.Absent, LinkKnobs {}, "r.ver")
+    assert host_argv.contains("--sysroot")
+    let blank_argv = link_argv_with_android_sysroot(user_plan, LinkInputs { ld_flags: ["-O2"] }, "r.rsp", "out.tmp", LinkLld.Absent, LinkKnobs {}, "r.ver", Option<str>.Some("   "))
+    assert blank_argv.contains("-O2")
+    for a in blank_argv { assert !a.starts_with("--sysroot=") }
 }
 
 test "clang_print_targets_has and cc_prereq_hint diagnose missing wasm32 WebAssembly backends and datalayout-less bitcode" {
@@ -2380,21 +2366,21 @@ test "check_cc_supports_target caches wasm32 probes, scrubs CCC_OVERRIDE_OPTIONS
             default_roots: [],
             xcrun_mode: .Disabled,
         }
-        assert check_cc_supports_target_for(cache, ok_bin, LINUX_X64, ok_dir, "", [], .Posix, .Linux, non_darwin) is .None
-        assert check_cc_supports_target_for(cache, "gcc", WASM32_UNKNOWN, ok_dir, "", [], .Posix, .Linux, non_darwin) is .None
-        assert check_cc_supports_target_for(cache, linux_cc, WASM32_UNKNOWN, ok_dir, "", [], .Posix, .Linux, non_darwin) is .None
-        assert check_cc_supports_target_for(cache, path_join_sep(dir, "missing/clang"), WASM32_UNKNOWN, ok_dir, "", [], .Posix, .Linux, non_darwin) is .None
+        assert check_cc_supports_target(cache, ok_bin, LINUX_X64) is .None
+        assert missing_wasm32_backend_for(cache, "gcc", WASM32_UNKNOWN, ok_dir, "", [], .Posix, .Linux, non_darwin) is .None
+        assert missing_wasm32_backend_for(cache, linux_cc, WASM32_UNKNOWN, ok_dir, "", [], .Posix, .Linux, non_darwin) is .None
+        assert missing_wasm32_backend_for(cache, path_join_sep(dir, "missing/clang"), WASM32_UNKNOWN, ok_dir, "", [], .Posix, .Linux, non_darwin) is .None
         assert disk_read(mut disk, count)?.len() == 0
 
-        assert check_cc_supports_target_for(cache, ok_bin, WASM32_UNKNOWN, ok_dir, "", [], .Posix, .Linux, non_darwin) is .None
+        assert missing_wasm32_backend_for(cache, ok_bin, WASM32_UNKNOWN, ok_dir, "", [], .Posix, .Linux, non_darwin) is .None
         assert disk_read(mut disk, count)?.len() == 2
         // Warm hit on Supported pays zero spawns.
-        assert check_cc_supports_target_for(cache, ok_bin, WASM32_WASI, ok_dir, "", [], .Posix, .Linux, non_darwin) is .None
+        assert missing_wasm32_backend_for(cache, ok_bin, WASM32_WASI, ok_dir, "", [], .Posix, .Linux, non_darwin) is .None
         assert disk_read(mut disk, count)?.len() == 2
 
         // BLOOD_VERIFY=1 bypasses the stamp cache and re-probes.
         host_setenv("BLOOD_VERIFY", "1")
-        assert check_cc_supports_target_for(cache, ok_bin, WASM32_UNKNOWN, ok_dir, "", [], .Posix, .Linux, non_darwin) is .None
+        assert missing_wasm32_backend_for(cache, ok_bin, WASM32_UNKNOWN, ok_dir, "", [], .Posix, .Linux, non_darwin) is .None
         assert disk_read(mut disk, count)?.len() == 4
         host_unsetenv("BLOOD_VERIFY")
 
@@ -2405,7 +2391,7 @@ test "check_cc_supports_target caches wasm32 probes, scrubs CCC_OVERRIDE_OPTIONS
             "clang",
             "echo x >> '$count'\nif [ \"$$1\" = \"--print-targets\" ]; then\n  printf '  Registered Targets:\\n    aarch64 - AArch64\\n    x86-64 - X86-64\\n'\n  exit 0\nfi\nexit 0",
         )?
-        let replaced_diag = check_cc_supports_target_for(cache, ok_bin, WASM32_UNKNOWN, ok_dir, "", [], .Posix, .Linux, non_darwin) ?? ""
+        let replaced_diag = missing_wasm32_backend_for(cache, ok_bin, WASM32_UNKNOWN, ok_dir, "", [], .Posix, .Linux, non_darwin) ?? ""
         assert replaced_diag.contains("`$ok_bin` cannot target `wasm32-unknown-unknown`")
         assert replaced_diag.contains("BLOOD_CC=/path/to/clang")
         assert disk_read(mut disk, count)?.len() == 6
@@ -2421,16 +2407,16 @@ test "check_cc_supports_target caches wasm32 probes, scrubs CCC_OVERRIDE_OPTIONS
         )?
         let wrap_dir = path_parent_dir(wrap_bin)
         host_setenv("CCC_OVERRIDE_OPTIONS", "x--print-targets +--version")
-        let scrub_diag = check_cc_supports_target_for(cache, wrap_bin, WASM32_UNKNOWN, wrap_dir, "", [], .Posix, .Linux, non_darwin) ?? ""
+        let scrub_diag = missing_wasm32_backend_for(cache, wrap_bin, WASM32_UNKNOWN, wrap_dir, "", [], .Posix, .Linux, non_darwin) ?? ""
         assert scrub_diag.contains("`$wrap_bin` cannot target `wasm32-unknown-unknown`")
         host_unsetenv("CCC_OVERRIDE_OPTIONS")
         // Still refused after unsetting CCC_OVERRIDE_OPTIONS (cache was never poisoned with Unknown).
-        let post_scrub_diag = check_cc_supports_target_for(cache, wrap_bin, WASM32_WASI, wrap_dir, "", [], .Posix, .Linux, non_darwin) ?? ""
+        let post_scrub_diag = missing_wasm32_backend_for(cache, wrap_bin, WASM32_WASI, wrap_dir, "", [], .Posix, .Linux, non_darwin) ?? ""
         assert post_scrub_diag.contains("wasm32-wasip1")
         // Once the underlying toolchain behind the unchanged wrapper gains wasm32, the next check
         // immediately accepts without waiting for the wrapper's file stamp to change.
         write_rsp(toggle, "ok")?
-        assert check_cc_supports_target_for(cache, wrap_bin, WASM32_UNKNOWN, wrap_dir, "", [], .Posix, .Linux, non_darwin) is .None
+        assert missing_wasm32_backend_for(cache, wrap_bin, WASM32_UNKNOWN, wrap_dir, "", [], .Posix, .Linux, non_darwin) is .None
 
         // 3. Transient nonzero --print-targets exits and probe timeouts fail open and never cache.
         let flaky_gate = path_join_sep(dir, "flaky-once")
@@ -2441,8 +2427,8 @@ test "check_cc_supports_target caches wasm32 probes, scrubs CCC_OVERRIDE_OPTIONS
             "if [ ! -e '$flaky_gate' ]; then\n  : > '$flaky_gate'\n  exit 1\nfi\nprintf '  Registered Targets:\\n    x86-64 - X86-64\\n'\nexit 0",
         )?
         let flaky_dir = path_parent_dir(flaky_cc)
-        assert check_cc_supports_target_for(cache, flaky_cc, WASM32_UNKNOWN, flaky_dir, "", [], .Posix, .Linux, non_darwin) is .None
-        let retry_diag = check_cc_supports_target_for(cache, flaky_cc, WASM32_UNKNOWN, flaky_dir, "", [], .Posix, .Linux, non_darwin) ?? ""
+        assert missing_wasm32_backend_for(cache, flaky_cc, WASM32_UNKNOWN, flaky_dir, "", [], .Posix, .Linux, non_darwin) is .None
+        let retry_diag = missing_wasm32_backend_for(cache, flaky_cc, WASM32_UNKNOWN, flaky_dir, "", [], .Posix, .Linux, non_darwin) ?? ""
         assert retry_diag.contains("`$flaky_cc` cannot target `wasm32-unknown-unknown`")
 
         assert CLANG_PROBE_TIMEOUT_NS > 0
@@ -2496,9 +2482,9 @@ test "check_cc_supports_target caches wasm32 probes, scrubs CCC_OVERRIDE_OPTIONS
         assert clang_major_bytes("clang-21.com.exe", .ExeOrCom) is .None
         let win_picked = cc_wasm_windows_for(".;$win_bin", ".COM;.EXE", [])
         assert win_picked == win_com
-        let win_diag = check_cc_supports_target_for(cache, win_picked, WASM32_UNKNOWN, ".;$win_bin", ".COM;.EXE", [], .Windows, .Windows, non_darwin) ?? ""
+        let win_diag = missing_wasm32_backend_for(cache, win_picked, WASM32_UNKNOWN, ".;$win_bin", ".COM;.EXE", [], .Windows, .Windows, non_darwin) ?? ""
         assert win_diag.contains("`$win_com` cannot target `wasm32-unknown-unknown`")
-        let win_bare_diag = check_cc_supports_target_for(cache, "clang", WASM32_UNKNOWN, ".;$win_bin", ".COM;.EXE", [], .Windows, .Windows, non_darwin) ?? ""
+        let win_bare_diag = missing_wasm32_backend_for(cache, "clang", WASM32_UNKNOWN, ".;$win_bin", ".COM;.EXE", [], .Windows, .Windows, non_darwin) ?? ""
         assert win_bare_diag.contains("`clang` (`$win_com`) cannot target `wasm32-unknown-unknown`")
         let win_v21_com = ltt_fake_tool(
             dir,
@@ -2514,7 +2500,7 @@ test "check_cc_supports_target caches wasm32 probes, scrubs CCC_OVERRIDE_OPTIONS
         )?
         let win_v21_picked = cc_wasm_windows_for(".;$win_bin", ".COM;.EXE", [])
         assert win_v21_picked == win_v21_com
-        let win_v21_diag = check_cc_supports_target_for(cache, win_v21_picked, WASM32_UNKNOWN, ".;$win_bin", ".COM;.EXE", [], .Windows, .Windows, non_darwin) ?? ""
+        let win_v21_diag = missing_wasm32_backend_for(cache, win_v21_picked, WASM32_UNKNOWN, ".;$win_bin", ".COM;.EXE", [], .Windows, .Windows, non_darwin) ?? ""
         assert win_v21_diag.contains("`$win_v21_com` cannot target `wasm32-unknown-unknown`")
 
         // 5. macOS `/usr/bin/clang` and `/usr/bin/cc` xcrun shims: resolve to the active
@@ -2556,13 +2542,13 @@ test "check_cc_supports_target caches wasm32 probes, scrubs CCC_OVERRIDE_OPTIONS
             default_roots: [xcode_dev.clone(), clt_root.clone()],
             xcrun_mode: .Disabled,
         }
-        let shim_diag = check_cc_supports_target_for(cache, "clang", WASM32_UNKNOWN, usr_bin, "", [], .Posix, .MacOs, mac_env) ?? ""
+        let shim_diag = missing_wasm32_backend_for(cache, "clang", WASM32_UNKNOWN, usr_bin, "", [], .Posix, .MacOs, mac_env) ?? ""
         assert shim_diag.contains("`clang` (`$clt_cc`) cannot target `wasm32-unknown-unknown`")
         assert shim_diag.contains("brew install llvm lld") && shim_diag.contains("BLOOD_CC=/opt/homebrew/opt/llvm/bin/clang")
 
-        let cc_shim_diag = check_cc_supports_target_for(cache, shim_cc, WASM32_UNKNOWN, usr_bin, "", [], .Posix, .MacOs, mac_env) ?? ""
+        let cc_shim_diag = missing_wasm32_backend_for(cache, shim_cc, WASM32_UNKNOWN, usr_bin, "", [], .Posix, .MacOs, mac_env) ?? ""
         assert cc_shim_diag.contains("`$shim_cc` (`$clt_cc`) cannot target `wasm32-unknown-unknown`")
-        let bare_cc_diag = check_cc_supports_target_for(cache, "cc", WASM32_UNKNOWN, usr_bin, "", [], .Posix, .MacOs, mac_env) ?? ""
+        let bare_cc_diag = missing_wasm32_backend_for(cache, "cc", WASM32_UNKNOWN, usr_bin, "", [], .Posix, .MacOs, mac_env) ?? ""
         assert bare_cc_diag.contains("`cc` (`$clt_cc`) cannot target `wasm32-unknown-unknown`")
 
         // Missing shim target fails open (None) so compile-step diagnostics take over.
@@ -2580,12 +2566,12 @@ test "check_cc_supports_target caches wasm32 probes, scrubs CCC_OVERRIDE_OPTIONS
             default_roots: [xcode_dev.clone(), clt_root],
             xcrun_mode: .Disabled,
         }
-        assert check_cc_supports_target_for(cache, shim_cc, WASM32_UNKNOWN, usr_bin, "", [], .Posix, .MacOs, broken_mac_env) is .None
+        assert missing_wasm32_backend_for(cache, shim_cc, WASM32_UNKNOWN, usr_bin, "", [], .Posix, .MacOs, broken_mac_env) is .None
 
         std.os.unlink_quiet(select_link)
         std.os.symlinkat(xcode_dev, dir_fd, "xcode_select_link")?
-        assert check_cc_supports_target_for(cache, "clang", WASM32_UNKNOWN, usr_bin, "", [], .Posix, .MacOs, mac_env) is .None
-        assert check_cc_supports_target_for(cache, shim_cc, WASM32_UNKNOWN, usr_bin, "", [], .Posix, .MacOs, mac_env) is .None
+        assert missing_wasm32_backend_for(cache, "clang", WASM32_UNKNOWN, usr_bin, "", [], .Posix, .MacOs, mac_env) is .None
+        assert missing_wasm32_backend_for(cache, shim_cc, WASM32_UNKNOWN, usr_bin, "", [], .Posix, .MacOs, mac_env) is .None
 
         // 6. diagnose_cc_failure populates resolved_cc and cc_is_apple on missing-wasm32 compile
         //    errors too (matching PGO diagnostics) and scrubs CCC_OVERRIDE_OPTIONS in --version.

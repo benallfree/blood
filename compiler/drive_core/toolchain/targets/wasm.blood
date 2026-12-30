@@ -1,0 +1,51 @@
+/// A clang with the WebAssembly backend, and `wasm-ld`.
+namespace blood.drive_core;
+
+pub fn wasm_toolchain() -> Toolchain {
+    Toolchain {
+        find_compiler: .Some(wasm_find_compiler), own_linker: .Some(wasm_own_linker),
+        unsupported_compiler: .Some(wasm_unsupported_compiler),
+        lto: LtoLinker { release_default: true, ..no_lto_linker() }, clang_runtime: false,
+        stage_out: wasm_stage_out, driver_args: wasm_driver_args, link_proof: true,
+        ..plain_toolchain()
+    }
+}
+
+priv fn wasm_own_linker() -> str { provide { std.os.Libc } { link_wasm_ld_program() } }
+
+/// Prefers the clang whose LLVM version matches `wasm-ld`'s, since the two exchange bitcode.
+priv fn wasm_find_compiler(target: Target) -> Option<str> {
+    provide { std.os.Libc } {
+        if std.os.target() is .Windows {
+            return .Some(cc_wasm_windows_for(env_text("PATH"), env_text("PATHEXT"), windows_llvm_dirs()))
+        }
+        let path = env_text("PATH")
+        if wasm_ld_preferred_major(link_wasm_ld_program(), path) is .Some(want_major) {
+            if cc_wasm_posix_for_major(path, want_major) is .Some(value) { return .Some(value) }
+        }
+        for p in cc_wasm_posix_candidates() {
+            if host_tool_is_executable(p, .Posix) { return .Some(p.clone()) }
+        }
+        if std.os.linux() {
+            if linux_clang(path, target, .Executable, .None) is .Some(value) { return .Some(value) }
+        } else {
+            if link_on_path("clang-23") is .Some(value) { return .Some(value) }
+            if newest_versioned_clang(path) is .Some(value) { return .Some(value) }
+        }
+        .None
+    }
+}
+
+/// Reads clang's `--print-targets` table, since some builds of clang leave the WebAssembly backend out.
+priv fn wasm_unsupported_compiler(cache_dir: str, cc_prog: str, target: Target) -> Option<str> {
+    provide { std.os.Libc } { missing_wasm32_backend(cache_dir, cc_prog, target) }
+}
+
+/// `wasm-ld` (LLD 18+) records the output's file name in the module, so it is always the same one.
+priv fn wasm_stage_out(scratch: LinkScratch, scratch_dir: str, out_path: str) -> Result<str, LinkStop> {
+    .Ok(link_wasm_stage_out(scratch_dir))
+}
+
+priv fn wasm_driver_args(link: PreparedLink, paths: DirectLinkPaths) -> Vec<str> {
+    link_wasm_argv(link.plan, link.inputs, paths.rsp, paths.link_out)
+}

@@ -13,13 +13,13 @@ pub const SYSTEM_MACOS: TargetSystem = TargetSystem {
     os: .MacOs, env: .Darwin, obj_format: .MachO, weak_strategy: .MachOWeak,
     blame_section: .MachOText, nonlazy_c_calls: false,
     has_host_process: true, objc_runtime: true, unwind_tables: false,
-    posix_c_library: true, aligned_free: false, environ_from_main: false, msvc_link: false,
+    posix_c_library: true, aligned_free: false, environ_from_main: false,
     mmap_arenas: false,
     starts_at_start: false, compact_traps: false, long_is_pointer_wide: true, nfds_bits: 32, off_bits: 64,
     dso_local_data: true, small_memory: false,
     tls_by_accessor: true, initial_exec_tls: true, export_mark: .None, runs_test_batches: true,
     std_os: .MacOs, freestanding: false, apple_sdk: .Some(.MacOsx), macho_platform: 1, runs_on_mac: true,
-    ndk: false, jni_entry_points: false, library_soname: false, max_page_bytes: 0, ffi_section: .MacOs,
+    ffi_section: .MacOs,
 }
 pub const SYSTEM_IOS: TargetSystem = TargetSystem { os: .Ios, ffi_section: .None, apple_sdk: .Some(.IphoneOs), macho_platform: 2, runs_on_mac: false, ..SYSTEM_MACOS }
 pub const SYSTEM_IOS_SIMULATOR: TargetSystem = TargetSystem { os: .IosSimulator, ffi_section: .None, apple_sdk: .Some(.IphoneSimulator), macho_platform: 7, runs_on_mac: true, ..SYSTEM_MACOS }

@@ -1,0 +1,81 @@
+/// Android's NDK: its clang, the `ld.lld` beside it and its sysroot.
+namespace blood.drive_core;
+
+pub fn android_toolchain() -> Toolchain {
+    Toolchain {
+        find_compiler: .Some(android_find_compiler), missing_sdk: android_missing_sdk, sdk_flags: android_sdk_flags,
+        failure_hint: .Some(android_failure_hint), sdk_lld: .Some(android_sdk_lld),
+        platform_args: android_platform_args, kind_args: android_kind_args,
+        library_entry_points: android_library_entry_points,
+        prepare: android_prepare, driver_args: android_driver_args,
+        ..elf_toolchain()
+    }
+}
+
+priv fn android_find_compiler(target: Target) -> Option<str> { provide { std.os.Libc } { android_ndk_clang() } }
+
+/// Writing LLVM IR needs no NDK, and `BLOOD_CC` may name another compiler.
+priv fn android_missing_sdk(target: Target, links: bool) -> Option<str> {
+    provide { std.os.Libc } {
+        if !links || env_text("BLOOD_CC") != "" || android_ndk_clang() is .Some { return .None }
+    }
+    .Some(android_ndk_missing_message())
+}
+
+priv fn android_sdk_flags(move flags: Vec<str>, target: Target, found_cc: str, asked_cc: str) -> Vec<str> {
+    provide { std.os.Libc } { cc_flags_with_android_sysroot(move flags, android_ndk_sysroot_for(found_cc)) }
+}
+
+priv fn android_sdk_lld(asked_cc: str, found_cc: str) -> SdkLld {
+    provide { std.os.Libc } { link_elf_lld_for_android_checked(asked_cc, found_cc) }
+}
+
+/// Android 15 loads images on 16 KiB pages, and NDK r27's linker defaults to 4096.
+priv fn android_platform_args(on: PlatformLink) -> Vec<str> {
+    push_elf_platform_args(on, ["-lm"], ["-Wl,-z,max-page-size=16384"])
+}
+
+/// A library carries its own file name, which Android's loader looks it up by. Its version script
+/// names the functions of [[ANDROID_CDYLIB_ENTRYPOINTS]], which the program may leave out.
+priv fn android_kind_args(plan: LinkPlan, tmp: str, script: str, lld: LinkLld) -> Vec<str> {
+    let base = path_basename(plan.out_path)
+    let library_args: Vec<str> = if base == "" { [] } else { ["-Xlinker", "--soname=$base"] }
+    push_elf_kind_args(plan, script, true, library_args)
+}
+
+priv fn android_library_entry_points() -> Vec<str> { [sym.clone() for sym in ANDROID_CDYLIB_ENTRYPOINTS] }
+
+/// The host's `ld.lld` recipe has the wrong C library for Android.
+priv fn android_prepare(start: LinkStart) -> Result<PreparedLink, LinkStop> { elf_prepare_with(start, [], false) }
+
+priv fn android_driver_args(link: PreparedLink, paths: DirectLinkPaths) -> Vec<str> {
+    let sysroot: Option<str> = if link_cc_is_clang(link.program) && !cc_flags_have_sysroot(link.inputs.ld_flags) {
+        provide { std.os.Libc } { android_ndk_sysroot_for(link.program) }
+    } else { .None }
+    link_argv_with_android_sysroot(
+        link.plan, link.inputs, paths.rsp, paths.link_out, link.lld, link.plan.knobs, paths.ver_path, sysroot,
+    )
+}
+
+priv fn android_failure_hint(cc_prog: str, os: std.os.Os, target: Target, failure: CcFailure) -> Option<str> {
+    match failure {
+        .Spawn => {
+            .Some("hint: `$cc_prog` was not found while building for Android (`${target.triple()}`). Install the Android NDK (API 28+) and set `ANDROID_NDK_HOME` or `ANDROID_HOME`, or point `BLOOD_CC` at the NDK `clang`.")
+        }
+        .Exit { stderr, clang_major, resolved_cc, cc_is_apple, .. } => {
+            if clang_major is .Some(major) && major < MIN_CLANG_MAJOR {
+                return .Some("hint: found Clang $major (`$cc_prog`), but Blood requires Clang $MIN_CLANG_MAJOR+. Install a current Android NDK (API 28+) and set `ANDROID_NDK_HOME` or `ANDROID_HOME`, or set `BLOOD_CC=/path/to/ndk/clang`.")
+            }
+            if stderr_is_old_clang_ir(stderr) {
+                return .Some("hint: `$cc_prog` rejected modern LLVM IR while building for Android (`${target.triple()}`), which requires Clang $MIN_CLANG_MAJOR+. Install a current Android NDK (API 28+) and set `ANDROID_NDK_HOME` or `ANDROID_HOME`, or set `BLOOD_CC=/path/to/ndk/clang`.")
+            }
+            if stderr_is_missing_android_ndk(stderr) {
+                return .Some("hint: building for Android (`${target.triple()}`) requires the Android NDK (API 28+ Clang and `ld.lld`). Install the Android NDK and set `ANDROID_NDK_HOME` or `ANDROID_HOME`, or point `BLOOD_CC` at the NDK `clang`.")
+            }
+            if stderr_is_pgo_profile_mismatch(stderr) {
+                return .Some(pgo_profile_mismatch_hint(cc_prog, resolved_cc, clang_major, cc_is_apple, os))
+            }
+            .None
+        }
+    }
+}

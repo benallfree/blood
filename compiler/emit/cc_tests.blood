@@ -919,7 +919,7 @@ test "cc_identity_flags pins Darwin and passes --target= for ELF cross-targets a
     let empty_target = cc_identity_flags(blood.drive_core.EmitPurpose.Test, "  ", "", blood.drive_core.LtoMode.Thin)
     let (host_extra, host_addrsig): (u64, bool) = match cc_target_resolved("") {
         .Some(pt) => {
-            let extra = target_forward_flags(pt.system()).len()
+            let extra = target_forward_flags(pt).len()
             if pt.is_elf() { (extra + 1, true) }
             else { (extra, !pt.is_apple()) }
         }
@@ -946,9 +946,9 @@ test "cc_identity_flags gives compilation-dir flags to all targets, UCRT to Wind
         let purposes: [blood.drive_core.EmitPurpose; 3] = [.Dev, .Test, .Release]
         for purpose in purposes {
             let flags = cc_identity_flags(purpose, p.triple(), "", .Off)
-            assert flags.contains(WINDOWS_UCRT_FLAG) == p.is_windows()
-            for rf in REPRO_COMP_DIR_FLAGS { assert flags.contains(rf) }
-            assert flags.contains(COFF_ZERO_TIMESTAMP_FLAG) == p.is_coff()
+            assert flags.contains(blood.drive_core.WINDOWS_UCRT_FLAG) == p.is_windows()
+            for rf in blood.drive_core.REPRO_COMP_DIR_FLAGS { assert flags.contains(rf) }
+            assert flags.contains(blood.drive_core.COFF_ZERO_TIMESTAMP_FLAG) == p.is_coff()
             assert flags.contains("-fPIC") == (p.obj_format is .Elf)
             if p.is_windows() {
                 let k = TARGET_NATIVE_FORWARD_FLAGS.len()
@@ -1352,7 +1352,7 @@ test "cc_compile_target_flag spells out an ELF or Windows triple and keeps Darwi
     assert cc_compile_target_flag("x86_64-unknown-linux-gnu") == "--target=x86_64-unknown-linux-gnu"
     assert cc_compile_target_flag(" aarch64-unknown-linux-gnu\n") == "--target=aarch64-unknown-linux-gnu"
     assert cc_compile_target_flag("x86_64-pc-windows-msvc") == "--target=x86_64-pc-windows-msvc"
-    assert cc_compile_target_flag("arm64-apple-darwin27.0.0") == blood.drive_core.link_target_flag(blood.drive_core.Target.parse("arm64-apple-darwin27.0.0")?)
+    assert cc_compile_target_flag("arm64-apple-darwin27.0.0") == blood.drive_core.link_effective_target_flag(blood.drive_core.Target.parse("arm64-apple-darwin27.0.0")?)
     assert cc_compile_target_flag("") == "" && cc_compile_target_flag("  ") == ""
     // A distribution's `clang -dumpmachine` spelling compiles for the canonical Linux target.
     assert cc_compile_target_flag("x86_64-redhat-linux-gnu") == "--target=x86_64-unknown-linux-gnu"
@@ -1656,7 +1656,7 @@ test "DX1 development uses O0 and cannot reuse release objects" {
 test "compiler identity pins every Apple deployment triple like the linker" {
     for target: str in ["arm64-apple-macosx15.0", "aarch64-apple-macosx16.0", "x86_64-apple-macosx15.0"] {
         let flags = cc_identity_flags(blood.drive_core.EmitPurpose.Test, target, "", blood.drive_core.LtoMode.Thin)
-        assert flags[flags.len() - 1] == blood.drive_core.link_target_flag(blood.drive_core.Target.parse(target)?)
+        assert flags[flags.len() - 1] == blood.drive_core.link_effective_target_flag(blood.drive_core.Target.parse(target)?)
     }
 }
 
@@ -2239,7 +2239,7 @@ test "all targets pass compilation-dir flags and Windows MSVC adds UCRT and COFF
     for wf in TARGET_NATIVE_FORWARD_FLAGS { assert cc_test_count_flag(ir_flags, wf) == 1 }
     let lin_cc = cc_identity_probed("clang version 23.1.0", "x86_64-unknown-linux-gnu", .Release, "", .Thin)
     let lin_ir_flags = emit_ir_native_cflags("x86_64-unknown-linux-gnu", lin_cc, [], [])?
-    for rf in REPRO_COMP_DIR_FLAGS { assert cc_test_count_flag(lin_ir_flags, rf) == 1 }
+    for rf in blood.drive_core.REPRO_COMP_DIR_FLAGS { assert cc_test_count_flag(lin_ir_flags, rf) == 1 }
     assert !lin_ir_flags.contains(no_inc) && !lin_ir_flags.contains("-fms-runtime-lib=dll")
 }
 
@@ -2255,7 +2255,7 @@ test "non-COFF compilation-dir flags and library_metadata source_filename stay p
     }
     let lx_cc = cc_identity_probed("clang version 23.1.0", lx, .Release, "generic", .Off)
     let lx_no_dir = CcIdentity {
-        flags: [f.clone() for f in lx_cc.flags if f != REPRO_FILE_COMP_DIR_FLAG && f != REPRO_DEBUG_COMP_DIR_FLAG],
+        flags: [f.clone() for f in lx_cc.flags if f != blood.drive_core.REPRO_FILE_COMP_DIR_FLAG && f != blood.drive_core.REPRO_DEBUG_COMP_DIR_FLAG],
         ..lx_cc.clone()
     }
     assert !cc_identity_digest(lx_cc).eq(cc_identity_digest(lx_no_dir))
@@ -2276,7 +2276,7 @@ test "non-COFF compilation-dir flags and library_metadata source_filename stay p
             "$dir/objs", cc_path, thin_cc, cc_compile_target_flag(host_triple), .Release,
         )
         assert c_plan.c_flags.contains("-g")
-        for rf in REPRO_COMP_DIR_FLAGS { assert c_plan.c_flags.contains(rf) }
+        for rf in blood.drive_core.REPRO_COMP_DIR_FLAGS { assert c_plan.c_flags.contains(rf) }
         // Use the same relative output name in each working dir so Windows MSVC CodeView
         // S_OBJNAME and LF_BUILDINFO (-o/-MF/-MT) do not differ on the output filename.
         let c_argv = native_obj_argv(cc_path, c_plan.target_flag, c_plan.c_flags, [], "shim.c", "shim.o", "")
@@ -5598,9 +5598,9 @@ test "cc_identity_for_target keeps two-token flags paired and adds Windows CRT f
         blood.drive_core.ANDROID_ARM64,
     ] {
         let moved = cc_identity_for_target(win_arm, non_coff)
-        assert !moved.flags.contains(WINDOWS_UCRT_FLAG)
-        assert !moved.flags.contains(COFF_ZERO_TIMESTAMP_FLAG)
-        for rf in REPRO_COMP_DIR_FLAGS { assert cc_test_count_flag(moved.flags, rf) == 1 }
+        assert !moved.flags.contains(blood.drive_core.WINDOWS_UCRT_FLAG)
+        assert !moved.flags.contains(blood.drive_core.COFF_ZERO_TIMESTAMP_FLAG)
+        for rf in blood.drive_core.REPRO_COMP_DIR_FLAGS { assert cc_test_count_flag(moved.flags, rf) == 1 }
     }
 }
 
@@ -5624,20 +5624,13 @@ test "a retargeted identity carries the target-forwarded flags of a direct probe
     }
 }
 
-/// No shipped target is COFF without Microsoft's linker, so the test builds that system.
-test "a COFF target of another OS takes the COFF timestamp flag without the UCRT" {
-    let win = compiler.target_system(.X86_64Windows)
+test "a target's toolchain orders the flags of every C compile" {
     assert cc_flags_eq(
-        target_forward_flags(win),
+        target_forward_flags(blood.drive_core.WINDOWS_X64),
         ["-fms-runtime-lib=dll", "-ffile-compilation-dir=.", "-fdebug-compilation-dir=.", "-mno-incremental-linker-compatible"],
     )
-    let coff_only = compiler.TargetSystem { msvc_link: false, ..win }
     assert cc_flags_eq(
-        target_forward_flags(coff_only),
-        ["-ffile-compilation-dir=.", "-fdebug-compilation-dir=.", "-mno-incremental-linker-compatible"],
-    )
-    assert cc_flags_eq(
-        target_forward_flags(compiler.target_system(.X86_64Linux)),
+        target_forward_flags(blood.drive_core.LINUX_X64),
         ["-ffile-compilation-dir=.", "-fdebug-compilation-dir=."],
     )
 }

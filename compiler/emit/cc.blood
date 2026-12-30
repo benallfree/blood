@@ -76,7 +76,7 @@ priv const EMIT_CC_PROFILE_FLAGS: [str; 5] = [
 priv fn cc_pre_target_flags_resolved(purpose: blood.drive_core.EmitPurpose, target: str, resolved: ResolvedCpu, lto: blood.drive_core.LtoMode) -> Vec<str> {
     let out = emit_cc_flags_for_resolved(purpose, target, resolved, lto)
     if cc_target_resolved(target) is Option.Some { value: pt } {
-        for f in target_forward_flags(pt.system()) { out.push(f.clone()) }
+        for f in target_forward_flags(pt) { out.push(f.clone()) }
         if pt.is_elf() { out.push("-fPIC") }
     }
     out
@@ -281,7 +281,7 @@ priv fn cc_compile_target_flag_with(target: str, macos_deployment_target: str) -
     }
 }
 
-/// The `--target` a native `c_sources` compile passes: `link_target_flag`'s Darwin/Windows
+/// The `--target` a native `c_sources` compile passes: `link_effective_target_flag`'s Darwin/Windows
 /// pin, else the plan's own triple spelled out, exactly as `link_argv` names the link that
 /// consumes the object, so an ELF cross-target C source is never built for the host.
 priv fn cc_compile_target_flag(target: str) -> str {
@@ -321,7 +321,7 @@ priv fn native_prepare_cc(
 ) -> str needs { std.os.Libc } fails { NativeFault } {
     native_spec_gate(spec)?
     let eff_cc = blood.drive_core.cc_resolve_for_target(cc_path, target)
-    if target.is_wasm() && blood.drive_core.check_cc_supports_target(emit_toolchain_cache_dir(), eff_cc, target) is .Some(diag) {
+    if blood.drive_core.check_cc_supports_target(emit_toolchain_cache_dir(), eff_cc, target) is .Some(diag) {
         fail .Cc { at: "compile ${target.triple()}", exit: 2, stderr: diag }
     }
     eff_cc
@@ -447,7 +447,6 @@ priv fn link_package_with_host(
     } else {
         false
     }
-    let link_fmt = eff_plan.target.obj_format()
     let is_elf = eff_plan.target.is_elf()
     let has_shared_dirs = plan.knobs.thinlto_cache_shared
         && plan.thinlto_cache_dir is .Some(p0) && p0 != ""
@@ -455,7 +454,7 @@ priv fn link_package_with_host(
     let is_rel_thin = (plan.purpose is .Release) && (eff_plan.knobs.lto is .Thin)
     // Only ELF `ld.lld` and COFF `lld-link` honor the shared cache policy; Mach-O `ld64` and
     // Wasm stay on the per-DB cache (ld64 would still prune its shared directory unsynchronized).
-    let shared_fmt = is_elf || (link_fmt is .Coff)
+    let shared_fmt = eff_plan.target.toolchain().lto.shared_cache
     let shared_eligible = !shared_disable && has_shared_dirs && is_rel_thin && shared_fmt
         && blood.drive_core.link_is_image(plan.kind)
         && blood.drive_core.link_inputs_safe_for_shared_thinlto(eff_plan.target, eff_inputs)
@@ -928,8 +927,7 @@ priv fn emit_thinlto_lower_hex(s: str, at: u64, len: u64) -> bool {
 /// and would still prune its shared directory unsynchronized, and Wasm keeps its own per-DB cache.
 pub fn emit_thinlto_cache_dir(host_cache: str, objs_dir: str, cc: CcIdentity, target: blood.drive_core.Target) -> Option<str> {
     if cc.trust is .Unverified { return Option.None }
-    let fmt = target.obj_format()
-    if !((fmt is compiler.ObjFormat.Elf) || (fmt is compiler.ObjFormat.Coff)) { return Option.None }
+    if !target.toolchain().lto.shared_cache { return Option.None }
     let Option.Some { value: hc } = emit_host_cache_guard(host_cache, emit_trim_slash(objs_dir)) else { return Option.None }
     let flavor = std.path.host_flavor()
     if !emit_thinlto_hc_valid(flavor, hc) { return Option.None }

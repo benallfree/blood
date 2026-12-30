@@ -74,7 +74,7 @@ priv fn rpt_lib_c(name: str, id: u64) -> str {
 
 priv fn rpt_compile(cc: str, host: Target, src: str, obj: str) -> bool needs { std.os.Libc } {
     let argv: Vec<str> = [cc.clone(), "-c", "-O1", "-fPIC"]
-    let tf = link_target_flag(host)
+    let tf = link_effective_target_flag(host)
     if tf != "" { argv.push(tf) }
     argv.push(src.clone()); argv.push("-o"); argv.push(obj.clone())
     rpt_ok(argv)
@@ -90,7 +90,7 @@ test "two --rt-prefix cdylibs load RTLD_GLOBAL and link into one host, each answ
         let dir = std.os.temp_dir(if tmp != "" { tmp } else { "/tmp" }, "rt-prefix-cdylib")?
         defer { std.os.remove_all(dir) ?? () }
         let cc = cc_program()
-        let apple = link_is_apple(host)
+        let apple = host.is_apple()
         let ext = if apple { "dylib" } else { "so" }
         for (name, id) in [("liba", 10u64), ("libb", 20u64)] {
             write_rsp("$dir/$name.c", rpt_lib_c(name, id))?

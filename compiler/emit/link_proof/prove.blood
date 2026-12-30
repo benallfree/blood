@@ -161,15 +161,6 @@ priv fn proof_declines_linux_clang_rt_for_host(
     blood.drive_core.link_needs_clang_rt(kind, purpose, knobs)
 }
 
-/// Whether a native link proof supports system `on` with `env`: rejects bare-metal images, musl and
-/// Android ELF targets, and rejects COFF targets that don't link with Microsoft's linker because the linker,
-/// `LIB` and CRT probes below all read Windows conventions.
-priv fn link_proof_target_supported(on: compiler.TargetSystem, env: compiler.ParsedEnv) -> bool {
-    if on.obj_format is .BareElf { return false }
-    if on.obj_format is .Elf && (env is .Musl || on.ndk) { return false }
-    !(on.obj_format is .Coff && !on.msvc_link)
-}
-
 /// Fast <1 ms preflight before spawning any `clang -M` probes: reject unsupported ELF targets
 /// (`musl`, `android`, and native Linux Clang PGO-generate/sanitizer links), COFF targets of an OS
 /// other than Windows, non-Apple frameworks, raw unhandled C preprocessor flags, unsupported
@@ -197,9 +188,9 @@ priv fn lp_preflight(
 
     let wasm = parsed_target.is_wasm()
     let apple = parsed_target.is_apple()
-    let windows = parsed_target.system().msvc_link
+    let windows = parsed_target.is_coff()
     let elf = parsed_target.is_elf()
-    if !link_proof_target_supported(parsed_target.system(), parsed_target.env()) { return .None }
+    if !parsed_target.toolchain().link_proof { return .None }
     if elf && proof_declines_linux_clang_rt_for_host(
         parsed_target, blood.drive_core.physical_host_target(), eff_cc, kind, purpose, tcc.flags,
     ) {

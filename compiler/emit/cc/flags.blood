@@ -133,7 +133,7 @@ priv fn cc_identity_for_target(cc: CcIdentity, target: blood.drive_core.Target) 
             i += 1u64
         }
     }
-    for f in target_forward_flags(target.system()) {
+    for f in target_forward_flags(target) {
         if !native_flags_has_option(flags, f) { flags.push(f.clone()) }
     }
     CcIdentity { version: cc.version.clone(), target: target.triple(), flags, backend: cc.backend, trust: cc.trust }
@@ -152,16 +152,12 @@ priv fn cc_flag_is_target_bound(f: str) -> bool {
         || f == "-fPIC"
 }
 
-/// The flags system `on` requires of every `.ll` and C compile, in argv order:
-/// [[WINDOWS_UCRT_FLAG]] with Microsoft's linker, [[REPRO_COMP_DIR_FLAGS]] on every resolved target, and
-/// [[COFF_ZERO_TIMESTAMP_FLAG]] on COFF. Probed and retargeted identities both read it, so they
+/// The flags `target` requires of every `.ll` and C compile, in argv order
+/// ([[blood.drive_core.Toolchain.c_flags]]). Probed and retargeted identities both read it, so they
 /// cannot disagree.
-priv fn target_forward_flags(on: compiler.TargetSystem) -> Vec<str> {
-    let out: Vec<str> = []
-    if on.msvc_link { out.push(WINDOWS_UCRT_FLAG.clone()) }
-    for f in REPRO_COMP_DIR_FLAGS { out.push(f.clone()) }
-    if on.obj_format is .Coff { out.push(COFF_ZERO_TIMESTAMP_FLAG.clone()) }
-    out
+priv fn target_forward_flags(target: blood.drive_core.Target) -> Vec<str> {
+    let c_flags = target.toolchain().c_flags
+    c_flags()
 }
 
 /// Baseline WebAssembly target features pinned explicitly so older distro toolchains never drift.
@@ -262,11 +258,9 @@ priv fn cc_cpu_override() -> str {
 pub fn cc_lto_mode_for(cc_path: str, target: str, requested: blood.drive_core.LtoMode, elf_lld: blood.drive_core.LinkLld) -> blood.drive_core.LtoMode {
     if requested is blood.drive_core.LtoMode.Off || !blood.drive_core.link_cc_is_clang(cc_path) { return blood.drive_core.LtoMode.Off }
     let Option.Some { value: pt } = cc_target_resolved(target) else { return blood.drive_core.LtoMode.Off }
-    match pt.obj_format() {
-        .Wasm | .MachO | .Coff => requested
-        .BareElf => .Off
-        .Elf => if elf_lld is .Absent { .Off } else { requested }
-    }
+    let lto = pt.toolchain().lto
+    let reads_bitcode = lto.reads_bitcode
+    if lto.release_default || reads_bitcode(elf_lld) { requested } else { .Off }
 }
 
 /// The LTO this `kind` build's Release compile emits for `target`: `cc_lto_policy_with` with no
@@ -281,7 +275,7 @@ pub fn cc_lto_policy_for(cc_path: str, target: str, purpose: blood.drive_core.Em
 /// are honored.
 pub fn cc_lto_policy_with(cc_path: str, target: str, purpose: blood.drive_core.EmitPurpose, kind: blood.drive_core.LinkKind, override_lto: Option<blood.drive_core.LtoMode>) -> blood.drive_core.LtoMode needs { std.os.Libc } {
     let Option.Some { value: pt } = cc_target_resolved(target) else { return blood.drive_core.LtoMode.Off }
-    if pt.is_wasm() && purpose is blood.drive_core.EmitPurpose.Release && override_lto is Option.None && blood.drive_core.link_cc_is_clang(cc_path) {
+    if pt.toolchain().lto.release_default && purpose is blood.drive_core.EmitPurpose.Release && override_lto is Option.None && blood.drive_core.link_cc_is_clang(cc_path) {
         return blood.drive_core.LtoMode.Thin
     }
     let requested = blood.drive_core.lto_mode_for_override(override_lto, purpose, kind, pt)
@@ -334,7 +328,7 @@ pub fn cc_pgo_mode_for(cc_path: str, target: str, purpose: blood.drive_core.Emit
     let archive_use = blood.drive_core.link_is_archive(kind) && requested is blood.drive_core.PgoMode.Use { .. }
     if !blood.drive_core.link_is_image(kind) && !archive_use { return blood.drive_core.PgoMode.Off }
     let Option.Some { value: pt } = cc_target_resolved(target) else { return blood.drive_core.PgoMode.Off }
-    if pt.is_wasm() || !blood.drive_core.link_cc_is_clang(cc_path) { return blood.drive_core.PgoMode.Off }
+    if !pt.toolchain().clang_runtime || !blood.drive_core.link_cc_is_clang(cc_path) { return blood.drive_core.PgoMode.Off }
     requested.clone()
 }
 

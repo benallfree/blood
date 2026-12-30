@@ -1,0 +1,327 @@
+/// The C compiler and linker that a target builds with.
+///
+/// Each target names its [[Toolchain]] in `TargetHooks.toolchain`. The code that compiles C, writes
+/// a linker command or publishes an image calls these functions, so it never asks which target it
+/// has. This file holds the record and what most toolchains share, and the files beside it hold one
+/// toolchain or family each.
+///
+/// A stored function type can't declare `needs` or `fails`. These provide `std.os.Libc` themselves
+/// and return a [[LinkStop]].
+namespace blood.drive_core;
+
+/// Checkout-independent compilation-directory flag for debug and coverage metadata.
+pub const REPRO_FILE_COMP_DIR_FLAG: str = "-ffile-compilation-dir=."
+
+/// Checkout-independent compilation-directory flag for debug metadata (`DW_AT_comp_dir`).
+pub const REPRO_DEBUG_COMP_DIR_FLAG: str = "-fdebug-compilation-dir=."
+
+/// Checkout-independent compilation-directory flags applied to every resolved target so Clang
+/// records `.` instead of the caller's working directory for debug and coverage compilation dirs.
+/// Explicit `!DIFile` directories in `--symbols` `.ll` (and empty directories in sealed `std`
+/// units) are left intact by Clang.
+pub const REPRO_COMP_DIR_FLAGS: [str; 2] = [
+    REPRO_FILE_COMP_DIR_FLAG,
+    REPRO_DEBUG_COMP_DIR_FLAG,
+]
+
+/// Why a step of a link ended it.
+pub enum LinkStop { Io { code: i32 }, Fault { fault: LinkFault } }
+
+/// The value of a link step, or its [[LinkStop]] as the failure it stands for. A stored function type
+/// can't declare `fails`, so a target's steps return a `Result`.
+pub fn link_step<T: Clone>(result: Result<T, LinkStop>) -> T fails { std.os.Errno, LinkFault } {
+    match result {
+        .Ok(value) => value.clone()
+        .Err(.Io { code }) => fail std.os.Errno { code }
+        .Err(.Fault { fault }) => fail fault.clone()
+    }
+}
+
+/// What [[Toolchain.platform_args]] writes for.
+pub struct PlatformLink {
+    pub target: Target
+    pub kind: LinkKind
+    pub purpose: EmitPurpose
+    pub lld: LinkLld
+    pub keep_syms: bool
+    pub debug_symbols: bool
+}
+
+/// A link after its inputs passed [[Toolchain.refuse]].
+pub struct LinkStart {
+    pub plan: LinkPlan
+    pub inputs: LinkInputs
+    /// The compiler the build named, before it was resolved for the target.
+    pub raw_cc: str
+    /// The program that links: a C compiler, or the linker of [[Toolchain.own_linker]].
+    pub program: str
+    pub scratch_tmp: str
+}
+
+/// A link whose linker and libraries are settled.
+pub struct PreparedLink {
+    pub plan: LinkPlan
+    pub inputs: LinkInputs
+    pub program: str
+    pub lld: LinkLld = .Absent
+    /// The triple the compiler gets in place of the target's own, or `None` to keep it.
+    pub driver_triple: Option<str> = .None
+    /// Arguments that go before all others.
+    pub first_args: Vec<str> = []
+    /// Whether [[Toolchain.direct_command]] may be tried before the compiler.
+    pub direct: bool = false
+    /// The mold program and the inputs for it, when this link can use it.
+    pub mold: Option<(str, LinkInputs)> = .None
+    /// Whether to leave `--target` out, for a compiler that builds for its own machine only.
+    pub omit_target_flag: bool = false
+}
+
+/// The files of one link attempt.
+pub struct DirectLinkPaths {
+    pub rsp: str,
+    pub ver_path: str,
+    pub link_out: str,
+    pub cc_prog: str,
+}
+
+/// What [[Toolchain.finish]] made from a linked image, for publishing beside it.
+pub struct FinishedLink {
+    pub dsym_stage: Option<str> = .None
+    pub warnings: Vec<str> = []
+    pub flash_copies: Vec<StagedSidecar> = []
+}
+
+/// How a linker is told to optimize LLVM bitcode. Each function returns the arguments for one
+/// setting, or none when the linker has no switch for it.
+pub struct LtoLinker {
+    /// Whether a link with this `ld.lld` choice takes clang's `-flto` flag.
+    pub reads_bitcode: fn(LinkLld) -> bool
+    /// Whether a release `--cdylib` uses ThinLTO when nothing asks otherwise.
+    pub cdylib_default: bool = false
+    /// Whether every release link uses ThinLTO unless it asks for full LTO.
+    pub release_default: bool = false
+    /// The arguments for an optimization level, `0` to `3`.
+    pub level: fn(str) -> Vec<str>
+    /// The arguments for the folder of the ThinLTO cache.
+    pub cache_dir: fn(str) -> Vec<str>
+    /// The arguments for how the cache is pruned.
+    pub cache_policy: fn(str) -> Vec<str>
+    /// The arguments for the number of parallel jobs.
+    pub jobs: fn(u64) -> Vec<str>
+    pub cpu: fn(str) -> Vec<str>
+    pub features: fn(str) -> Vec<str>
+    /// Whether builds can share one ThinLTO cache, because the linker takes a policy that leaves
+    /// pruning to `blood cache prune`.
+    pub shared_cache: bool = false
+    /// Whether options start with `/`, so a path that does could be read as one.
+    pub slash_options: bool = false
+}
+
+pub struct Toolchain {
+    /// The triple that the compiler and linker get.
+    pub link_triple: fn(Target) -> str,
+    /// Finds the C compiler, or `None` when any clang on the machine will do. The function returns
+    /// `None` when it finds nothing.
+    pub find_compiler: Option<fn(Target) -> Option<str>>,
+    /// What to tell the user when an SDK the target needs isn't installed. The flag says whether
+    /// the build compiles and links, rather than only writing LLVM IR.
+    pub missing_sdk: fn(Target, bool) -> Option<str>,
+    /// Adds the SDK's folder to a C compiler's flags. It gets the compiler that was found and the
+    /// one that was asked for.
+    pub sdk_flags: fn(move Vec<str>, Target, str, str) -> Vec<str>,
+    /// The flags that every LLVM IR and C compile takes, in order.
+    pub c_flags: fn() -> Vec<str>,
+    /// Whether clang turns on Microsoft's C extensions for the target.
+    pub ms_extensions: bool,
+    /// Whether libLLVM can compile for the target inside the `blood` process.
+    pub in_process_llvm: bool,
+    /// Whether the C compiler comes from a Linux distribution, whose clang may name its own vendor in
+    /// the triple and keep its sanitizer libraries under that name.
+    pub distribution_clang: bool,
+    /// Why a C compiler, given a folder for cached answers, can't compile for the target. `None` when
+    /// every clang can.
+    pub unsupported_compiler: Option<fn(str, str, Target) -> Option<str>>,
+    /// Explains a failed compile or link, in place of the usual hints.
+    pub failure_hint: Option<fn(str, std.os.Os, Target, CcFailure) -> Option<str>>,
+    /// Explains a link that found libraries for another machine, from its error output, the system
+    /// Blood runs on and that machine's CPU.
+    pub library_hint: fn(str, Target, std.os.Os, Option<compiler.TargetArch>) -> Option<str>,
+    /// The libraries that an install hint for clang names besides clang.
+    pub install_hint: fn(compiler.TargetArch) -> Option<WindowsSdkHint>,
+
+    /// The linker to run in place of a C compiler.
+    pub own_linker: Option<fn() -> str>,
+    /// The C compiler that links, given the one that compiled.
+    pub link_driver: fn(LinkKind, str, LtoMode) -> str,
+    /// Finds the `ld.lld` that comes with the SDK, given the compiler that was asked for and the one
+    /// that was found. `None` searches the machine.
+    pub sdk_lld: Option<fn(str, str) -> SdkLld>,
+    /// Whether Blood can work out the linker's own command line, given the `ld.lld` choice.
+    pub links_directly: fn(LinkLld) -> bool,
+    /// Whether a shared library for this CPU finds its thread-locals through TLS descriptors.
+    pub tls_descriptors: fn(compiler.TargetArch) -> bool,
+    /// Whether mold can link small programs for the target.
+    pub mold: bool,
+
+    /// The linker's own arguments: which linker, what it strips and which system libraries.
+    pub platform_args: fn(PlatformLink) -> Vec<str>,
+    /// The arguments for the image's resources and debug files, given the staged output path and
+    /// whether symbols are kept.
+    pub image_args: fn(LinkPlan, LinkInputs, str, bool) -> Vec<str>,
+    /// The arguments for a kind of image, given the staged output path, the path of
+    /// [[Toolchain.script]] and the `ld.lld` choice.
+    pub kind_args: fn(LinkPlan, str, str, LinkLld) -> Vec<str>,
+    /// Gives the C function of the first name a second one.
+    pub alias_args: fn(str, str) -> Vec<str>,
+    /// The system libraries that go after the package's own.
+    pub system_libs: fn(LinkInputs) -> Vec<str>,
+    /// C functions that a library keeps when the program defines them, because the system calls them.
+    pub library_entry_points: fn() -> Vec<str>,
+    pub lto: LtoLinker,
+    /// Splits cold code out of hot functions in a profiled build.
+    pub split_cold_args: fn(compiler.TargetArch) -> Vec<str>,
+    /// Whether clang's profiling and sanitizer libraries can be linked.
+    pub clang_runtime: bool,
+    /// Whether a shared library has to ask for the shared sanitizer libraries.
+    pub shared_sanitizer: bool,
+    /// Whether a linked image can keep its relocations, which BOLT reads.
+    pub keeps_relocations: bool,
+    /// Whether a system with this version of the C library starts images with packed relative
+    /// relocations, or `None` when every image leaves them unpacked.
+    pub loader_packs_relocations: Option<fn(str) -> bool>,
+
+    /// Why these inputs can't be linked.
+    pub refuse: fn(LinkPlan, LinkInputs) -> Option<str>,
+    /// Chooses the linker and resolves the libraries.
+    pub prepare: fn(LinkStart) -> Result<PreparedLink, LinkStop>,
+    /// The text of the file that lists exports or places sections.
+    pub script: fn(LinkPlan, LinkInputs) -> Option<str>,
+    /// Where the linker writes the image before it is published, given the attempt's folder and the
+    /// final path.
+    pub stage_out: fn(LinkScratch, str, str) -> Result<str, LinkStop>,
+    /// The command that runs the linker itself, and whether it names every object on its command
+    /// line. `None` links through the C compiler.
+    pub direct_command: fn(PreparedLink, DirectLinkPaths) -> Option<(std.sys.Command, bool)>,
+    /// The arguments for [[PreparedLink.program]].
+    pub driver_args: fn(PreparedLink, DirectLinkPaths) -> Vec<str>,
+    /// Signs a linked image, or makes the files published beside it. It gets the image's path and a
+    /// prefix for new files.
+    pub finish: fn(LinkPlan, LinkInputs, str, str) -> Result<FinishedLink, LinkStop>,
+    /// Writes a static library, or `None` where Blood can't.
+    pub archive: Option<ArchiveWriter>,
+
+    /// Whether images carry Windows resources, such as an icon and a manifest.
+    pub resources: bool,
+    /// Plans the folder for an image whose linker writes more files beside it, given the process id
+    /// and a number for this attempt.
+    pub output_stage: Option<fn(LinkPlan, LinkInputs, i32, u64) -> WindowsPeStage>,
+    /// The debug files and import library that Blood publishes beside an image.
+    pub companion_paths: fn(str, LinkKind) -> Vec<str>,
+    /// Whether debug symbols go in a `.dSYM` folder beside the image.
+    pub dsym: bool,
+    /// What the name of a program has to end with before the system starts it.
+    pub program_suffix: str,
+    /// Whether `--emit-ir` also writes a PowerShell script that builds the files.
+    pub powershell_bootstrap: bool,
+    /// Whether a link can be proved unchanged from its inputs, so it isn't run again.
+    pub link_proof: bool,
+}
+
+/// How a target's static libraries are written.
+@derive(Copy)
+pub struct ArchiveWriter {
+    /// What the writer is limited to, when that leaves this target out.
+    pub limit: fn(Target) -> Option<str>
+    /// Why this plan can't become a static library.
+    pub refuse: fn(LinkPlan) -> Option<str>
+    pub write: fn(LinkPlan, LinkInputs, str, LinkScratch, u64) -> Result<LinkReceipt, LinkStop>
+    /// The command that archives the objects a response file lists, given the C compiler, the
+    /// response file and the library to write.
+    pub objects_command: fn(str, str, str) -> std.sys.Command
+}
+
+/// The toolchain that `t` builds with.
+pub fn Target.toolchain(t: Target) -> Toolchain { t.spec.toolchain() }
+
+/// What a target without an SDK, a system linker or files of its own does. Each toolchain changes
+/// the parts that differ.
+pub fn plain_toolchain() -> Toolchain {
+    Toolchain {
+        link_triple: canonical_triple, find_compiler: .None, missing_sdk: no_missing_sdk, sdk_flags: no_sdk_flags,
+        c_flags: reproducible_c_flags, ms_extensions: false, in_process_llvm: false,
+        distribution_clang: false, unsupported_compiler: .None, failure_hint: .None, library_hint: no_library_hint,
+        install_hint: no_install_hint,
+        own_linker: .None, link_driver: same_link_driver, sdk_lld: .None,
+        links_directly: no_direct_link, tls_descriptors: no_tls_descriptors, mold: false,
+        platform_args: no_platform_args, image_args: no_image_args, kind_args: no_kind_args,
+        alias_args: no_alias_args, system_libs: no_system_libs, library_entry_points: no_entry_points,
+        lto: no_lto_linker(), split_cold_args: no_split_cold_args, clang_runtime: true,
+        shared_sanitizer: false, keeps_relocations: false, loader_packs_relocations: .None,
+        refuse: refuse_token_rpath, prepare: prepare_plain, script: no_script, stage_out: stage_beside_scratch,
+        direct_command: no_direct_command, driver_args: clang_driver_args, finish: finish_plain,
+        archive: .None,
+        resources: false, output_stage: .None, companion_paths: no_companion_paths, dsym: false, program_suffix: "",
+        powershell_bootstrap: false, link_proof: false,
+    }
+}
+
+/// A linker that Blood gives no LLVM bitcode options.
+pub fn no_lto_linker() -> LtoLinker {
+    LtoLinker {
+        reads_bitcode: never_reads_bitcode, level: no_text_args, cache_dir: no_text_args,
+        cache_policy: no_text_args, jobs: no_jobs_args, cpu: no_text_args, features: no_text_args,
+    }
+}
+
+priv fn canonical_triple(target: Target) -> str { target.triple() }
+priv fn no_missing_sdk(target: Target, links: bool) -> Option<str> { .None }
+priv fn no_sdk_flags(move flags: Vec<str>, target: Target, found_cc: str, asked_cc: str) -> Vec<str> { flags }
+priv fn no_library_hint(stderr: str, target: Target, os: std.os.Os, host_arch: Option<compiler.TargetArch>) -> Option<str> { .None }
+priv fn no_install_hint(arch: compiler.TargetArch) -> Option<WindowsSdkHint> { .None }
+priv fn same_link_driver(kind: LinkKind, cc_path: str, lto: LtoMode) -> str { cc_path.clone() }
+priv fn no_tls_descriptors(arch: compiler.TargetArch) -> bool { false }
+priv fn no_direct_link(lld: LinkLld) -> bool { false }
+priv fn no_platform_args(on: PlatformLink) -> Vec<str> { [] }
+priv fn no_image_args(plan: LinkPlan, inputs: LinkInputs, tmp: str, keep_syms: bool) -> Vec<str> { [] }
+priv fn no_kind_args(plan: LinkPlan, tmp: str, script: str, lld: LinkLld) -> Vec<str> { [] }
+priv fn no_alias_args(old: str, new: str) -> Vec<str> { [] }
+priv fn no_system_libs(inputs: LinkInputs) -> Vec<str> { [] }
+priv fn no_entry_points() -> Vec<str> { [] }
+priv fn no_split_cold_args(arch: compiler.TargetArch) -> Vec<str> { [] }
+priv fn never_reads_bitcode(lld: LinkLld) -> bool { false }
+priv fn no_text_args(text: str) -> Vec<str> { [] }
+priv fn no_jobs_args(jobs: u64) -> Vec<str> { [] }
+priv fn no_companion_paths(out_path: str, kind: LinkKind) -> Vec<str> { [] }
+priv fn no_script(plan: LinkPlan, inputs: LinkInputs) -> Option<str> { .None }
+priv fn no_direct_command(link: PreparedLink, paths: DirectLinkPaths) -> Option<(std.sys.Command, bool)> { .None }
+
+/// The flags that keep the build's folder out of the output.
+priv fn reproducible_c_flags() -> Vec<str> { [f.clone() for f in REPRO_COMP_DIR_FLAGS] }
+
+/// Refuses library search paths that only Apple's loader understands, and relative ones.
+priv fn refuse_token_rpath(plan: LinkPlan, inputs: LinkInputs) -> Option<str> { refuse_rpath(inputs, .Other) }
+
+priv fn refuse_rpath(inputs: LinkInputs, on: RpathTarget) -> Option<str> {
+    let .Some(bad) = link_first_bad_rpath_flag(inputs.ld_flags, on) else { return .None }
+    .Some("refused unsafe rpath `$bad`: @ requires Mach-O; no empty or relative rpath")
+}
+
+priv fn prepare_plain(start: LinkStart) -> Result<PreparedLink, LinkStop> {
+    .Ok(PreparedLink {
+        plan: LinkPlan { knobs: LinkKnobs { lld_tlsdesc: false, ..start.plan.knobs.clone() }, ..start.plan.clone() },
+        inputs: start.inputs.clone(), program: start.program.clone(), direct: link_cc_is_clang(start.program),
+    })
+}
+
+priv fn stage_beside_scratch(scratch: LinkScratch, scratch_dir: str, out_path: str) -> Result<str, LinkStop> {
+    .Ok(scratch.tmp.clone())
+}
+
+/// The arguments for clang, or a compiler that takes the same ones.
+priv fn clang_driver_args(link: PreparedLink, paths: DirectLinkPaths) -> Vec<str> {
+    link_argv_with_ver(link.plan, link.inputs, paths.rsp, paths.link_out, link.lld, link.plan.knobs, paths.ver_path)
+}
+
+priv fn finish_plain(plan: LinkPlan, inputs: LinkInputs, image: str, tmp: str) -> Result<FinishedLink, LinkStop> {
+    .Ok(FinishedLink {})
+}
