@@ -192,7 +192,7 @@ test "a target reads every spelling of the triple and answers its OS" {
 pub fn darwin_of(triple: str) -> bool {
     match target_from_triple(triple) {
         Option.None => false
-        Option.Some(t) => target_is_darwin(t)
+        Option.Some(t) => target_system(t).objc_runtime
     }
 }
 
@@ -1387,7 +1387,7 @@ test "64-bit Linux runtime and entry C declarations emit nonlazybind; other targ
         assert rows.len() == 2
         assert rows[0].text == "declare i64 @getauxval(i64) nounwind${nonlazy_attr}\n"
         assert rows[1].text == "declare i64 @syscall(i64, ...) nounwind${nonlazy_attr}\n"
-        if !target_is_windows(t) {
+        if !target_system(t).win32 {
             let sj = target_setjmp_abi(t)
             assert sj.setjmp_decl
                 == "declare i32 @_setjmp(ptr) returns_twice nounwind${nonlazy_attr}"

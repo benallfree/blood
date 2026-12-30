@@ -10,6 +10,7 @@ pub const TARGET_LINUX_X64: TargetDefinition = TargetDefinition {
     chip: .None,
     c_abi: .SysV64, c_narrow_int_ext: .SignZeroExt, c_bool_ext: .ZeroExt,
     c_callers_extend: true, stack_probe_attrs: STACK_PROBE_NATIVE_ATTRS,
+    c_ignores_record_align: false, c_packs_stack_args: false,
     clang_triple: .None, std_archive: true,
     crypto_probe: .Cpuid, probes_avx512: true, variadic_floats_in_gprs: false, objc_stret: false, inode64_symbols: false,
     data_layout: "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128",

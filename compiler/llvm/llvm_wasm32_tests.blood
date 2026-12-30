@@ -72,7 +72,7 @@ test "Wasm32 target recognition, PtrWidth.B32 layouts, zero-padding { ptr, i32, 
     assert target_from_triple("wasm32-wasip1") is Option.Some(LlvmTarget.Wasm32Wasi)
     assert target_from_triple("wasm32-wasi") is Option.Some(LlvmTarget.Wasm32Wasi)
     assert target_is_wasm(LlvmTarget.Wasm32Unknown) && target_is_wasm(LlvmTarget.Wasm32Wasi)
-    assert !target_is_wasm(LlvmTarget.X86_64Linux) && !target_is_darwin(LlvmTarget.Wasm32Unknown) && !target_is_windows(LlvmTarget.Wasm32Wasi)
+    assert !target_is_wasm(LlvmTarget.X86_64Linux) && !target_system(LlvmTarget.Wasm32Unknown).objc_runtime && !target_system(LlvmTarget.Wasm32Wasi).win32
     assert target_ptr_width(LlvmTarget.Wasm32Unknown) is PtrWidth.B32
     assert target_ptr_width(LlvmTarget.Wasm32Wasi) is PtrWidth.B32
     assert ptr_bytes(PtrWidth.B32) == 4 && ptr_bytes(PtrWidth.B64) == 8

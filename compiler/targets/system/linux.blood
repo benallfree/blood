@@ -17,7 +17,7 @@ pub const SYSTEM_LINUX_GNU: TargetSystem = TargetSystem {
     dso_local_data: true, small_memory: false,
     tls_by_accessor: false, initial_exec_tls: true, export_mark: .None, runs_test_batches: true,
     std_os: .Linux, freestanding: false, apple_sdk: .None, macho_platform: 0, runs_on_mac: false,
-    ndk: false, jni_entry_points: false, library_soname: false, max_page_bytes: 0,
+    ndk: false, jni_entry_points: false, library_soname: false, max_page_bytes: 0, ffi_section: .Linux,
 }
 /// `SYS_futex` in Linux's generic system call table, which arm64 uses. x86-64 has a table of its own.
 pub const LINUX_FUTEX_GENERIC: ParkCalls = ParkCalls.Futex { nr: 98 }

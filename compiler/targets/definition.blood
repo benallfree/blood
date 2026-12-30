@@ -121,6 +121,8 @@ pub struct TargetSystem {
     pub jni_entry_points: bool,
     /// Whether a shared library carries its own file name.
     pub library_soname: bool,
+    /// Which section of a package's `ffi` applies besides `common`.
+    pub ffi_section: FfiSection,
     /// The largest page an ELF image has to load on, or 0 for the linker's default.
     pub max_page_bytes: u64,
 }
@@ -162,6 +164,10 @@ pub struct TargetChip {
     /// The id that marks UF2 files for this chip, on the chips with USB.
     pub uf2_family: Option<u32>,
 }
+
+/// A section of a package's `ffi` settings that applies on some systems only.
+@derive(std.Eq, Copy)
+pub enum FfiSection { None, Linux, MacOs, Windows, BareMetal }
 
 /// How a program learns which cryptography instructions it can use.
 @derive(std.Eq, Copy)
@@ -211,6 +217,10 @@ pub struct TargetDefinition {
     pub probes_avx512: bool,
     /// Whether a variadic C call passes records of floats in integer registers.
     pub variadic_floats_in_gprs: bool,
+    /// Whether a C call ignores the `@align` on a record itself when it picks the record's registers.
+    pub c_ignores_record_align: bool,
+    /// Whether C arguments on the stack take only the bytes they need.
+    pub c_packs_stack_args: bool,
     /// Whether Objective-C returns a record in memory through `objc_msgSend_stret`.
     pub objc_stret: bool,
     /// Whether the `stat` functions for 64-bit inodes have the suffix `$INODE64`.

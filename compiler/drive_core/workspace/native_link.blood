@@ -298,19 +298,14 @@ priv fn pkg_link_validate_spec(mut disk: Disk, from: LinkSpec, root: str, dir: s
     (phys_root, phys_dir)
 }
 
-/// The manifest section `os` links beside `ffi.common`. Exhaustive over `TargetOsKind`: Apple app
-/// destinations, Android and WebAssembly have no section of their own.
-priv fn FfiSpec.os_section(ffi: FfiSpec, os: compiler.TargetOsKind) -> Option<view LinkSpec> {
-    match os {
+/// The settings under `section`, which apply besides `ffi.common`.
+priv fn FfiSpec.section(ffi: FfiSpec, section: compiler.FfiSection) -> Option<view LinkSpec> {
+    match section {
         .Linux => .Some(ffi.linux)
         .MacOs => .Some(ffi.macos)
         .Windows => .Some(ffi.windows)
         .BareMetal => .Some(ffi.bare_metal)
-        .Ios | .IosSimulator | .MacCatalyst
-        | .Tvos | .TvosSimulator
-        | .VisionOs | .VisionOsSimulator
-        | .WatchOs | .WatchOsSimulator
-        | .Android | .Wasi | .Unknown => .None
+        .None => .None
     }
 }
 
@@ -716,7 +711,7 @@ pub fn PkgNativeResolver.resolve(mut r: PkgNativeResolver, mut disk: Disk, entry
 priv fn PkgNativeResolver.resolve_scoped(mut r: PkgNativeResolver, mut disk: Disk, entry_path: str, target: str, scope: NativeResolveScope) -> LinkSpec needs { std.os.Libc } fails { WorkspaceFault } {
     let takes_tests = scope is .LinkTests
     let gate_tests = !(scope is .Ordinary)
-    let os = try { Target.parse(target)?.os() } catch { TargetInvalid.Unrecognized { text } => fail WorkspaceFault.Malformed { path: r.root.clone(), at: unrecognized_target_message(text) } }
+    let on = try { Target.parse(target)?.system().ffi_section } catch { TargetInvalid.Unrecognized { text } => fail WorkspaceFault.Malformed { path: r.root.clone(), at: unrecognized_target_message(text) } }
     if !r.loaded {
         let clean = pkg_root_above(mut disk, pkg_clean(r.root)) ?? pkg_clean(r.root)
         let shape = try { pkg_shape(mut disk, clean)? } catch {
@@ -762,19 +757,19 @@ priv fn PkgNativeResolver.resolve_scoped(mut r: PkgNativeResolver, mut disk: Dis
             let f = r.found[k]
             if f.manifest.ffi is .Some(ffi) {
                 let _ = pkg_link_validate_spec(mut disk, ffi.common, r.clean, f.dir, r.package_cache)?
-                if ffi.os_section(os) is .Some(section) {
+                if ffi.section(on) is .Some(section) {
                     let _ = pkg_link_validate_spec(mut disk, section, r.clean, f.dir, r.package_cache)?
                 }
             }
         }
-        if os is .Windows && !takes_tests {
+        if on is .Windows && !takes_tests {
             let _ = pkg_win_res_validate_icon(mut disk, r.found[home], r.clean, r.package_cache)?
         }
         return cached
     }
     let out = LinkSpec {}
     let reached = pkg_ffi_reachable_order(r.found, [home], r.grants, takes_tests)
-    let has_native = pkg_reached_has_native_code(r.found, reached.view_of(), os)
+    let has_native = pkg_reached_has_native_code(r.found, reached.view_of(), on)
     let collect_mode: GateExportCollect = if has_native { .Collect } else { .Skip }
     for k in reached {
         let f = r.found[k]
@@ -803,7 +798,7 @@ priv fn PkgNativeResolver.resolve_scoped(mut r: PkgNativeResolver, mut disk: Dis
         if f.manifest.ffi is .Some(ffi) {
             out.ffi_packages.push(f.manifest.name.clone())
             pkg_link_add(mut disk, mut out, ffi.common, r.clean, f.dir, f.manifest.name, r.package_cache)?
-            if ffi.os_section(os) is .Some(section) {
+            if ffi.section(on) is .Some(section) {
                 pkg_link_add(mut disk, mut out, section, r.clean, f.dir, f.manifest.name, r.package_cache)?
             }
         }
@@ -821,7 +816,7 @@ priv fn PkgNativeResolver.resolve_scoped(mut r: PkgNativeResolver, mut disk: Dis
         }
         out.native_callbacks = lock_names_sorted(cb_raw)
     }
-    if os is .Windows && !takes_tests {
+    if on is .Windows && !takes_tests {
         out.win_res = pkg_win_res_for_home(mut disk, r.found[home], r.clean, r.vouched, r.package_cache)?
     }
     if compiler.packaged_chip_name(target) is .Some(name) {
@@ -879,11 +874,11 @@ priv fn pkg_win_res_for_home(
 }
 
 /// Pure in-memory check for whether any FFI-reached package links native code on `os`.
-priv fn pkg_reached_has_native_code(found: Vec<PkgFound>, reached: [u64], os: compiler.TargetOsKind) -> bool {
+priv fn pkg_reached_has_native_code(found: Vec<PkgFound>, reached: [u64], on: compiler.FfiSection) -> bool {
     for k in reached {
         let .Some(ffi) = found[k].manifest.ffi else { continue }
         if ffi.common.has_native_code() { return true }
-        if ffi.os_section(os) is .Some(section) && section.has_native_code() { return true }
+        if ffi.section(on) is .Some(section) && section.has_native_code() { return true }
     }
     false
 }

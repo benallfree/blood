@@ -18,17 +18,17 @@ pub const SYSTEM_MACOS: TargetSystem = TargetSystem {
     dso_local_data: true, small_memory: false,
     tls_by_accessor: true, initial_exec_tls: true, export_mark: .None, runs_test_batches: true,
     std_os: .MacOs, freestanding: false, apple_sdk: .Some(.MacOsx), macho_platform: 1, runs_on_mac: true,
-    ndk: false, jni_entry_points: false, library_soname: false, max_page_bytes: 0,
+    ndk: false, jni_entry_points: false, library_soname: false, max_page_bytes: 0, ffi_section: .MacOs,
 }
-pub const SYSTEM_IOS: TargetSystem = TargetSystem { os: .Ios, apple_sdk: .Some(.IphoneOs), macho_platform: 2, runs_on_mac: false, ..SYSTEM_MACOS }
-pub const SYSTEM_IOS_SIMULATOR: TargetSystem = TargetSystem { os: .IosSimulator, apple_sdk: .Some(.IphoneSimulator), macho_platform: 7, runs_on_mac: true, ..SYSTEM_MACOS }
-pub const SYSTEM_MAC_CATALYST: TargetSystem = TargetSystem { os: .MacCatalyst, apple_sdk: .Some(.MacCatalyst), macho_platform: 6, runs_on_mac: true, ..SYSTEM_MACOS }
-pub const SYSTEM_TVOS: TargetSystem = TargetSystem { os: .Tvos, apple_sdk: .Some(.AppleTvOs), macho_platform: 3, runs_on_mac: false, ..SYSTEM_MACOS }
-pub const SYSTEM_TVOS_SIMULATOR: TargetSystem = TargetSystem { os: .TvosSimulator, apple_sdk: .Some(.AppleTvSimulator), macho_platform: 8, runs_on_mac: true, ..SYSTEM_MACOS }
-pub const SYSTEM_VISIONOS: TargetSystem = TargetSystem { os: .VisionOs, apple_sdk: .Some(.Xros), macho_platform: 11, runs_on_mac: false, ..SYSTEM_MACOS }
-pub const SYSTEM_VISIONOS_SIMULATOR: TargetSystem = TargetSystem { os: .VisionOsSimulator, apple_sdk: .Some(.XrSimulator), macho_platform: 12, runs_on_mac: true, ..SYSTEM_MACOS }
-pub const SYSTEM_WATCHOS: TargetSystem = TargetSystem { os: .WatchOs, apple_sdk: .Some(.WatchOs), macho_platform: 4, runs_on_mac: false, ..SYSTEM_MACOS }
-pub const SYSTEM_WATCHOS_SIMULATOR: TargetSystem = TargetSystem { os: .WatchOsSimulator, apple_sdk: .Some(.WatchSimulator), macho_platform: 9, runs_on_mac: true, ..SYSTEM_MACOS }
+pub const SYSTEM_IOS: TargetSystem = TargetSystem { os: .Ios, ffi_section: .None, apple_sdk: .Some(.IphoneOs), macho_platform: 2, runs_on_mac: false, ..SYSTEM_MACOS }
+pub const SYSTEM_IOS_SIMULATOR: TargetSystem = TargetSystem { os: .IosSimulator, ffi_section: .None, apple_sdk: .Some(.IphoneSimulator), macho_platform: 7, runs_on_mac: true, ..SYSTEM_MACOS }
+pub const SYSTEM_MAC_CATALYST: TargetSystem = TargetSystem { os: .MacCatalyst, ffi_section: .None, apple_sdk: .Some(.MacCatalyst), macho_platform: 6, runs_on_mac: true, ..SYSTEM_MACOS }
+pub const SYSTEM_TVOS: TargetSystem = TargetSystem { os: .Tvos, ffi_section: .None, apple_sdk: .Some(.AppleTvOs), macho_platform: 3, runs_on_mac: false, ..SYSTEM_MACOS }
+pub const SYSTEM_TVOS_SIMULATOR: TargetSystem = TargetSystem { os: .TvosSimulator, ffi_section: .None, apple_sdk: .Some(.AppleTvSimulator), macho_platform: 8, runs_on_mac: true, ..SYSTEM_MACOS }
+pub const SYSTEM_VISIONOS: TargetSystem = TargetSystem { os: .VisionOs, ffi_section: .None, apple_sdk: .Some(.Xros), macho_platform: 11, runs_on_mac: false, ..SYSTEM_MACOS }
+pub const SYSTEM_VISIONOS_SIMULATOR: TargetSystem = TargetSystem { os: .VisionOsSimulator, ffi_section: .None, apple_sdk: .Some(.XrSimulator), macho_platform: 12, runs_on_mac: true, ..SYSTEM_MACOS }
+pub const SYSTEM_WATCHOS: TargetSystem = TargetSystem { os: .WatchOs, ffi_section: .None, apple_sdk: .Some(.WatchOs), macho_platform: 4, runs_on_mac: false, ..SYSTEM_MACOS }
+pub const SYSTEM_WATCHOS_SIMULATOR: TargetSystem = TargetSystem { os: .WatchOsSimulator, ffi_section: .None, apple_sdk: .Some(.WatchSimulator), macho_platform: 9, runs_on_mac: true, ..SYSTEM_MACOS }
 
 priv const DECL_OS_SYNC_WAKE_ALL_LINE: str = base_c_decl_line("os_sync_wake_by_address_all", PtrWidth.B64)
 

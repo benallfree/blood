@@ -21,10 +21,9 @@ test "all 25 TARGET_PROFILES rows agree on lookup, triple parsing, CAbi, ObjForm
         assert target_profile(p.target) == p
         assert target_from_name_or_triple(p.spelling()) == .Some(TargetSpec.from_llvm(p.target))
         assert target_from_triple(p.triple()) == Option.Some(p.target)
-        assert target_is_darwin(p.target) == p.is_darwin()
-        assert target_is_windows(p.target) == (p.os is TargetOsKind.Windows)
+        assert target_system(p.target).objc_runtime == p.is_darwin()
+        assert p.is_windows() == (p.os is TargetOsKind.Windows)
         assert target_is_wasm(p.target) == (p.obj_format is ObjFormat.Wasm)
-        assert target_is_freestanding(p.target) == p.is_freestanding()
         assert p.is_freestanding() == (p.target is .Wasm32Unknown || p.arch is .Thumbv7em)
         assert target_ptr_width(p.target) == p.ptr_width
         assert target_stores_le(p.target) == (p.endian is Endian.Little)
@@ -167,7 +166,7 @@ test "every target keeps its pinned OS tag, environment, Windows and COFF answer
         assert p.target == target
         assert p.os_tag() == tag
         assert triple_default_env(p.os) == env
-        assert p.is_windows() == windows && target_is_windows(target) == windows
+        assert p.is_windows() == windows
         assert profile_is_coff_no_alloc(p) == coff && target_is_coff_no_alloc(target) == coff
         assert c_target_int_bits(target, .Long) == long_bits
         assert c_target_int_bits(target, .Off) == off_bits
@@ -218,7 +217,7 @@ test "the ten Apple arm64 rows share Darwin facts and state SDK, triple and floo
         assert p.errno == ErrnoKind.DarwinError && p.endian == Endian.Little
         assert p.os_tag() == 1u8 && p.is_darwin()
         assert p.is_apple_app() == (i != 0u64)
-        assert p.is_apple_arm64() && target_is_apple_arm64(targets[i]) && target_is_arm64(targets[i])
+        assert p.is_apple_arm64() && target_is_arm64(targets[i])
         assert p.spelling() == spellings[i]
         assert p.triple() == triples[i]
         assert target_from_name_or_triple(spellings[i]) == .Some(TargetSpec.from_llvm(targets[i]))

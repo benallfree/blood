@@ -11,7 +11,7 @@ pub const SYSTEM_BARE_METAL: TargetSystem = TargetSystem {
     dso_local_data: true, small_memory: true,
     tls_by_accessor: false, initial_exec_tls: true, export_mark: .None, runs_test_batches: false,
     std_os: .Wasm, freestanding: true, apple_sdk: .None, macho_platform: 0, runs_on_mac: false,
-    ndk: false, jni_entry_points: false, library_soname: false, max_page_bytes: 0,
+    ndk: false, jni_entry_points: false, library_soname: false, max_page_bytes: 0, ffi_section: .BareMetal,
 }
 /// Functions take and return floats in floating-point registers.
 pub const SYSTEM_BARE_METAL_HARD_FLOAT: TargetSystem = TargetSystem { env: .Eabihf, ..SYSTEM_BARE_METAL }

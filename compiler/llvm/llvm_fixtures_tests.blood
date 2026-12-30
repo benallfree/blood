@@ -255,7 +255,7 @@ pub fn extern_declaration(m: BirModule, mut memo: EmitMemo, t: LlvmTarget, sig: 
 /// An ObjC block's helper records as standalone text.
 pub fn objc_block_helpers_ir(mut out: str, m: BirModule, mut memo: EmitMemo, mut traps: TrapSiteTable, target: LlvmTarget, flags: HeadFlags, key: u32, kind: ObjcBlockKind, cb: CCallback) -> ObjcBlockLayout fails { BodyGap } {
     let rows: Vec<EmitRow> = Vec.new()
-    let layout = emit_objc_block_helpers(mut rows, m, mut memo, mut traps, target, flags, key, kind, cb, RtMode.Program, target_is_darwin(target))?
+    let layout = emit_objc_block_helpers(mut rows, m, mut memo, mut traps, target, flags, key, kind, cb, RtMode.Program, target_system(target).objc_runtime)?
     push_rows_text(mut out, rows)
     layout
 }

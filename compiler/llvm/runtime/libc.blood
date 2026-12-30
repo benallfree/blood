@@ -5,12 +5,6 @@
 /// the generated declarations come from the same FFI prototypes the native emitter checks.
 namespace compiler;
 
-
-@budget(max_heap_allocs: 0)
-pub fn target_is_darwin(t: LlvmTarget) -> bool {
-    target_profile(t).is_darwin()
-}
-
 /// Every target the emitter knows stores little-endian words today; projected from
 /// `TARGET_PROFILES` so a big-endian target answers here and `StrFromUtf8Unchecked`, `LoadLe`
 /// and `StoreLe` take their fallback or byte-swapping paths rather than silently reading or
