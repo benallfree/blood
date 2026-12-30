@@ -36,6 +36,6 @@ priv fn android_c_symbol_alias(symbol: str) -> Option<str> {
 pub fn android_arm64_hooks() -> TargetHooks {
     TargetHooks {
         c_symbol_alias: android_c_symbol_alias, errno_function: android_errno_function,
-        ..linux_hooks(linux_arm64_park, android_futex_wake_all, arm64_spin_hint)
+        ..linux_hooks(linux_arm64_park, android_futex_wake_all, arm64_cpu_hooks())
     }
 }

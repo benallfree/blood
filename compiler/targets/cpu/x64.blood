@@ -11,3 +11,5 @@ pub fn x64_spin_hint(mut out: str, mut fe: FnEmitter) {
     fe.traps.sites.push(decl_row("@llvm.x86.sse2.pause", "declare void @llvm.x86.sse2.pause() nounwind"))
     inst_push(mut out, fe, "  call void @llvm.x86.sse2.pause()")
 }
+
+pub fn x64_cpu_hooks() -> CpuHooks { CpuHooks { spin_hint: x64_spin_hint, sha1: x64_sha1 } }

@@ -139,7 +139,7 @@ priv fn linux_crash_runtime(mut out: str, on: CrashInput) {
 /// The hooks that every CPU shares. `park` and `futex_wake_all` need a CPU's system call number.
 pub fn linux_hooks(
     park: fn(mut str, mut FnEmitter, ParkCall) -> (), futex_wake_all: fn(mut str) -> (),
-    spin_hint: fn(mut str, mut FnEmitter) -> (),
+    cpu: CpuHooks,
 ) -> TargetHooks {
     TargetHooks {
         main_start: .None, entry_c_functions: no_c_functions, start_function: no_start_function,
@@ -151,7 +151,7 @@ pub fn linux_hooks(
         thread_exit: .Some(ThreadExitHooks {
             globals: linux_thread_exit_globals, attach: linux_thread_exit_attach, after_flush: linux_thread_exit_after_flush,
         }),
-        arm_feature: linux_arm_feature, spin_hint, futex_wake_all,
+        arm_feature: linux_arm_feature, cpu, futex_wake_all,
         freestanding_runtime: .None, crash_runtime: linux_crash_runtime, chip_startup: .None,
     }
 }

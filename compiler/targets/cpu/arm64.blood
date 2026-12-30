@@ -58,3 +58,14 @@ pub fn arm64_spin_hint(mut out: str, mut fe: FnEmitter) {
     fe.traps.sites.push(decl_row("@llvm.aarch64.isb", "declare void @llvm.aarch64.isb(i32) nounwind"))
     inst_push(mut out, fe, "  call void @llvm.aarch64.isb(i32 15)")
 }
+
+/// The hooks of this CPU on a system where programs ask which instructions it has.
+pub fn arm64_cpu_hooks() -> CpuHooks { CpuHooks { spin_hint: arm64_spin_hint, sha1: arm64_sha1_probed } }
+
+/// Shared AArch64 runtime-dispatch wrapper calling `@__blood_has_hwcap_<name>` and `@__blood_<name>_arm`.
+priv fn sha_arm_dispatch_ir(name: str, has_fn: str) -> str {
+    let entry_br = "  %hw = call fastcc i1 ${has_fn}()\n  br i1 %hw, label %run, label %no\n"
+    let fn_sym = "@__blood_try_${name}"
+    let hw_sym = "@__blood_${name}_arm"
+    crypto_dispatch_ir(CryptoDispatch { fn_sym, params: "ptr %state, ptr %blocks, i64 %nblocks", entry_br, count_var: "%nblocks", hw_sym })
+}

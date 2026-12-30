@@ -244,7 +244,7 @@ pub fn push_scalar_op(mut e: Emit, mut fe: FnEmitter, c: FnCtx, m: BirModule, op
             let d = reg_ssa(fe, dst)
             let s = reg_ssa(fe, src)
             if c.spin_loop_hint {
-                let spin = target_hooks(c.target).spin_hint
+                let spin = target_hooks(c.target).cpu.spin_hint
                 spin(mut e.out, mut fe)
                 let t = llvm_ty(m, mut e.memo, ty)
                 emit_ir3(mut e.out, fe, "  ~0 = select i1 true, ~1 ~2, ~1 ~2\n", 0, d, t, s)

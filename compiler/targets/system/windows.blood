@@ -203,9 +203,9 @@ pub fn windows_hooks() -> TargetHooks {
         thread_exit: .Some(ThreadExitHooks {
             globals: windows_thread_exit_globals, attach: windows_thread_exit_attach, after_flush: windows_thread_exit_after_flush,
         }),
-        arm_feature: windows_arm_feature, spin_hint: x64_spin_hint, futex_wake_all: windows_futex_wake_all,
+        arm_feature: windows_arm_feature, cpu: x64_cpu_hooks(), futex_wake_all: windows_futex_wake_all,
         freestanding_runtime: .None, crash_runtime: push_windows_crash_runtime, chip_startup: .None,
     }
 }
 
-pub fn windows_arm64_hooks() -> TargetHooks { TargetHooks { spin_hint: arm64_spin_hint, ..windows_hooks() } }
+pub fn windows_arm64_hooks() -> TargetHooks { TargetHooks { cpu: arm64_cpu_hooks(), ..windows_hooks() } }

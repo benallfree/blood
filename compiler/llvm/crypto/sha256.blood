@@ -272,7 +272,7 @@ pub fn clmul_u64_mode(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs) -
         // Every x86-64 tier supports CPUID; runtime dispatch matches crc32.blood and aes_gcm.blood.
         return .X86Pclmul
     }
-    // Keep SimdIsa.Generic on Software (matching sha1_mode) for an explicit non-SIMD opt-out.
+    // Keep SimdIsa.Generic on Software for an explicit non-SIMD opt-out.
     if !target_is_arm64(target) || isa is .Generic { return .Software }
     if isa is .NeonCrypto { return .ArmPmull }
     if target_arm_feature(target, .Pmull).is_some() { .ArmPmullProbe } else { .Software }

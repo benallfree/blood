@@ -153,11 +153,11 @@ pub fn apple_hooks() -> TargetHooks {
         thread_exit: .Some(ThreadExitHooks {
             globals: apple_thread_exit_globals, attach: apple_thread_exit_attach, after_flush: apple_thread_exit_after_flush,
         }),
-        arm_feature: no_arm_feature, spin_hint: arm64_spin_hint, futex_wake_all: apple_futex_wake_all,
+        arm_feature: no_arm_feature, cpu: CpuHooks { sha1: arm64_sha1_always, ..arm64_cpu_hooks() }, futex_wake_all: apple_futex_wake_all,
         freestanding_runtime: .None, crash_runtime: apple_crash_runtime, chip_startup: .None,
     }
 }
 
 pub fn macos_x64_hooks() -> TargetHooks {
-    TargetHooks { c_symbol_alias: macos_x64_c_symbol_alias, spin_hint: x64_spin_hint, ..apple_hooks() }
+    TargetHooks { c_symbol_alias: macos_x64_c_symbol_alias, cpu: x64_cpu_hooks(), ..apple_hooks() }
 }

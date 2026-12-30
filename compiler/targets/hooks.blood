@@ -143,6 +143,25 @@ pub struct TestDoneHooks {
     pub write: fn(mut str, LlvmTarget) -> ()
 }
 
+/// A CPU's own instructions for a hash.
+pub struct HashInstructions {
+    /// The function that hashes whole blocks. It gets the state, the blocks and how many there are.
+    pub function: str
+    /// Whether `function` first asks the CPU for the instructions, and returns whether it hashed.
+    pub asks_cpu: bool
+    /// Adds `function` and everything it calls.
+    pub declare: fn(LlvmTarget, TargetCpuAttrs, mut Vec<EmitRow>) -> ()
+}
+
+/// What the code of one CPU does its own way.
+@derive(Copy)
+pub struct CpuHooks {
+    /// Writes the instruction a spinning thread runs between two reads.
+    pub spin_hint: fn(mut str, mut FnEmitter) -> ()
+    /// The SHA-1 instructions a build can use, or `None` to hash in software.
+    pub sha1: fn(LlvmTarget, SimdIsa, TargetCpuAttrs) -> Option<HashInstructions>
+}
+
 pub struct TargetHooks {
     /// `None` when `main` starts with the program's own code.
     pub main_start: Option<MainStart>,
@@ -184,8 +203,7 @@ pub struct TargetHooks {
     pub thread_exit: Option<ThreadExitHooks>,
     /// How a program asks whether an Arm CPU has a cryptography feature, or `None` where it can't.
     pub arm_feature: fn(ArmFeature) -> Option<ArmFeatureProbe>,
-    /// Writes the instruction a spinning thread runs between two reads.
-    pub spin_hint: fn(mut str, mut FnEmitter) -> (),
+    pub cpu: CpuHooks,
     /// Writes `@__blood_futex_wake_all(i64)`, which wakes every thread parked on an address, after
     /// the C declaration it calls.
     pub futex_wake_all: fn(mut str) -> (),
@@ -208,7 +226,7 @@ pub fn single_thread_hooks() -> TargetHooks {
         compiler_builtins: .None, weak_c_library: .None,
         lacks_c_function: is_system_c_function, c_symbol_alias: same_c_symbol, errno_function: errno_location,
         runtime_c_functions: no_runtime_c_functions, environ_cell: own_environ_cell, park: .None,
-        thread_exit: .None, arm_feature: no_arm_feature, spin_hint: no_spin_hint,
+        thread_exit: .None, arm_feature: no_arm_feature, cpu: CpuHooks { spin_hint: no_spin_hint, sha1: no_hash_instructions },
         futex_wake_all: single_thread_futex_wake_all, freestanding_runtime: .None,
         crash_runtime: push_crash_stubs, chip_startup: .None,
     }
@@ -231,6 +249,9 @@ pub fn no_arm_feature(feature: ArmFeature) -> Option<ArmFeatureProbe> { .None }
 
 /// The CPU has no instruction for it.
 pub fn no_spin_hint(mut out: str, mut fe: FnEmitter) {}
+
+/// Hashes run in software.
+pub fn no_hash_instructions(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs) -> Option<HashInstructions> { .None }
 
 priv fn no_runtime_c_functions(mut out: str, mut decls: Vec<EmitRow>, target: LlvmTarget) {}
 
