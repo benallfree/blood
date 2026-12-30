@@ -120,8 +120,11 @@ trap 'say "stopped by a signal"; exit 2' TERM INT HUP
 run_blood() {
     log=$1
     shift
+    # The linker doesn't look in Homebrew's folder by itself. Only this package needs it to.
+    libs=${LIBRARY_PATH:-}
+    case "$*" in *secp256k1*) [ ! -d /opt/homebrew/lib ] || libs=/opt/homebrew/lib${libs:+:$libs} ;; esac
     perl -e '$SIG{$_} = "DEFAULT" for qw(HUP INT QUIT); exec @ARGV or die "$ARGV[0]: $!\n"' \
-        env LC_ALL=en_US.UTF-8 nice -n 10 "$blood" "$@" > "$log" 2>&1 < /dev/null &
+        env LC_ALL=en_US.UTF-8 ${libs:+"LIBRARY_PATH=$libs"} nice -n 10 "$blood" "$@" > "$log" 2>&1 < /dev/null &
     job=$!
     rc=0
     wait "$job" || rc=$?
