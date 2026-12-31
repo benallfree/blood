@@ -201,7 +201,7 @@ priv fn hptr_try_ccall_errno(on: LlvmTarget, m: BirModule, dst_ty: u32, ret: CRe
     let entries: Vec<Label> = []
     let defs: Vec<u32> = []
     let res = try {
-        let c = NativeCode { on, memo: abi_memo_at(m, PtrWidth.B64) }
+        let c = NativeCode { on, machine: machine_for_test(on), memo: abi_memo_at(m, PtrWidth.B64) }
         let plan = NativeSig { on, ret: NativeShape {} }
         let frame = c.frame(m, f, plan, Option<NativeProgram>.None)?
         let b = NativeBody { m, f, sites, frame, syms, entries, defs, dev: false }
@@ -227,7 +227,7 @@ priv fn hptr_try_errno_both(on: LlvmTarget, m: BirModule, dst_ty: u32, ret: CRet
     let defs: Vec<u32> = []
 
     let direct = try {
-        let c = NativeCode { on, memo: abi_memo_at(m, PtrWidth.B64) }
+        let c = NativeCode { on, machine: machine_for_test(on), memo: abi_memo_at(m, PtrWidth.B64) }
         let plan = NativeSig { on, ret: NativeShape {} }
         let frame = c.frame(m, f, plan, Option<NativeProgram>.None)?
         let b = NativeBody { m, f, sites, frame, syms, entries, defs, dev: false }
@@ -398,7 +398,7 @@ test "native c_plan reserves 16-byte disjoint scratch slots for HandlePtr and pr
     let entries: Vec<Label> = []
     let defs: Vec<u32> = []
     for on in [LlvmTarget.X86_64Linux, LlvmTarget.Aarch64Linux, LlvmTarget.Aarch64MacOs] {
-        let c = NativeCode { on, memo: abi_memo_at(m, PtrWidth.B64) }
+        let c = NativeCode { on, machine: machine_for_test(on), memo: abi_memo_at(m, PtrWidth.B64) }
         let frame = NativeFrame { homes: NativeHomes {}, indirect: [false, false] }
         let b = NativeBody { m, f, sites, frame, syms, entries, defs, dev: false }
         for nullable in [false, true] {
@@ -490,7 +490,7 @@ test "native arm64 c_arg stages nullable HandlePtr in scratch without zeroing ca
     let syms: Vec<AsmSymbol> = []
     let entries: Vec<Label> = []
     let defs: Vec<u32> = []
-    let c = NativeCode { on: LlvmTarget.Aarch64Linux, memo: abi_memo_at(m, PtrWidth.B64) }
+    let c = NativeCode { on: .Aarch64Linux, machine: arm64_machine(), memo: abi_memo_at(m, PtrWidth.B64) }
     let frame = NativeFrame { homes: NativeHomes {}, indirect: [false] }
     let b = NativeBody { m, f, sites, frame, syms, entries, defs, dev: false }
     let sig = hptr_sig("one", [CParam.HandlePtr { nullable: true }], CRet.Int { scalar: BirScalar.I64 }, true)

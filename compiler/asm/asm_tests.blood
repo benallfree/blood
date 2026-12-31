@@ -997,7 +997,7 @@ test "the aarch64 ELF64 writer keeps a rodata ABS64 out of the text table" {
 }
 
 test "NativeCode.mask, home alignment, and sized loads/stores guard out-of-range inputs" {
-    let x = NativeCode { on: .X86_64Linux, memo: abi_memo(empty_module()) }
+    let x = NativeCode { on: .X86_64Linux, machine: x64_machine(), memo: abi_memo(empty_module()) }
     x.mask(.Acc, std.u64.MAX)
     assert x.code.len() == 0
     x.mask(.Acc, 0)
@@ -1006,7 +1006,7 @@ test "NativeCode.mask, home alignment, and sized loads/stores guard out-of-range
     x.mask(.Acc, 0xffff_ffff_8000_0000u64)
     x.home(.Acc, .Fp, 0, 0x8000_0000u64)
 
-    let a = NativeCode { on: .Aarch64Linux, memo: abi_memo(empty_module()) }
+    let a = NativeCode { on: .Aarch64Linux, machine: arm64_machine(), memo: abi_memo(empty_module()) }
     a.mask(.Acc, std.u64.MAX)
     assert a.code.len() == 0
     a.mask(.Acc, 0)
@@ -1018,13 +1018,13 @@ test "NativeCode.mask, home alignment, and sized loads/stores guard out-of-range
 
     provide { std.os.Libc, std.test.TrapChild } {
         let z: u64 = std.perf.now_ns() >> 63
-        std.test.expect_trap(|| { let c = NativeCode { on: .X86_64Linux, memo: abi_memo(empty_module()) }; c.mask(.Acc, 0x1_0000_0000u64 + z) })
-        std.test.expect_trap(|| { let c = NativeCode { on: .X86_64Linux, memo: abi_memo(empty_module()) }; c.mask(.Acc, 0xffff_ffff_7fff_ffffu64 + z) })
-        std.test.expect_trap(|| { let c = NativeCode { on: .Aarch64Linux, memo: abi_memo(empty_module()) }; c.mask(.Acc, 0x1234u64 + z) })
-        std.test.expect_trap(|| { let c = NativeCode { on: .X86_64Linux, memo: abi_memo(empty_module()) }; c.home(.Acc, .Fp, 0, 0x8000_0001u64 + z) })
+        std.test.expect_trap(|| { let c = NativeCode { on: .X86_64Linux, machine: x64_machine(), memo: abi_memo(empty_module()) }; c.mask(.Acc, 0x1_0000_0000u64 + z) })
+        std.test.expect_trap(|| { let c = NativeCode { on: .X86_64Linux, machine: x64_machine(), memo: abi_memo(empty_module()) }; c.mask(.Acc, 0xffff_ffff_7fff_ffffu64 + z) })
+        std.test.expect_trap(|| { let c = NativeCode { on: .Aarch64Linux, machine: arm64_machine(), memo: abi_memo(empty_module()) }; c.mask(.Acc, 0x1234u64 + z) })
+        std.test.expect_trap(|| { let c = NativeCode { on: .X86_64Linux, machine: x64_machine(), memo: abi_memo(empty_module()) }; c.home(.Acc, .Fp, 0, 0x8000_0001u64 + z) })
         std.test.expect_trap(|| { let bx = CodeBuffer.new(); x64_load_sized(mut bx, Reg64.Rax, Reg64.Rbp, 0, 3u64 + z) })
         std.test.expect_trap(|| { let ba = CodeBuffer.new(); arm_store_sized(mut ba, XReg.X0, 0, XReg.X1, 3u64 + z) })
-        std.test.expect_trap(|| { let c = NativeCode { on: .Aarch64Linux, memo: abi_memo(empty_module()) }; c.read(.Acc, .Fp, 0, 3u64 + z) })
+        std.test.expect_trap(|| { let c = NativeCode { on: .Aarch64Linux, machine: arm64_machine(), memo: abi_memo(empty_module()) }; c.read(.Acc, .Fp, 0, 3u64 + z) })
     }
 }
 

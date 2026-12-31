@@ -619,7 +619,7 @@ test "FloatPair spills to 16-byte aligned 16-byte slots on x64 fastcc and 8-byte
     let memo = abi_memo(m)
     let abi = for_signature(m, mut memo, params, f64_ty, false)
 
-    let cx = NativeCode { on: .X86_64Linux, memo: abi_memo(m) }
+    let cx = NativeCode { on: .X86_64Linux, machine: x64_machine(), memo: abi_memo(m) }
     let sx = cx.signature(m, abi, tys, f64_ty, .Blood)?
     assert sx.args[8].lanes[0] is .Stack(0)
     assert sx.args[9].lanes[0] is .Stack(16)
@@ -627,7 +627,7 @@ test "FloatPair spills to 16-byte aligned 16-byte slots on x64 fastcc and 8-byte
     assert sx.args[11].lanes[0] is .Stack(64)
 
     for on in [LlvmTarget.Aarch64MacOs, .Aarch64Linux] {
-        let ca = NativeCode { on, memo: abi_memo(m) }
+        let ca = NativeCode { on, machine: machine_for_test(on), memo: abi_memo(m) }
         let sa = ca.signature(m, abi, tys, f64_ty, .Blood)?
         assert sa.args[8].lanes[0] is .Stack(0)
         assert sa.args[9].lanes[0] is .Stack(8)

@@ -1943,7 +1943,7 @@ test "x64 buffer fill and drop cursors reject a 2 GiB stride before narrowing" {
     m.types.push(.Buf { elem })
     let f = xt_fn(0, .None, [], 1, [xt_slot(0, "b", buffer, .Local)], [1, buffer, elem], [])
     for fill in [true, false] {
-        let c = NativeCode { on: .X86_64Linux, memo: abi_memo(m) }
+        let c = NativeCode { on: .X86_64Linux, machine: x64_machine(), memo: abi_memo(m) }
         match (try c.try_cursor(m, f, elem, buffer, fill)) {
             .Err(gap) => assert NativeGap.text(gap, .X86_64Linux) == "x64: buffer element stride"
             .Ok(_) => assert false

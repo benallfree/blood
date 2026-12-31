@@ -18,7 +18,8 @@ fn NativeCode.mem_move(mut c: NativeCode, b: NativeBody, dst: u32, doff: u32, sr
     c.raw_addr(b, .A1, src, soff)?
     c.get(b, .A2, len)?
     let done = c.label()
-    if c.x86() { c.zero_flags(.A2); c.branch(.Eq, done) } else { cbz(mut c.code, .X2, done) }
+    let branch_if_zero = c.machine.flow.branch_if_zero
+    branch_if_zero(mut c, .A2, done)
     c.call_c(b, if copy { "memcpy" } else { "memmove" })
     c.bind(done)
 }
@@ -84,9 +85,10 @@ fn NativeCode.str_from(mut c: NativeCode, b: NativeBody, dst: u32, data: u32, le
     c.bind(check)
     c.imm(.Tmp, CAP_LIMIT)
     c.cmp(.A3, .Tmp)
-    c.branch(.Hs, c.trap)
+    let trap = c.trap
+    c.branch(.Hs, trap)
     c.cmp(.A2, .Tmp)
-    c.branch(.Ge, c.trap)
+    c.branch(.Ge, trap)
     c.bind(ready)
     c.pair(.Fp, b.reg(dst))
     c.st(.Fp, b.reg(dst) + 16, .A2)
@@ -113,15 +115,16 @@ fn NativeCode.atom_addr(mut c: NativeCode, b: NativeBody, target: AtomTarget) fa
     }
 }
 fn NativeCode.atom_load(mut c: NativeCode, n: u64) {
-    if c.x86() { c.read(.Acc, .Ptr, 0, n) } else { a64_atomic(mut c.code, .Acquire, n, .X9, .X11) }
+    let load = c.machine.atomics.load
+    load(mut c, n)
 }
 fn NativeCode.atom_store(mut c: NativeCode, n: u64, release: bool) {
-    if !c.x86() { a64_atomic(mut c.code, .Release, n, .X2, .X11) }
-    else if release { c.write(.Ptr, 0, .A2, n) }
-    else { x64_locked(mut c.code, .Exchange, n) }
+    let store = c.machine.atomics.store
+    store(mut c, n, release)
 }
 fn NativeCode.rmw(mut c: NativeCode, op: AtomRmwOp, n: u64) {
-    if c.x86() { x64_rmw(mut c.code, op, n) } else { arm_rmw(mut c.code, op, n) }
+    let update = c.machine.atomics.update
+    update(mut c, op, n)
 }
 /// A locked byte/word result may have stale upper bits. Atomic booleans
 /// convert every nonzero byte to true, not just its low bit.
@@ -140,15 +143,10 @@ fn NativeCode.compare_exchange(mut c: NativeCode, b: NativeBody, dst: u32, targe
     c.clear_reg(b, dst)
     c.atom_addr(b, target)?
     c.get(b, .A2, desired)?
-    if c.x86() {
-        c.get(b, .Acc, expected)?
-        x64_locked(mut c.code, .Compare, n)
-        c.set(.A3, .Eq)
-    } else {
-        c.get(b, .A3, expected)?
-        c.unsigned(.A3, n * 8)
-        arm_compare(mut c.code, n)
-    }
+    let held = c.machine.atomics.expected
+    c.get(b, held, expected)?
+    let compare_exchange = c.machine.atomics.compare_exchange
+    compare_exchange(mut c, n)
     c.atom_result(b, b.ty(expected), n)?
     c.write(.Fp, b.reg(dst) + second, .A3, 1)
     c.write(.Fp, b.reg(dst), .Acc, n)
@@ -353,9 +351,9 @@ fn NativeCode.lane_binary(mut c: NativeCode, b: NativeBody, dst: u32, ty: u32, o
     let top = c.lane_start(v, 0)
     if is_float(v.s) {
         c.read(.Acc, .A5, b.reg(lhs), v.n)
-        c.fp_bits(v.s, 0)
+        c.fp_bits(v.s, .Work(0))
         c.read(.Acc, .A5, b.reg(rhs), v.n)
-        c.fp_bits(v.s, 1)
+        c.fp_bits(v.s, .Work(1))
         if op is .FloatRem { c.lane_save() }
         c.fp_op(b, v.s, op)?
         if op is .FloatRem { c.lane_restore() }
@@ -454,9 +452,9 @@ fn NativeCode.lane_op(mut c: NativeCode, b: NativeBody, dst: Option<u32>, ty: u3
             if v.w > 1 {
                 let top = c.lane_start(v, 1)
                 if is_float(v.s) {
-                    c.fp_bits(v.s, 0)
+                    c.fp_bits(v.s, .Work(0))
                     c.read(.Acc, .A5, b.reg(a), v.n)
-                    c.fp_bits(v.s, 1)
+                    c.fp_bits(v.s, .Work(1))
                     c.fp_op(b, v.s, .FloatAdd)?
                 } else { c.read(.A3, .A5, b.reg(a), v.n); c.add(.Acc, .A3) }
                 c.lane_next(v, top)
@@ -557,7 +555,7 @@ fn NativeCode.lane_op(mut c: NativeCode, b: NativeBody, dst: Option<u32>, ty: u3
                 .Fma => {
                     for i in 0u64..3 {
                         c.read(.Acc, .A5, b.reg(args[i]), v.n)
-                        c.fp_bits(v.s, i.to_u32())
+                        c.fp_bits(v.s, .Work(i))
                     }
                     c.lane_save()
                     c.call_c(b, if v.s is .F32 { "fmaf" } else { "fma" })
@@ -589,8 +587,8 @@ priv fn NativeCode.sha_k(mut c: NativeCode) {
     }
 }
 priv fn NativeCode.ror32(mut c: NativeCode, d: G, by: u32) {
-    if c.x86() { c.mov(d, .Ptr); x64_ror32(mut c.code, d.x(), by.to_u8()) }
-    else { a64_ror_w(mut c.code, d.arm(), .X11, by) }
+    let rotate_word = c.machine.narrow.rotate_word
+    rotate_word(mut c, d, by)
 }
 priv fn NativeCode.sigma(mut c: NativeCode, x: u32, y: u32, z: u32, small: bool) {
     c.ror32(.Acc, x)
@@ -626,7 +624,8 @@ fn NativeCode.sha256(mut c: NativeCode, b: NativeBody, state: BirPlace, blocks: 
     c.addr(.A5, .Sp, 64)
     c.bind(input)
     c.read(.Acc, .A3, 0, 4)
-    if c.x86() { bswap(mut c.code, .Rax); c.shr(.Acc, .Acc, 32) } else { a64_rev_w(mut c.code, .X9, .X9) }
+    let swap_word = c.machine.narrow.swap_word
+    swap_word(mut c)
     c.write(.A4, 0, .Acc, 4)
     c.addr(.A3, .A3, 4)
     c.addr(.A4, .A4, 4)

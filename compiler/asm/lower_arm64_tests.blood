@@ -1068,7 +1068,7 @@ test "a 12-byte argument home takes an 8-byte then a 4-byte store" {
     assert native_word_left(16, 1) == 8
     assert native_word_left(24, 2) == 8
     assert native_word_left(4, 0) == 4
-    let a = NativeCode { on: .Aarch64Linux, memo: abi_memo(empty_module()) }
+    let a = NativeCode { on: .Aarch64Linux, machine: arm64_machine(), memo: abi_memo(empty_module()) }
     a.word(.A1, .Fp, 0 - 20, native_word_left(12, 0), true)
     a.word(.A2, .Fp, 0 - 12, native_word_left(12, 1), true)
     // stur x1, [x29, #-20] then stur w2, [x29, #-12]: the second word never writes 8 bytes.
@@ -1094,7 +1094,7 @@ test "a three- and a six-byte argument word take every byte and nothing else" {
         (G.A0, 6u64, false, 16u64, 0xB940_0000u32, 1u64, 0x7940_0000u32),
     ]
     for (reg, bytes, store, want_len, first, second_at, second) in cases {
-        let code = NativeCode { on: .Aarch64Linux, memo: abi_memo(empty_module()) }
+        let code = NativeCode { on: .Aarch64Linux, machine: arm64_machine(), memo: abi_memo(empty_module()) }
         code.word(reg, .Fp, 0, bytes, store)
         assert code.code.len() == want_len
         assert (a64_word_at(code.code, 0) & 0xFFC0_0000u32) == first
@@ -1507,7 +1507,7 @@ test "an internal arm64 slice takes its pointer in x7 and only its length from t
 }
 
 fn jt_sig(m: BirModule, f: BirFunction, target: Arm64Target) -> NativeSig fails { NativeGap } {
-    let c = NativeCode { on: if target == .AppleArm64 { .Aarch64MacOs } else { .Aarch64Linux }, memo: abi_memo(m) }
+    let c = NativeCode { on: if target == .AppleArm64 { .Aarch64MacOs } else { .Aarch64Linux }, machine: arm64_machine(), memo: abi_memo(m) }
     c.fn_sig(m, f)?
 }
 
@@ -2405,7 +2405,7 @@ fn jt_c_result(m: BirModule, ty: u32, ret: CRet, errno: Option<u32>) -> CodeBuff
     let f = jfn(JT_FIB, "probe", [], JT_UNIT, [], [ty, JT_I32], [])
     let sig = CSignature { symbol: "probe_result", kind: .Plain, params: [], ret,
         errno: errno is .Some, variadic_from: .None, callbacks: [] }
-    let c = NativeCode { on: .Aarch64MacOs, memo: abi_memo(m) }
+    let c = NativeCode { on: .Aarch64MacOs, machine: arm64_machine(), memo: abi_memo(m) }
     let plan = NativeSig { on: c.on, ret: NativeShape {} }
     let frame = c.frame(m, f.function, plan, .None)?
     let sites = NativeProgram { owner: "probe" }
@@ -2500,7 +2500,7 @@ test "arm64 buffer fill and truncate refuse a 3 GiB owning element stride" {
     let buffer = push_type(mut m, .Buf { elem })
     let f = jfn(JT_FIB, "cursor", [], JT_UNIT, [jslot(0, "b", buffer)], [JT_U64, buffer, elem], [])
     for fill in [true, false] {
-        let c = NativeCode { on: .Aarch64MacOs, memo: abi_memo(m) }
+        let c = NativeCode { on: .Aarch64MacOs, machine: arm64_machine(), memo: abi_memo(m) }
         let res = try c.try_cursor(m, f.function, elem, buffer, fill)
         assert res is .Err(.Extent(bytes)) && bytes == 0xC000_0000
         assert c.code.bytes.len() == 0
@@ -2679,7 +2679,7 @@ priv fn jt_a64l_split_sig(m: BirModule, u64_ty: u32, n_prefix: u64, mid: u32, ta
     if tail { params.push((u64_ty, .Read)); tys.push(u64_ty) }
     let memo = abi_memo(m)
     let abi = for_signature(m, mut memo, params, u64_ty, false)
-    let c = NativeCode { on: .Aarch64Linux, memo: abi_memo(m) }
+    let c = NativeCode { on: .Aarch64Linux, machine: arm64_machine(), memo: abi_memo(m) }
     let sig = c.signature(m, abi.clone(), tys, u64_ty, entry)?
     (abi, sig)
 }

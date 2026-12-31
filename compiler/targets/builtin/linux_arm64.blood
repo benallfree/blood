@@ -37,4 +37,6 @@ priv fn linux_arm64_futex_wake_all(mut out: str) {
 
 pub fn linux_arm64_park(mut out: str, mut fe: FnEmitter, on: ParkCall) { push_futex_park(mut out, mut fe, on, "98") }
 
-pub fn linux_arm64_hooks() -> TargetHooks { linux_hooks(linux_arm64_park, linux_arm64_futex_wake_all, arm64_cpu_hooks()) }
+pub fn linux_arm64_hooks() -> TargetHooks {
+    TargetHooks { machine: .Some(arm64_machine), ..linux_hooks(linux_arm64_park, linux_arm64_futex_wake_all, arm64_cpu_hooks()) }
+}

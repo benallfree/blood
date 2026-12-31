@@ -416,7 +416,8 @@ priv fn native_check_finish(status: AsmFinish) fails { NativeGap } {
 /// Body views borrow the caller-owned module, including stubs. Never clone
 /// a function to satisfy the mutable assembler's borrowing discipline.
 priv fn native_image(m: BirModule, defs: Vec<u32>, syms: Vec<AsmSymbol>, on: LlvmTarget, program: Option<NativeProgram>) -> ObjImage fails { NativeGap } {
-    let c = NativeCode { on, memo: abi_memo_at(m, .B64) }
+    let machine = target_machine(on) ?? fail NativeGap.Target(.NoMachine)
+    let c = NativeCode { on, machine, memo: abi_memo_at(m, .B64) }
     let entries: Vec<Label> = []
     for _ in m.functions { entries.push(c.label()) }
     let target: Arm64Target = if on is .Aarch64MacOs { .AppleArm64 } else { .Aapcs64 }
@@ -495,7 +496,8 @@ priv fn native_image(m: BirModule, defs: Vec<u32>, syms: Vec<AsmSymbol>, on: Llv
 }
 
 priv fn NativeCode.emit_spin_hint(mut c: NativeCode) {
-    if c.x86() { x64_pause(mut c.code) } else { a64_isb(mut c.code) }
+    let pause = c.machine.atomics.pause
+    pause(mut c)
 }
 
 /// One dispatch for both machines; the target-dependent pieces are the
@@ -732,7 +734,8 @@ fn NativeCode.instruction(mut c: NativeCode, b: NativeBody, op: BirOp) fails { N
             c.get(b, .A0, kind)?
             c.get(b, .A1, site)?
             c.call_sym(if c.x86() { "__blood_rt_trap" } else { "blood_dev_rt_trap" })
-            c.jump(c.trap)
+            let trap = c.trap
+            c.jump(trap)
         }
         .RtStrParts { dst, src } => c.str_parts(b, dst, src)?
         .RtStrFromParts { dst, data, len, owner } => c.str_from(b, dst, data, len, owner)?
@@ -762,7 +765,10 @@ fn NativeCode.instruction(mut c: NativeCode, b: NativeBody, op: BirOp) fails { N
             c.put(b, dst, .Acc)?
         }
         .AtomicCmpXchg { dst, target, expected, desired, width, .. } => c.compare_exchange(b, dst, target, expected, desired, atom_bytes(width))?
-        .AtomicFence => if c.x86() { x64_mfence(mut c.code) } else { a64_dmb_ish(mut c.code) }
+        .AtomicFence => {
+            let fence = c.machine.atomics.fence
+            fence(mut c)
+        }
         .Park { op: kind, addr, expected } => c.park(b, kind, addr, expected)?
         .RtAtomicLoadU64 { dst, base, off } => {
             c.raw_addr(b, .Ptr, base, off)?

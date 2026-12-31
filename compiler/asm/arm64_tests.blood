@@ -340,23 +340,23 @@ test "finishing arm64 code distinguishes unbound labels from out-of-range or mis
 }
 
 test "NativeCode.reserve probes Aarch64Linux reservations from 1 KiB" {
-    let empty = NativeCode { on: .Aarch64Linux, memo: abi_memo(empty_module()) }
+    let empty = NativeCode { on: .Aarch64Linux, machine: arm64_machine(), memo: abi_memo(empty_module()) }
     empty.reserve(0)
     assert empty.code.len() == 0
 
-    let tiny = NativeCode { on: .Aarch64Linux, memo: abi_memo(empty_module()) }
+    let tiny = NativeCode { on: .Aarch64Linux, machine: arm64_machine(), memo: abi_memo(empty_module()) }
     tiny.reserve(1008)
     assert tiny.code.len() == 4
     assert a64t_word_at(tiny.code, 0) == 0xD10F_C3FF
 
-    let edge = NativeCode { on: .Aarch64Linux, memo: abi_memo(empty_module()) }
+    let edge = NativeCode { on: .Aarch64Linux, machine: arm64_machine(), memo: abi_memo(empty_module()) }
     edge.reserve(1024)
     assert edge.code.len() == 8
     assert a64t_word_at(edge.code, 0) == 0xD110_03FF
     assert a64t_word_at(edge.code, 0) != 0xF900_03FF
     assert a64t_word_at(edge.code, 1) == 0xF900_03FF
 
-    let sub = NativeCode { on: .Aarch64Linux, memo: abi_memo(empty_module()) }
+    let sub = NativeCode { on: .Aarch64Linux, machine: arm64_machine(), memo: abi_memo(empty_module()) }
     sub.reserve(4080)
     assert sub.code.len() == 16
     assert a64t_word_at(sub.code, 0) == 0xD110_03FF
@@ -364,7 +364,7 @@ test "NativeCode.reserve probes Aarch64Linux reservations from 1 KiB" {
     assert a64t_word_at(sub.code, 2) == 0xD12F_C3FF
     assert a64t_word_at(sub.code, 3) == 0xF900_03FF
 
-    let exact = NativeCode { on: .Aarch64Linux, memo: abi_memo(empty_module()) }
+    let exact = NativeCode { on: .Aarch64Linux, machine: arm64_machine(), memo: abi_memo(empty_module()) }
     exact.reserve(4096)
     assert exact.code.len() == 16
     assert a64t_word_at(exact.code, 0) == 0xD110_03FF
@@ -372,7 +372,7 @@ test "NativeCode.reserve probes Aarch64Linux reservations from 1 KiB" {
     assert a64t_word_at(exact.code, 2) == 0xD130_03FF
     assert a64t_word_at(exact.code, 3) == 0xF900_03FF
 
-    let one = NativeCode { on: .Aarch64Linux, memo: abi_memo(empty_module()) }
+    let one = NativeCode { on: .Aarch64Linux, machine: arm64_machine(), memo: abi_memo(empty_module()) }
     one.reserve(5120)
     assert one.code.len() == 36
     assert a64t_word_at(one.code, 0) == 0xD110_03FF
@@ -386,7 +386,7 @@ test "NativeCode.reserve probes Aarch64Linux reservations from 1 KiB" {
     assert a64_finish(mut one.code)
     assert a64t_word_at(one.code, 8) == 0xB5FF_FF70
 
-    let tailed = NativeCode { on: .Aarch64Linux, memo: abi_memo(empty_module()) }
+    let tailed = NativeCode { on: .Aarch64Linux, machine: arm64_machine(), memo: abi_memo(empty_module()) }
     tailed.reserve(9232)
     assert tailed.code.len() == 44
     assert a64t_word_at(tailed.code, 0) == 0xD110_03FF
@@ -402,7 +402,7 @@ test "NativeCode.reserve probes Aarch64Linux reservations from 1 KiB" {
     assert a64t_word_at(tailed.code, 9) == 0xD100_43FF
     assert a64t_word_at(tailed.code, 10) == 0xF900_03FF
 
-    let mac = NativeCode { on: .Aarch64MacOs, memo: abi_memo(empty_module()) }
+    let mac = NativeCode { on: .Aarch64MacOs, machine: arm64_machine(), memo: abi_memo(empty_module()) }
     mac.reserve(4096)
     assert mac.code.len() == 16
     assert mac.code.relocs.len() == 1 && mac.code.relocs[0].symbol == "___chkstk_darwin"
@@ -414,7 +414,7 @@ test "NativeCode.reserve probes Aarch64Linux reservations from 1 KiB" {
 }
 
 test "NativeCode.reserve subtracts below the caller stack before probing" {
-    let spaced = NativeCode { on: .Aarch64Linux, memo: abi_memo(empty_module()) }
+    let spaced = NativeCode { on: .Aarch64Linux, machine: arm64_machine(), memo: abi_memo(empty_module()) }
     spaced.reserve(4080)
     spaced.reserve(4096)
     assert spaced.code.len() == 32
@@ -428,7 +428,7 @@ test "NativeCode.reserve subtracts below the caller stack before probing" {
     assert a64t_word_at(spaced.code, 7) == 0xF900_03FF
     assert a64_finish(mut spaced.code)
 
-    let narrow = NativeCode { on: .Aarch64Linux, memo: abi_memo(empty_module()) }
+    let narrow = NativeCode { on: .Aarch64Linux, machine: arm64_machine(), memo: abi_memo(empty_module()) }
     narrow.reserve(1008)
     narrow.reserve(5120)
     assert narrow.code.len() == 40
@@ -448,7 +448,7 @@ test "NativeCode.reserve subtracts below the caller stack before probing" {
 test "Aarch64Linux prologue subtracts below x29 before probing" {
     let m = xt_base()
     let f = xt_fn(0, .None, [], 0, [], [], [])
-    let c = NativeCode { on: .Aarch64Linux, memo: abi_memo(m) }
+    let c = NativeCode { on: .Aarch64Linux, machine: arm64_machine(), memo: abi_memo(m) }
     let sig = NativeSig { on: .Aarch64Linux, ret: NativeShape {} }
     let sites = NativeProgram { owner: "" }
     let syms: Vec<AsmSymbol> = []
@@ -771,8 +771,8 @@ test "NativeCode.widen_half quiets signaling NaNs and matches IEEE 754 for all f
     }
 
     // Verify AArch64 encoding directly on every host: cmp, csel, b.ls +12, movz #0x200, orr, adds.
-    let c = NativeCode { on: .Aarch64Linux, memo: abi_memo_at(m, PtrWidth.B64) }
-    c.fp_bits(.F16, 0)
+    let c = NativeCode { on: .Aarch64Linux, machine: arm64_machine(), memo: abi_memo_at(m, PtrWidth.B64) }
+    c.fp_bits(.F16, .Work(0))
     assert a64_finish(mut c.code)
     let want: [u32; 6] = [
         0xEB0A_013Fu32, // cmp x9, x10

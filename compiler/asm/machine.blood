@@ -1,0 +1,193 @@
+/// What the shared code generator asks a CPU to do. The generator decides what to compute and which
+/// role each value plays ([[compiler.G]], [[compiler.F]]). A [[compiler.Machine]] writes the instructions.
+namespace compiler
+
+/// A floating-point register, named by its use as [[compiler.G]] names the integer ones. The number
+/// counts from zero within each use, and each CPU picks the registers.
+@derive(Copy)
+pub enum F {
+    /// Operands, results and arguments.
+    Work(u64)
+    /// Values kept in a register between instructions.
+    Lane(u64)
+    /// Values kept in a register that a called function preserves.
+    Saved(u64)
+}
+
+@derive(Copy)
+pub struct MoveHooks {
+    pub imm: fn(mut NativeCode, G, u64) -> ()
+    pub copy: fn(mut NativeCode, G, G) -> ()
+    /// Puts the address `base + offset` in a register.
+    pub address: fn(mut NativeCode, G, G, i32) -> ()
+    /// Reads 1, 2, 4 or 8 bytes at `base + offset`, with zeros above them.
+    pub load: fn(mut NativeCode, G, G, i32, u64) -> ()
+    /// Writes the low 1, 2, 4 or 8 bytes of the register to `base + offset`.
+    pub store: fn(mut NativeCode, G, i32, G, u64) -> ()
+    /// Reads a scalar of the given size in the form [[NarrowHooks.canon]] gives it.
+    pub load_scalar: fn(mut NativeCode, G, G, i32, u64, BirScalar) -> ()
+    /// Copies the second register to the first when the condition holds.
+    pub copy_if: fn(mut NativeCode, When, G, G) -> ()
+}
+
+/// Two-register operations leave the result in the first register. `add` and `sub` set the flags.
+@derive(Copy)
+pub struct ArithmeticHooks {
+    pub add: fn(mut NativeCode, G, G) -> ()
+    pub sub: fn(mut NativeCode, G, G) -> ()
+    pub multiply: fn(mut NativeCode, G, G) -> ()
+    pub and_bits: fn(mut NativeCode, G, G) -> ()
+    pub or_bits: fn(mut NativeCode, G, G) -> ()
+    pub xor_bits: fn(mut NativeCode, G, G) -> ()
+    pub shift_left: fn(mut NativeCode, G, u32) -> ()
+    /// Moves the bits of the second register right into the first, with zeros above them.
+    pub shift_right: fn(mut NativeCode, G, G, u32) -> ()
+}
+
+@derive(Copy)
+pub struct FlowHooks {
+    pub jump: fn(mut NativeCode, Label) -> ()
+    pub branch: fn(mut NativeCode, When, Label) -> ()
+    /// Goes to the label when the register is zero. The flags may change.
+    pub branch_if_zero: fn(mut NativeCode, G, Label) -> ()
+    pub compare: fn(mut NativeCode, G, G) -> ()
+    /// Compares with a number below 4096.
+    pub compare_small: fn(mut NativeCode, G, u32) -> ()
+    pub compare_zero: fn(mut NativeCode, G) -> ()
+    /// Puts 1 in the register when the condition holds and 0 otherwise.
+    pub set_if: fn(mut NativeCode, When, G) -> ()
+}
+
+/// Operations on part of a register, or on its bits.
+@derive(Copy)
+pub struct NarrowHooks {
+    /// Keeps the bits set in a number that is neither zero nor all ones.
+    pub mask: fn(mut NativeCode, G, u64) -> ()
+    /// Extends a narrow value to 64 bits the way its type says.
+    pub canon: fn(mut NativeCode, G, BirScalar) -> ()
+    /// Counts in `Acc`, which holds a value of the given width with zeros above it.
+    pub count_bits: fn(mut NativeCode, u64, BirUnaryOp) -> ()
+    /// Rotates the value of the given width in `Acc` by `A3`, right if the flag is set.
+    pub rotate: fn(mut NativeCode, u64, bool) -> ()
+    /// Puts the 32-bit value in `Ptr`, rotated right by a fixed count, in a register.
+    pub rotate_word: fn(mut NativeCode, G, u32) -> ()
+    /// Reverses the 4 low bytes of `Acc`.
+    pub swap_word: fn(mut NativeCode) -> ()
+    /// Reverses the 8 bytes of `Acc`.
+    pub swap_bytes: fn(mut NativeCode) -> ()
+}
+
+/// 64-bit operations on `Acc`, with `A3` as the second operand. The result goes in `Acc`.
+@derive(Copy)
+pub struct WideHooks {
+    pub negate: fn(mut NativeCode) -> ()
+    pub invert: fn(mut NativeCode) -> ()
+    /// The first flag shifts left, the second makes a right shift copy the sign.
+    pub shift: fn(mut NativeCode, bool, bool) -> ()
+    /// The first flag is for signed operands, the second asks for the remainder.
+    pub divide: fn(mut NativeCode, bool, bool) -> ()
+    /// Leaves the high half of the unsigned product.
+    pub multiply_high: fn(mut NativeCode) -> ()
+    /// Multiplies, signed if the flag is set, and gives the condition that holds on overflow.
+    pub multiply_checked: fn(mut NativeCode, bool) -> When
+    /// Puts `Acc` times `Tmp` in `A1`, and 1 in `A3` if it doesn't fit in 64 bits, or else 0.
+    pub multiply_size: fn(mut NativeCode) -> ()
+}
+
+/// The flag is for 4 bytes. Without it, a move is 8 bytes.
+@derive(Copy)
+pub struct FloatMoveHooks {
+    pub copy: fn(mut NativeCode, F, F) -> ()
+    pub load: fn(mut NativeCode, F, G, i32, bool) -> ()
+    pub store: fn(mut NativeCode, G, i32, F, bool) -> ()
+    /// Moves the bits from an integer register.
+    pub from_bits: fn(mut NativeCode, F, G) -> ()
+    /// Moves the bits to an integer register.
+    pub to_bits: fn(mut NativeCode, G, F) -> ()
+}
+
+/// A branch on a comparison of `Work(0)` with `Work(1)`.
+@derive(Copy)
+pub struct FloatBranch {
+    pub op: BirBinOp
+    pub single: bool
+    pub then_l: Label
+    pub else_l: Label
+    /// Whether the code that follows is the `then` or the `else` block.
+    pub fall_then: bool
+    pub fall_else: bool
+}
+
+/// Operations on `Work(0)`, with `Work(1)` as the second operand. The result goes in `Work(0)`. The
+/// flag is for `f32`. An `f16` is computed as an `f64`.
+@derive(Copy)
+pub struct FloatHooks {
+    /// Whether `<` and `<=` need their operands the other way round before `branch`.
+    pub branch_swaps_less: bool
+    pub branch: fn(mut NativeCode, FloatBranch) -> ()
+    /// Puts 1 or 0 in `Acc`.
+    pub compare: fn(mut NativeCode, BirBinOp, bool) -> ()
+    /// Adds, subtracts, multiplies or divides. Gives `false` for any other operation.
+    pub arithmetic: fn(mut NativeCode, BirBinOp, bool) -> bool
+    pub square_root: fn(mut NativeCode, bool) -> ()
+    /// Rounds to a whole number, or `None` to call the C library.
+    pub round: Option<fn(mut NativeCode, BirMathOp, bool) -> ()>
+    /// Changes the sign of the value whose bits are in `Acc`.
+    pub negate: fn(mut NativeCode, BirScalar) -> ()
+}
+
+@derive(Copy)
+pub struct FloatCastHooks {
+    /// Converts the integer in `Acc`. The first flag is for an `f32` result, the second for an unsigned
+    /// integer and the third for one that uses all 64 bits.
+    pub from_int: fn(mut NativeCode, bool, bool, bool) -> ()
+    /// Converts to an integer of the given width in `Acc`, or to the nearest one it can hold. The last
+    /// flag is for a signed integer.
+    pub to_int: fn(mut NativeCode, BirScalar, u64, bool) -> ()
+    /// Turns an `f32` into an `f64`, or the reverse without the flag.
+    pub resize: fn(mut NativeCode, bool) -> ()
+    /// Adds the number whose bits are in `Tmp` to the one in `Acc`, or subtracts it without the flag.
+    pub add_bits: fn(mut NativeCode, bool) -> ()
+}
+
+/// Atomic operations on the 1, 2, 4 or 8 bytes at `Ptr`. The old value goes in `Acc`.
+@derive(Copy)
+pub struct AtomicHooks {
+    pub load: fn(mut NativeCode, u64) -> ()
+    /// Writes `A2`, with release order if the flag is set and otherwise in one order for all threads.
+    pub store: fn(mut NativeCode, u64, bool) -> ()
+    /// Combines with `A2`.
+    pub update: fn(mut NativeCode, AtomRmwOp, u64) -> ()
+    /// Where `compare_exchange` wants the value it expects.
+    pub expected: G
+    /// Writes `A2` if the expected value is there. Puts 1 in `A3` if it did, or else 0.
+    pub compare_exchange: fn(mut NativeCode, u64) -> ()
+    pub fence: fn(mut NativeCode) -> ()
+    /// What a spinning thread runs between two reads.
+    pub pause: fn(mut NativeCode) -> ()
+}
+
+/// A CPU that Blood writes machine code for itself.
+pub struct Machine {
+    /// The name `BLOOD_DEV_BACKEND` picks it by.
+    pub name: str
+    /// Where a called function leaves its first integer result.
+    pub result: G
+    /// Completes a branch once its label is known. See [[compiler.CodeBuffer.finish]].
+    pub patch_branch: fn(u32, u8, u64, u64) -> Option<u32>
+    pub moves: MoveHooks
+    pub arithmetic: ArithmeticHooks
+    pub flow: FlowHooks
+    pub narrow: NarrowHooks
+    pub wide: WideHooks
+    pub float_moves: FloatMoveHooks
+    pub floats: FloatHooks
+    pub float_casts: FloatCastHooks
+    pub atomics: AtomicHooks
+}
+
+/// The machine of `on`, or nothing when only LLVM writes code for it.
+pub fn compiler.target_machine(on: LlvmTarget) -> Option<Machine> {
+    let .Some(machine) = target_hooks(on).machine else { return .None }
+    .Some(machine())
+}

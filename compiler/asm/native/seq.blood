@@ -11,7 +11,8 @@ fn NativeCode.parts(mut c: NativeCode, string: bool) {
     let done = c.label()
     c.read(.Tmp, .Ptr, SSO_MAX_LEN.to_i32(), 1)
     c.mask(.Tmp, SSO_TAG_KIND_MASK)
-    if c.x86() { cmp_ri(mut c.code, .R10, SSO_TAG_BASE.to_i32()) } else { cmp_imm(mut c.code, .X10, SSO_TAG_BASE.to_u32()) }
+    let compare_small = c.machine.flow.compare_small
+    compare_small(mut c, .Tmp, SSO_TAG_BASE.to_u32())
     c.branch(.Ne, done)
     c.mov(.Acc, .Ptr)
     c.read(.A3, .Ptr, SSO_MAX_LEN.to_i32(), 1)
@@ -62,7 +63,7 @@ fn NativeCode.scale(mut c: NativeCode, r: G, stride: u64) {
         return
     }
     c.imm(.Tmp, stride)
-    if c.x86() { imul_rr(mut c.code, r.x(), .R10) } else { mul(mut c.code, r.arm(), r.arm(), .X10) }
+    c.product(r, .Tmp)
 }
 /// Subtract width from length rather than allowing index+width to wrap.
 fn NativeCode.element(mut c: NativeCode, b: NativeBody, index: u32, bounds: Bounds, width: u64, stride: u64) fails { NativeGap } {
@@ -177,7 +178,8 @@ fn NativeCode.wipe(mut c: NativeCode, b: NativeBody, place: BirPlace) fails { Na
     if stride > 1 {
         c.imm(.Tmp, 0x7fff_ffff_ffff_ffffu64 / stride)
         c.cmp(.A3, .Tmp)
-        c.branch(.Hi, c.trap)
+        let trap = c.trap
+        c.branch(.Hi, trap)
         c.scale(.A3, stride)
     }
     c.imm(.Tmp, 0)

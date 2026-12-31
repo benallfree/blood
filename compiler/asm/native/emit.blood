@@ -99,6 +99,7 @@ struct NativeCode {
     ii: u64 = 0
     scan: NativeScan = native_empty_scan()
     on: LlvmTarget
+    machine: Machine
     code: CodeBuffer = CodeBuffer.new()
     /// Callees this image does not lower, keyed by def id (first match wins) with the exact linker
     /// symbol a caller outside it defines: a shard lowered beside LLVM objects branches to the name
@@ -149,51 +150,53 @@ priv fn native_ensure_consts(mut c: NativeCode, m: BirModule) -> bool {
 }
 
 fn NativeCode.x86(c: NativeCode) -> bool { c.on is .X86_64Linux }
-fn NativeCode.result(c: NativeCode) -> G { if c.x86() { .Acc } else { .A0 } }
+fn NativeCode.result(c: NativeCode) -> G { c.machine.result }
 fn NativeCode.label(mut c: NativeCode) -> Label { c.code.label() }
 fn NativeCode.bind(mut c: NativeCode, l: Label) {
     let _ = c.code.bind(l)
 }
 fn NativeCode.jump(mut c: NativeCode, l: Label) {
-    if c.x86() { jmp(mut c.code, l) } else { b(mut c.code, l) }
+    let jump = c.machine.flow.jump
+    jump(mut c, l)
 }
 fn NativeCode.branch(mut c: NativeCode, cond: When, l: Label) {
-    if c.x86() { jcc(mut c.code, cond.x(), l) } else { b_cond(mut c.code, cond.arm(), l) }
+    let branch = c.machine.flow.branch
+    branch(mut c, cond, l)
 }
 fn NativeCode.imm(mut c: NativeCode, d: G, n: u64) {
-    if c.x86() { mov_ri64(mut c.code, d.x(), n) } else { mov_imm64(mut c.code, d.arm(), n) }
+    let imm = c.machine.moves.imm
+    imm(mut c, d, n)
 }
 fn NativeCode.mov(mut c: NativeCode, d: G, s: G) {
     if d == s { return }
-    if c.x86() { mov_rr(mut c.code, d.x(), s.x()) } else { mov_reg(mut c.code, d.arm(), s.arm()) }
+    let copy = c.machine.moves.copy
+    copy(mut c, d, s)
 }
 fn NativeCode.addr(mut c: NativeCode, d: G, base: G, off: i32) {
-    if c.x86() { lea(mut c.code, d.x(), mem_operand(base.x(), off)) }
-    else { add_imm_any(mut c.code, d.arm(), base.arm(), off) }
+    let address = c.machine.moves.address
+    address(mut c, d, base, off)
 }
-fn NativeCode.ld(mut c: NativeCode, d: G, base: G, off: i32) {
-    if c.x86() { mov_r_mem(mut c.code, d.x(), mem_operand(base.x(), off)) }
-    else { ldr_x(mut c.code, d.arm(), base.arm(), off) }
-}
-fn NativeCode.st(mut c: NativeCode, base: G, off: i32, s: G) {
-    if c.x86() { mov_mem_r(mut c.code, mem_operand(base.x(), off), s.x()) }
-    else { str_x(mut c.code, s.arm(), base.arm(), off) }
-}
+fn NativeCode.ld(mut c: NativeCode, d: G, base: G, off: i32) { c.read(d, base, off, 8) }
+fn NativeCode.st(mut c: NativeCode, base: G, off: i32, s: G) { c.write(base, off, s, 8) }
 fn NativeCode.add(mut c: NativeCode, d: G, s: G) {
-    if c.x86() { add_rr(mut c.code, d.x(), s.x()) } else { a64_adds(mut c.code, d.arm(), d.arm(), s.arm()) }
+    let add = c.machine.arithmetic.add
+    add(mut c, d, s)
 }
 fn NativeCode.sub(mut c: NativeCode, d: G, s: G) {
-    if c.x86() { sub_rr(mut c.code, d.x(), s.x()) } else { a64_subs(mut c.code, d.arm(), d.arm(), s.arm()) }
+    let sub = c.machine.arithmetic.sub
+    sub(mut c, d, s)
 }
 fn NativeCode.cmp(mut c: NativeCode, l: G, r: G) {
-    if c.x86() { cmp_rr(mut c.code, l.x(), r.x()) } else { cmp_reg(mut c.code, l.arm(), r.arm()) }
+    let compare = c.machine.flow.compare
+    compare(mut c, l, r)
 }
 fn NativeCode.zero_flags(mut c: NativeCode, r: G) {
-    if c.x86() { test_rr(mut c.code, r.x(), r.x()) } else { cmp_imm(mut c.code, r.arm(), 0) }
+    let compare_zero = c.machine.flow.compare_zero
+    compare_zero(mut c, r)
 }
 fn NativeCode.take_if(mut c: NativeCode, cond: When, d: G, s: G) {
-    if c.x86() { cmovcc(mut c.code, cond.x(), d.x(), s.x()) }
-    else { csel(mut c.code, d.arm(), s.arm(), d.arm(), cond.arm()) }
+    let copy_if = c.machine.moves.copy_if
+    copy_if(mut c, cond, d, s)
 }
 fn NativeCode.call_sym(mut c: NativeCode, move name: str) {
     if c.x86() { x64_call_got(mut c.code, move name) }
@@ -361,17 +364,8 @@ priv fn NativeCode.arena_space(mut c: NativeCode, b: NativeBody, saved: i32, cou
     }
     c.ld(.Acc, .Fp, count)
     c.imm(.Tmp, size)
-    if c.x86() {
-        mul_r(mut c.code, .R10)
-        setcc(mut c.code, .O, .Rcx)
-        movzx8(mut c.code, .Rcx, .Rcx)
-        mov_rr(mut c.code, .Rsi, .Rax)
-    } else {
-        mul(mut c.code, .X1, .X9, .X10)
-        a64_umulh(mut c.code, .X11, .X9, .X10)
-        cmp_imm(mut c.code, .X11, 0)
-        cset(mut c.code, .X3, .Ne)
-    }
+    let multiply_size = c.machine.wide.multiply_size
+    multiply_size(mut c)
     c.imm(.A2, if align < 8 { 8u64 } else { align })
     c.helper(b.sites, .A4, "arena_alloc")
 }
@@ -757,12 +751,7 @@ priv fn native_gp_lane_index(g: G) -> Option<u64> {
 priv fn native_bank_reg(fp: bool, i: u64) -> NativePhys {
     if fp { .Fp(i) } else { .Gp(match i { 6 => .A1, 7 => .A0, 8 => .A4, _ => .A5 }) }
 }
-priv fn native_xmm(i: u64) -> Xmm {
-    match i {
-        0 => .Xmm0, 1 => .Xmm1, 2 => .Xmm2, 3 => .Xmm3, 4 => .Xmm4, 5 => .Xmm5, 6 => .Xmm6, 7 => .Xmm7,
-        8 => .Xmm8, 9 => .Xmm9, 10 => .Xmm10, 11 => .Xmm11, 12 => .Xmm12, _ => .Xmm13,
-    }
-}
+
 fn NativeCode.allocated(c: NativeCode, reg: u32) -> NativePhys {
     if c.ii >= c.scan.rows.len() { return .Home }
     let row = c.scan.rows[c.ii]
@@ -782,8 +771,7 @@ fn NativeCode.get(mut c: NativeCode, b: NativeBody, d: G, reg: u32) fails { Nati
     match c.allocated(reg) {
         .Home => c.read(d, .Fp, b.reg(reg), b.scalar_size(reg)?)
         .Gp(r) => c.mov(d, r)
-        .Fp(i) => if c.x86() { x64_movq_gpr(mut c.code, d.x(), native_xmm(i)) }
-            else { a64_fmov_x_d(mut c.code, d.arm(), arm64_dreg(i.to_u32() + 16)) }
+        .Fp(i) => c.bits_of(d, .Lane(i))
     }
     match b.m.types[b.ty(reg).to_u64()] {
         .Scalar { scalar } => if is_signed_int(scalar) { c.canon(d, scalar) }
@@ -808,52 +796,52 @@ fn NativeCode.put(mut c: NativeCode, b: NativeBody, reg: u32, s: G) fails { Nati
             c.mov(d, s)
             if b.m.types[b.ty(reg).to_u64()] is .Scalar { scalar } { c.canon(d, scalar) }
         }
-        .Fp(i) => if c.x86() { x64_movq_xmm(mut c.code, native_xmm(i), s.x()) }
-            else { a64_fmov_d_x(mut c.code, arm64_dreg(i.to_u32() + 16), s.arm()) }
+        .Fp(i) => c.float_of(.Lane(i), s)
     }
 }
 
 /// A power-of-two transfer. Wider records and odd-sized coercions go through
 /// copy and word respectively, never through an over-wide scalar load.
 fn NativeCode.read(mut c: NativeCode, d: G, base: G, at: i32, size: u64) requires size == 1 || size == 2 || size == 4 || size == 8 {
-    if c.x86() { x64_load_sized(mut c.code, d.x(), base.x(), at, size) }
-    else { match size {
-        1 => ldrb(mut c.code, d.arm(), base.arm(), at)
-        2 => a64_ldrh(mut c.code, d.arm(), base.arm(), at)
-        4 => ldr_w(mut c.code, d.arm(), base.arm(), at)
-        8 => ldr_x(mut c.code, d.arm(), base.arm(), at)
-        _ => () // unreachable: the contract above rejects every other width
-    } }
+    let load = c.machine.moves.load
+    load(mut c, d, base, at, size)
 }
 fn NativeCode.write(mut c: NativeCode, base: G, at: i32, s: G, size: u64) {
-    if c.x86() { x64_store_sized(mut c.code, base.x(), at, s.x(), size) }
-    else { arm_store_sized(mut c.code, base.arm(), at, s.arm(), size) }
+    let store = c.machine.moves.store
+    store(mut c, base, at, s, size)
 }
 fn NativeCode.shl(mut c: NativeCode, r: G, bits: u32) {
-    if c.x86() { shift_imm(mut c.code, .Shl, r.x(), bits.to_u8()) }
-    else { lsl_imm(mut c.code, r.arm(), r.arm(), bits) }
+    let shift_left = c.machine.arithmetic.shift_left
+    shift_left(mut c, r, bits)
 }
 fn NativeCode.shr(mut c: NativeCode, d: G, s: G, bits: u32) {
-    if c.x86() { c.mov(d, s); shift_imm(mut c.code, .Shr, d.x(), bits.to_u8()) }
-    else { lsr_imm(mut c.code, d.arm(), s.arm(), bits) }
+    let shift_right = c.machine.arithmetic.shift_right
+    shift_right(mut c, d, s, bits)
 }
 fn NativeCode.or_bits(mut c: NativeCode, d: G, s: G) {
-    if c.x86() { or_rr(mut c.code, d.x(), s.x()) } else { orr_reg(mut c.code, d.arm(), d.arm(), s.arm()) }
+    let or_bits = c.machine.arithmetic.or_bits
+    or_bits(mut c, d, s)
 }
 priv fn require_native_mask(ok: bool) requires ok { () }
 fn NativeCode.mask(mut c: NativeCode, d: G, n: u64) {
     if n == 0 { c.imm(d, 0); return }
     if n == std.u64.MAX { return }
-    if c.x86() {
-        if n <= 0xffff_ffffu64 { x64_and32_imm(mut c.code, d.x(), n.to_u32()) }
-        else {
-            require_native_mask(n >= 0xffff_ffff_8000_0000u64)
-            and_ri(mut c.code, d.x(), n.to_i32())
-        }
-    } else { require_native_mask(and_imm(mut c.code, d.arm(), d.arm(), n)) }
+    let mask = c.machine.narrow.mask
+    mask(mut c, d, n)
 }
 fn NativeCode.canon(mut c: NativeCode, d: G, ty: BirScalar) {
-    if c.x86() { x64_canon(mut c.code, d.x(), ty) } else { a64l_norm(mut c.code, d.arm(), ty) }
+    let canon = c.machine.narrow.canon
+    canon(mut c, d, ty)
+}
+/// Moves the bits of a floating-point register to an integer one.
+fn NativeCode.bits_of(mut c: NativeCode, d: G, s: F) {
+    let to_bits = c.machine.float_moves.to_bits
+    to_bits(mut c, d, s)
+}
+/// Moves the bits of an integer register to a floating-point one.
+fn NativeCode.float_of(mut c: NativeCode, d: F, s: G) {
+    let from_bits = c.machine.float_moves.from_bits
+    from_bits(mut c, d, s)
 }
 
 /// A three-byte cell occupying two ABI lanes still contains just three

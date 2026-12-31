@@ -154,7 +154,7 @@ pub fn apple_hooks() -> TargetHooks {
             globals: apple_thread_exit_globals, attach: apple_thread_exit_attach, after_flush: apple_thread_exit_after_flush,
         }),
         arm_feature: no_arm_feature, cpu: apple_arm64_cpu_hooks(), futex_wake_all: apple_futex_wake_all,
-        freestanding_runtime: .None, crash_runtime: apple_crash_runtime, chip_startup: .None,
+        freestanding_runtime: .None, crash_runtime: apple_crash_runtime, chip_startup: .None, machine: .None,
     }
 }
 

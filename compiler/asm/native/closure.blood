@@ -172,7 +172,8 @@ priv fn NativeCode.snapshot(mut c: NativeCode, b: NativeBody, s: NativeSnapshot,
         c.imm(.A0, s.bytes)
         c.call_c(b, "malloc")
         c.zero_flags(ret)
-        c.branch(.Eq, c.trap)
+        let trap = c.trap
+        c.branch(.Eq, trap)
         c.st(.Fp, s.scratch, ret)
         c.bump_heap_counter("heap_allocs", 1)
         c.bump_heap_counter("heap_bytes", s.bytes)

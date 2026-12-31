@@ -275,10 +275,8 @@ fn NativeCode.release(mut c: NativeCode, n: u64) {
 }
 fn NativeCode.load_lane(mut c: NativeCode, r: G, base: G, at: i32, size: u64, scalar: Option<BirScalar>) {
     if scalar is .Some(ty) {
-        if !c.x86() && ty is .I8 { a64_ldrsb(mut c.code, r.arm(), base.arm(), at); return }
-        if !c.x86() && ty is .I16 { a64_ldrsh(mut c.code, r.arm(), base.arm(), at); return }
-        c.read(r, base, at, size)
-        c.canon(r, ty)
+        let load_scalar = c.machine.moves.load_scalar
+        load_scalar(mut c, r, base, at, size, ty)
     } else { c.word(r, base, at, size, false) }
 }
 priv fn NativeCode.incoming(mut c: NativeCode, loc: NativeLoc, width: u64, scalar: Option<BirScalar>) {

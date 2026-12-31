@@ -30,6 +30,12 @@ fn When.x(cond: When) -> Cond {
     }
 }
 
+priv fn native_xmm(i: u64) -> Xmm {
+    match i {
+        0 => .Xmm0, 1 => .Xmm1, 2 => .Xmm2, 3 => .Xmm3, 4 => .Xmm4, 5 => .Xmm5, 6 => .Xmm6, 7 => .Xmm7,
+        8 => .Xmm8, 9 => .Xmm9, 10 => .Xmm10, 11 => .Xmm11, 12 => .Xmm12, _ => .Xmm13,
+    }
+}
 /// Loads `size` bytes (1, 2, 4 or 8) at `[base+disp]` into `dst`, zero-extending; the caller
 /// canonicalizes. Any other width is a contract violation, never an eight-byte load.
 priv fn x64_load_sized(mut a: CodeBuffer, dst: Reg64, base: Reg64, disp: i32, size: u64) requires size == 1 || size == 2 || size == 4 || size == 8 {
@@ -160,8 +166,7 @@ priv fn x64_float_cmp(mut a: CodeBuffer, op: BirBinOp, single: bool) {
 
 /// Convert unsigned values with bit 63 set by shifting right with a sticky
 /// low bit, rounding once at the target precision, then doubling exactly.
-priv fn x64_from_int(mut a: CodeBuffer, dst: BirScalar, unsigned64: bool) {
-    let single = dst is .F32
+priv fn x64_from_int(mut a: CodeBuffer, single: bool, unsigned64: bool) {
     let direct = a.label()
     let done = a.label()
     if unsigned64 {

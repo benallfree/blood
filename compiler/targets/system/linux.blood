@@ -152,6 +152,6 @@ pub fn linux_hooks(
             globals: linux_thread_exit_globals, attach: linux_thread_exit_attach, after_flush: linux_thread_exit_after_flush,
         }),
         arm_feature: linux_arm_feature, cpu, futex_wake_all,
-        freestanding_runtime: .None, crash_runtime: linux_crash_runtime, chip_startup: .None,
+        freestanding_runtime: .None, crash_runtime: linux_crash_runtime, chip_startup: .None, machine: .None,
     }
 }

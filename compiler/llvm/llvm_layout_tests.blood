@@ -513,7 +513,7 @@ test "padded and non-mult-8 plain aggregates cross in B64 word lanes without rea
     }
 
     // Native Apple ARM64 spills sub-8-byte AbiValue.Words as 8-byte slots, unlike bare u8.
-    let nc = NativeCode { on: .Aarch64MacOs, memo: abi_memo_at(fx.m, .B64) }
+    let nc = NativeCode { on: .Aarch64MacOs, machine: arm64_machine(), memo: abi_memo_at(fx.m, .B64) }
     let ptys: Vec<u32> = [3, 3, 3, 3, 3, 3, 3, 3, u8x3, 0, 0, s_u16_u8]
     let pconvs = [(t, ParamConvention.Move) for t in ptys]
     let sabi = for_signature(fx.m, mut nc.memo, pconvs, 7, false)

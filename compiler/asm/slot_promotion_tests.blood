@@ -288,7 +288,7 @@ test "slot planner disqualifies every unsafe slot shape and op" {
     let f_orphan = spt_hot_single_slot(1, .ParamValue, move xt_const(0, .U64, 1))
     f_orphan.params.clear()
     assert native_slot_plan(m, f_orphan, [false], false, true).callee_gp == 0u16
-    let cx_o = NativeCode { on: .X86_64Linux, memo: abi_memo(m) }
+    let cx_o = NativeCode { on: .X86_64Linux, machine: x64_machine(), memo: abi_memo(m) }
     let sig_o = cx_o.fn_sig(m, f_orphan)?
     let fr_o = cx_o.frame_with_callee(m, f_orphan, sig_o, .None, 0x0001u16, 0u16)?
     let bad_o = NativeSlotPlan { slots: [.Gp(0)], callee_gp: 0x0001u16, callee_fp: 0u16 }
@@ -419,7 +419,7 @@ test "check_slot_plan accepts valid plans and rejects every refusal" {
     let f = spt_sum_fn(0)
     let ind = Vec.filled(3, false)
 
-    let cx = NativeCode { on: .X86_64Linux, memo: abi_memo(m) }
+    let cx = NativeCode { on: .X86_64Linux, machine: x64_machine(), memo: abi_memo(m) }
     let sigx = cx.fn_sig(m, f)?
     let plan = native_slot_plan(m, f, ind, false, true)
     let frame = cx.frame_with_callee(m, f, sigx, .None, plan.callee_gp, plan.callee_fp)?
@@ -469,7 +469,7 @@ test "check_slot_plan accepts valid plans and rejects every refusal" {
     assert check_slot_plan(m, fg, ind, false, frame, plan, true) == .Some(.IneligibleSlot)
 
     // InvalidBank: U64 assigned Fp(0) on ARM64; F64 assigned Gp(0) on x64.
-    let ca = NativeCode { on: .Aarch64Linux, memo: abi_memo(m) }
+    let ca = NativeCode { on: .Aarch64Linux, machine: arm64_machine(), memo: abi_memo(m) }
     let siga = ca.fn_sig(m, f)?
     let fra = ca.frame_with_callee(m, f, siga, .None, 0u16, 0x0001u16)?
     let bad_ba = NativeSlotPlan { slots: [.Fp(0), .Stack, .Stack], callee_gp: 0u16, callee_fp: 0x0001u16 }
@@ -485,7 +485,7 @@ test "check_slot_plan accepts valid plans and rejects every refusal" {
 test "callee_load_mem and callee_store_mem encode x64 narrow REX and ARM64 offsets" {
     let m = xt_base()
     // x64: Rbx (0, code 3) and R12 (1, code 12) at disp -8 (0xf8) for sizes 1, 2, 4, 8.
-    let cx = NativeCode { on: .X86_64Linux, memo: abi_memo(m) }
+    let cx = NativeCode { on: .X86_64Linux, machine: x64_machine(), memo: abi_memo(m) }
     cx.callee_store_mem(.Gp(0), -8i32, 1) // 88 5d f8 (mov [rbp-8], bl)
     cx.callee_load_mem(.Gp(0), -8i32, 1)  // 0f b6 5d f8 (movzx ebx, byte [rbp-8])
     cx.callee_store_mem(.Gp(1), -8i32, 1) // 44 88 65 f8 (mov [rbp-8], r12b)
@@ -510,7 +510,7 @@ test "callee_load_mem and callee_store_mem encode x64 narrow REX and ARM64 offse
     for i in 0..want.len() { assert xb[i] == want[i] }
 
     // ARM64: large negative offsets (-300, -4200) go through x16 for X19 and S9/D8.
-    let ca = NativeCode { on: .Aarch64Linux, memo: abi_memo(m) }
+    let ca = NativeCode { on: .Aarch64Linux, machine: arm64_machine(), memo: abi_memo(m) }
     ca.callee_load_mem(.Gp(0), -300i32, 8)  // ldr x19, [x16, #0] = 0xF940_0213
     ca.callee_store_mem(.Gp(0), -4200i32, 1) // strb w19, [x16, #0] = 0x3900_0213
     ca.callee_load_mem(.Fp(1), -300i32, 4)  // ldr s9, [x16, #0] = 0xBD40_0209
@@ -1215,7 +1215,7 @@ priv fn spt_use_defs(
     on: LlvmTarget,
     program: Option<NativeProgram>,
 ) -> (Vec<u8>, Vec<u8>) fails { NativeGap } {
-    let c = NativeCode { on, memo: abi_memo_at(m, .B64) }
+    let c = NativeCode { on, machine: machine_for_test(on), memo: abi_memo_at(m, .B64) }
     let sig = c.fn_sig(m, f)?
     let frame = c.frame(m, f, sig, program)?
     let empty = NativeProgram { owner: "" }
@@ -1236,7 +1236,7 @@ priv fn spt_emit_block_len(
     promoted: Vec<NativeSlotLoc>,
     scan: NativeScan,
 ) -> Vec<u8> fails { NativeGap } {
-    let c = NativeCode { on, memo: abi_memo_at(m, .B64) }
+    let c = NativeCode { on, machine: machine_for_test(on), memo: abi_memo_at(m, .B64) }
     let sig = c.fn_sig(m, f)?
     let gp = 0u16
     let fp = 0u16
@@ -1512,7 +1512,7 @@ priv fn spt_solve_copy_loads(f: BirFunction) -> BirFunction {
 priv fn spt_assert_slot0_rejected(m: BirModule, f: BirFunction) fails { NativeGap } {
     let ind = Vec.filled(f.slots.len(), false)
     assert spt_loc(native_slot_plan(m, f, ind, false, true), 0) == .Stack
-    let cx = NativeCode { on: .X86_64Linux, memo: abi_memo(m) }
+    let cx = NativeCode { on: .X86_64Linux, machine: x64_machine(), memo: abi_memo(m) }
     let sig = cx.fn_sig(m, f)?
     let frame = cx.frame_with_callee(m, f, sig, .None, 0x0001u16, 0u16)?
     let slots = Vec.filled(f.slots.len(), NativeSlotLoc.Stack)
@@ -1528,7 +1528,7 @@ test "solved-BIR whole-slot Copy on LoadPlace promotes, skips home, and rejects 
     let plan = native_slot_plan(m, fc, ind, false, true)
     assert plan.callee_gp == 0x0007u16 && plan.callee_fp == 0u16
 
-    let cx = NativeCode { on: .X86_64Linux, memo: abi_memo(m) }
+    let cx = NativeCode { on: .X86_64Linux, machine: x64_machine(), memo: abi_memo(m) }
     let sig = cx.fn_sig(m, fc)?
     let frame = cx.frame_with_callee(m, fc, sig, .Some(spt_empty_program()), plan.callee_gp, plan.callee_fp)?
     assert check_slot_plan(m, fc, ind, false, frame, plan, true) is .None

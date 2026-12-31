@@ -143,7 +143,7 @@ priv fn nft_lower_dev_both(m: BirModule, sites: NativeProgram) -> (ObjImage, Obj
 
 priv fn nft_code(on: LlvmTarget) -> NativeCode {
     let m = empty_module()
-    NativeCode { on, memo: abi_memo_at(m, .B64) }
+    NativeCode { on, machine: machine_for_test(on), memo: abi_memo_at(m, .B64) }
 }
 
 test "native scale: power-of-two strides use shift-left without imul/mul or Tmp" {
@@ -1386,7 +1386,7 @@ test "native stack closure packet snapshot gates malloc on heap_deadline and cha
     let lookup = abi_memo(m)
     let row = fn_row(lookup.functions, 0) ?? return assert false
     let caller = m.functions[row].function
-    let probe = NativeCode { on: .X86_64Linux, memo: abi_memo(m) }
+    let probe = NativeCode { on: .X86_64Linux, machine: x64_machine(), memo: abi_memo(m) }
     let sig = probe.fn_sig(m, caller)?
     let frame = probe.frame(m, caller, sig, .Some(packet_sites.clone()))?
     assert frame.snapshots.len() == 1 && frame.snapshots[0].chain
@@ -1494,7 +1494,7 @@ test "native stack closure packet snapshot gates malloc on heap_deadline and cha
                 0xAA00_03EBu32, 0xF940_0169u32, 0xD280_050Au32, 0xAB0A_0129u32, 0xF900_0169u32,
             ], bytes[0], img.text.len()) else { assert false; return }
             assert byte_at == bytes[0] + 4
-            let a_probe = NativeCode { on: .Aarch64MacOs, memo: abi_memo(m) }
+            let a_probe = NativeCode { on: .Aarch64MacOs, machine: arm64_machine(), memo: abi_memo(m) }
             let a_sig = a_probe.fn_sig(m, caller)?
             let a_frame = a_probe.frame(m, caller, a_sig, .Some(packet_sites.clone()))?
             let a_scratch = a_frame.snapshots[0].scratch
@@ -1534,7 +1534,7 @@ test "native stack closure packet snapshot rejects non-dev builds" {
         sites.glue.insert(3, "probe")
         sites.thunks.insert(1, .Adapter("probe_thunk"))
         sites.packets.insert(1)
-        let c = NativeCode { on, memo: abi_memo(m) }
+        let c = NativeCode { on, machine: machine_for_test(on), memo: abi_memo(m) }
         let sig = c.fn_sig(m, caller)?
         let frame = c.frame(m, caller, sig, .Some(sites.clone()))?
         assert frame.snapshots.len() == 1 && frame.snapshots[0].chain
@@ -1558,7 +1558,7 @@ test "native stack closure environment rejects duplicate dst before mutating sna
     let lookup = abi_memo(m)
     let row = fn_row(lookup.functions, 0) ?? return assert false
     let caller = m.functions[row].function
-    let c = NativeCode { on: .X86_64Linux, memo: abi_memo(m) }
+    let c = NativeCode { on: .X86_64Linux, machine: x64_machine(), memo: abi_memo(m) }
     let sig = c.fn_sig(m, caller)?
     let frame = c.frame(m, caller, sig, .Some(sites))?
     assert frame.snapshots.len() == 1

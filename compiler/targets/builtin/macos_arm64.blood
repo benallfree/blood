@@ -28,5 +28,6 @@ pub const TARGET_MACOS_ARM64: TargetDefinition = TargetDefinition {
 pub fn macos_arm64_hooks() -> TargetHooks {
     let hooks = apple_hooks()
     hooks.cpu.sha512 = arm64_sha512_always
+    hooks.machine = .Some(arm64_machine)
     hooks
 }

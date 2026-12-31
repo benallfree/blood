@@ -20,7 +20,7 @@ priv fn cft_sig(on: LlvmTarget) -> NativeSig {
 }
 
 priv fn cft_code(m: BirModule, on: LlvmTarget) -> NativeCode {
-    NativeCode { on, memo: abi_memo(m) }
+    NativeCode { on, machine: machine_for_test(on), memo: abi_memo(m) }
 }
 
 priv fn cft_ok(got: Option<FrameRefusal>) -> bool {

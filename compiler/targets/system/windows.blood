@@ -204,7 +204,7 @@ pub fn windows_hooks() -> TargetHooks {
             globals: windows_thread_exit_globals, attach: windows_thread_exit_attach, after_flush: windows_thread_exit_after_flush,
         }),
         arm_feature: windows_arm_feature, cpu: x64_cpu_hooks(), futex_wake_all: windows_futex_wake_all,
-        freestanding_runtime: .None, crash_runtime: push_windows_crash_runtime, chip_startup: .None,
+        freestanding_runtime: .None, crash_runtime: push_windows_crash_runtime, chip_startup: .None, machine: .None,
     }
 }
 

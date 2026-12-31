@@ -1,0 +1,232 @@
+/// The instructions Blood's own code generator writes for 64-bit Arm.
+namespace compiler
+
+pub fn arm64_machine() -> Machine {
+    Machine {
+        name: "arm64", result: .A0, patch_branch: arm64_patch_branch,
+        moves: MoveHooks {
+            imm: a64m_imm, copy: a64m_copy, address: a64m_address, load: a64m_load, store: a64m_store,
+            load_scalar: a64m_load_scalar, copy_if: a64m_copy_if,
+        },
+        arithmetic: ArithmeticHooks {
+            add: a64m_add, sub: a64m_sub, multiply: a64m_multiply, and_bits: a64m_and, or_bits: a64m_or,
+            xor_bits: a64m_xor, shift_left: a64m_shift_left, shift_right: a64m_shift_right,
+        },
+        flow: FlowHooks {
+            jump: a64m_jump, branch: a64m_branch, branch_if_zero: a64m_branch_if_zero, compare: a64m_compare,
+            compare_small: a64m_compare_small, compare_zero: a64m_compare_zero, set_if: a64m_set_if,
+        },
+        narrow: NarrowHooks {
+            mask: a64m_mask, canon: a64m_canon, count_bits: a64m_count_bits, rotate: a64m_rotate,
+            rotate_word: a64m_rotate_word, swap_word: a64m_swap_word, swap_bytes: a64m_swap_bytes,
+        },
+        wide: WideHooks {
+            negate: a64m_negate, invert: a64m_invert, shift: a64m_shift, divide: a64m_divide,
+            multiply_high: a64m_multiply_high, multiply_checked: a64m_multiply_checked, multiply_size: a64m_multiply_size,
+        },
+        float_moves: FloatMoveHooks {
+            copy: a64m_float_copy, load: a64m_float_load, store: a64m_float_store,
+            from_bits: a64m_float_from_bits, to_bits: a64m_float_to_bits,
+        },
+        floats: FloatHooks {
+            branch_swaps_less: false, branch: a64m_float_branch, compare: a64m_float_compare,
+            arithmetic: a64m_float_arithmetic, square_root: a64m_square_root, round: .Some(a64m_float_round),
+            negate: a64m_float_negate,
+        },
+        float_casts: FloatCastHooks {
+            from_int: a64m_from_int, to_int: a64m_to_int, resize: a64m_float_resize, add_bits: a64m_add_bits,
+        },
+        atomics: AtomicHooks {
+            load: a64m_atomic_load, store: a64m_atomic_store, update: a64m_atomic_update, expected: .A3,
+            compare_exchange: a64m_compare_exchange, fence: a64m_fence, pause: a64m_pause,
+        },
+    }
+}
+
+/// `d8` to `d15` are the registers a called function preserves.
+priv fn F.arm(f: F) -> DReg {
+    match f {
+        .Work(i) => arm64_dreg(i.to_u32())
+        .Lane(i) => arm64_dreg(i.to_u32() + 16)
+        .Saved(i) => arm64_dreg(i.to_u32() + 8)
+    }
+}
+
+priv fn a64m_imm(mut c: NativeCode, d: G, n: u64) { mov_imm64(mut c.code, d.arm(), n) }
+priv fn a64m_copy(mut c: NativeCode, d: G, s: G) { mov_reg(mut c.code, d.arm(), s.arm()) }
+priv fn a64m_address(mut c: NativeCode, d: G, base: G, off: i32) { add_imm_any(mut c.code, d.arm(), base.arm(), off) }
+priv fn a64m_load(mut c: NativeCode, d: G, base: G, at: i32, size: u64) { arm_load_sized(mut c.code, d.arm(), base.arm(), at, size) }
+priv fn a64m_store(mut c: NativeCode, base: G, at: i32, s: G, size: u64) { arm_store_sized(mut c.code, base.arm(), at, s.arm(), size) }
+priv fn a64m_load_scalar(mut c: NativeCode, d: G, base: G, at: i32, size: u64, ty: BirScalar) {
+    match ty {
+        .I8 => a64_ldrsb(mut c.code, d.arm(), base.arm(), at)
+        .I16 => a64_ldrsh(mut c.code, d.arm(), base.arm(), at)
+        _ => { c.read(d, base, at, size); c.canon(d, ty) }
+    }
+}
+priv fn a64m_copy_if(mut c: NativeCode, cond: When, d: G, s: G) { csel(mut c.code, d.arm(), s.arm(), d.arm(), cond.arm()) }
+
+priv fn a64m_add(mut c: NativeCode, d: G, s: G) { a64_adds(mut c.code, d.arm(), d.arm(), s.arm()) }
+priv fn a64m_sub(mut c: NativeCode, d: G, s: G) { a64_subs(mut c.code, d.arm(), d.arm(), s.arm()) }
+priv fn a64m_multiply(mut c: NativeCode, d: G, s: G) { mul(mut c.code, d.arm(), d.arm(), s.arm()) }
+priv fn a64m_and(mut c: NativeCode, d: G, s: G) { and_reg(mut c.code, d.arm(), d.arm(), s.arm()) }
+priv fn a64m_or(mut c: NativeCode, d: G, s: G) { orr_reg(mut c.code, d.arm(), d.arm(), s.arm()) }
+priv fn a64m_xor(mut c: NativeCode, d: G, s: G) { eor_reg(mut c.code, d.arm(), d.arm(), s.arm()) }
+priv fn a64m_shift_left(mut c: NativeCode, r: G, bits: u32) { lsl_imm(mut c.code, r.arm(), r.arm(), bits) }
+priv fn a64m_shift_right(mut c: NativeCode, d: G, s: G, bits: u32) { lsr_imm(mut c.code, d.arm(), s.arm(), bits) }
+
+priv fn a64m_jump(mut c: NativeCode, l: Label) { b(mut c.code, l) }
+priv fn a64m_branch(mut c: NativeCode, cond: When, l: Label) { b_cond(mut c.code, cond.arm(), l) }
+priv fn a64m_branch_if_zero(mut c: NativeCode, r: G, l: Label) { cbz(mut c.code, r.arm(), l) }
+priv fn a64m_compare(mut c: NativeCode, l: G, r: G) { cmp_reg(mut c.code, l.arm(), r.arm()) }
+priv fn a64m_compare_small(mut c: NativeCode, l: G, n: u32) { cmp_imm(mut c.code, l.arm(), n) }
+priv fn a64m_compare_zero(mut c: NativeCode, r: G) { cmp_imm(mut c.code, r.arm(), 0) }
+priv fn a64m_set_if(mut c: NativeCode, cond: When, d: G) { cset(mut c.code, d.arm(), cond.arm()) }
+
+priv fn a64m_mask(mut c: NativeCode, d: G, n: u64) { require_native_mask(and_imm(mut c.code, d.arm(), d.arm(), n)) }
+priv fn a64m_canon(mut c: NativeCode, d: G, ty: BirScalar) { a64l_norm(mut c.code, d.arm(), ty) }
+priv fn a64m_count_bits(mut c: NativeCode, bits: u64, op: BirUnaryOp) {
+    if op is .PopCount { a64_popcount(mut c.code, .X9, .X9); return }
+    if op is .TrailingZeros {
+        if bits < 64 { c.imm(.Tmp, 1u64 << bits.to_u32()); c.or_bits(.Acc, .Tmp) }
+        a64_rbit(mut c.code, .X9, .X9)
+    }
+    a64_clz(mut c.code, .X9, .X9)
+    if bits < 64 && op is .LeadingZeros { c.addr(.Acc, .Acc, bits.to_i32() - 64) }
+}
+priv fn a64m_rotate(mut c: NativeCode, bits: u64, right: bool) {
+    if !right { a64_neg(mut c.code, .X3, .X3) }
+    if bits == 64 { a64_rorv(mut c.code, .X9, .X9, .X3); return }
+    // Repeat a subword to fill the 32-bit rotation domain.
+    if bits < 32 {
+        c.unsigned(.Acc, bits)
+        if bits == 8 { add_reg(mut c.code, .X9, .X9, .X9, 8) }
+        add_reg(mut c.code, .X9, .X9, .X9, 16)
+    }
+    a64_rorv_w(mut c.code, .X9, .X9, .X3)
+}
+priv fn a64m_rotate_word(mut c: NativeCode, d: G, by: u32) { a64_ror_w(mut c.code, d.arm(), .X11, by) }
+priv fn a64m_swap_word(mut c: NativeCode) { a64_rev_w(mut c.code, .X9, .X9) }
+priv fn a64m_swap_bytes(mut c: NativeCode) { a64_rev(mut c.code, .X9, .X9) }
+
+priv fn a64m_negate(mut c: NativeCode) { a64_neg(mut c.code, .X9, .X9) }
+priv fn a64m_invert(mut c: NativeCode) { a64_mvn(mut c.code, .X9, .X9) }
+priv fn a64m_shift(mut c: NativeCode, left: bool, signed: bool) {
+    if left { lsl_reg(mut c.code, .X9, .X9, .X3) }
+    else if signed { a64_asrv(mut c.code, .X9, .X9, .X3) }
+    else { a64_lsrv(mut c.code, .X9, .X9, .X3) }
+}
+priv fn a64m_divide(mut c: NativeCode, signed: bool, rem: bool) {
+    let out: XReg = if rem { .X10 } else { .X9 }
+    if signed { sdiv(mut c.code, out, .X9, .X3) } else { udiv(mut c.code, out, .X9, .X3) }
+    if rem { msub(mut c.code, .X9, .X10, .X3, .X9) }
+}
+priv fn a64m_multiply_high(mut c: NativeCode) { a64_umulh(mut c.code, .X9, .X9, .X3) }
+/// Compares the high half of the product with the sign of the low half, or with zero.
+priv fn a64m_multiply_checked(mut c: NativeCode, signed: bool) -> When {
+    if signed { a64_smulh(mut c.code, .X10, .X9, .X3) } else { a64_umulh(mut c.code, .X10, .X9, .X3) }
+    c.product(.Acc, .A3)
+    if signed { asr_imm(mut c.code, .X11, .X9, 63); c.cmp(.Tmp, .Ptr) } else { c.zero_flags(.Tmp) }
+    .Ne
+}
+priv fn a64m_multiply_size(mut c: NativeCode) {
+    mul(mut c.code, .X1, .X9, .X10)
+    a64_umulh(mut c.code, .X11, .X9, .X10)
+    cmp_imm(mut c.code, .X11, 0)
+    cset(mut c.code, .X3, .Ne)
+}
+
+priv fn a64m_float_copy(mut c: NativeCode, d: F, s: F) { a64_fmov_dd(mut c.code, d.arm(), s.arm()) }
+priv fn a64m_float_load(mut c: NativeCode, d: F, base: G, off: i32, single: bool) {
+    if single { a64_ldr_s(mut c.code, d.arm(), base.arm(), off) } else { a64_ldr_d(mut c.code, d.arm(), base.arm(), off) }
+}
+priv fn a64m_float_store(mut c: NativeCode, base: G, off: i32, s: F, single: bool) {
+    if single { a64_str_s(mut c.code, s.arm(), base.arm(), off) } else { a64_str_d(mut c.code, s.arm(), base.arm(), off) }
+}
+priv fn a64m_float_from_bits(mut c: NativeCode, d: F, s: G) { a64_fmov_d_x(mut c.code, d.arm(), s.arm()) }
+priv fn a64m_float_to_bits(mut c: NativeCode, d: G, s: F) { a64_fmov_x_d(mut c.code, d.arm(), s.arm()) }
+
+priv fn a64m_float_flags(mut c: NativeCode, single: bool) {
+    if single { a64_fcmp_s(mut c.code, .D0, .D1) } else { fcmp(mut c.code, .D0, .D1) }
+}
+priv fn a64m_float_branch(mut c: NativeCode, f: FloatBranch) {
+    a64m_float_flags(mut c, f.single)
+    let cond = a64l_float_cond(f.op)
+    if f.fall_else { b_cond(mut c.code, cond, f.then_l) }
+    else if f.fall_then { b_cond(mut c.code, a64_not(cond), f.else_l) }
+    else {
+        b_cond(mut c.code, cond, f.then_l)
+        c.jump(f.else_l)
+    }
+}
+priv fn a64m_float_compare(mut c: NativeCode, op: BirBinOp, single: bool) {
+    a64m_float_flags(mut c, single)
+    cset(mut c.code, .X9, a64l_float_cond(op))
+}
+priv fn a64m_float_arithmetic(mut c: NativeCode, op: BirBinOp, single: bool) -> bool {
+    match op {
+        .FloatAdd => if single { a64_fadd_s(mut c.code, .D0, .D0, .D1) } else { fadd(mut c.code, .D0, .D0, .D1) }
+        .FloatSub => if single { a64_fsub_s(mut c.code, .D0, .D0, .D1) } else { fsub(mut c.code, .D0, .D0, .D1) }
+        .FloatMul => if single { a64_fmul_s(mut c.code, .D0, .D0, .D1) } else { fmul(mut c.code, .D0, .D0, .D1) }
+        .FloatDiv => if single { a64_fdiv_s(mut c.code, .D0, .D0, .D1) } else { fdiv(mut c.code, .D0, .D0, .D1) }
+        _ => return false
+    }
+    true
+}
+priv fn a64m_square_root(mut c: NativeCode, single: bool) {
+    if single { a64_fsqrt_s(mut c.code, .D0, .D0) } else { a64_fsqrt(mut c.code, .D0, .D0) }
+}
+priv fn a64m_float_round(mut c: NativeCode, op: BirMathOp, single: bool) {
+    match op {
+        .Floor => if single { a64_frintm_s(mut c.code, .D0, .D0) } else { a64_frintm(mut c.code, .D0, .D0) }
+        .Ceil => if single { a64_frintp_s(mut c.code, .D0, .D0) } else { a64_frintp(mut c.code, .D0, .D0) }
+        .Trunc => if single { a64_frintz_s(mut c.code, .D0, .D0) } else { a64_frintz(mut c.code, .D0, .D0) }
+        .Sqrt | .Abs => ()
+    }
+}
+priv fn a64m_float_negate(mut c: NativeCode, s: BirScalar) {
+    if s is .F16 { c.flip_sign(s); return }
+    a64_fmov_d_x(mut c.code, .D16, .X9)
+    if s is .F32 { a64_fneg_s(mut c.code, .D16, .D16) } else { a64_fneg(mut c.code, .D16, .D16) }
+    a64_fmov_x_d(mut c.code, .X9, .D16)
+}
+
+priv fn a64m_from_int(mut c: NativeCode, single: bool, unsigned: bool, _full: bool) {
+    if unsigned { ucvtf_x(mut c.code, .D0, .X9, !single) }
+    else if single { a64_scvtf_s(mut c.code, .D0, .X9) } else { scvtf(mut c.code, .D0, .X9) }
+}
+priv fn a64m_to_int(mut c: NativeCode, src: BirScalar, bits: u64, signed: bool) {
+    if src is .F32 {
+        if signed { a64_fcvtzs_s(mut c.code, .X9, .D0) } else { a64_fcvtzu_s(mut c.code, .X9, .D0) }
+    } else if signed { fcvtzs(mut c.code, .X9, .D0) } else { a64_fcvtzu(mut c.code, .X9, .D0) }
+    // FCVTZ saturates to 64 bits. Clamp again for a narrower destination.
+    if bits >= 64 { return }
+    let limit = 1u64 << (if signed { bits - 1 } else { bits })
+    if signed {
+        c.imm(.Tmp, 0u64.wrapping_sub(limit))
+        c.cmp(.Acc, .Tmp)
+        c.take_if(.Lt, .Acc, .Tmp)
+    }
+    c.imm(.Tmp, limit - 1)
+    c.cmp(.Acc, .Tmp)
+    c.take_if(if signed { .Gt } else { .Hi }, .Acc, .Tmp)
+}
+priv fn a64m_float_resize(mut c: NativeCode, widen: bool) {
+    if widen { a64_fcvt_d_s(mut c.code, .D0, .D0) } else { a64_fcvt_s_d(mut c.code, .D0, .D0) }
+}
+priv fn a64m_add_bits(mut c: NativeCode, plus: bool) {
+    a64_fmov_d_x(mut c.code, .D16, .X9)
+    a64_fmov_d_x(mut c.code, .D17, .X10)
+    if plus { fadd(mut c.code, .D16, .D16, .D17) } else { fsub(mut c.code, .D16, .D16, .D17) }
+    a64_fmov_x_d(mut c.code, .X9, .D16)
+}
+
+priv fn a64m_atomic_load(mut c: NativeCode, n: u64) { a64_atomic(mut c.code, .Acquire, n, .X9, .X11) }
+priv fn a64m_atomic_store(mut c: NativeCode, n: u64, _release: bool) { a64_atomic(mut c.code, .Release, n, .X2, .X11) }
+priv fn a64m_atomic_update(mut c: NativeCode, op: AtomRmwOp, n: u64) { arm_rmw(mut c.code, op, n) }
+priv fn a64m_compare_exchange(mut c: NativeCode, n: u64) {
+    c.unsigned(.A3, n * 8)
+    arm_compare(mut c.code, n)
+}
+priv fn a64m_fence(mut c: NativeCode) { a64_dmb_ish(mut c.code) }
+priv fn a64m_pause(mut c: NativeCode) { a64_isb(mut c.code) }
