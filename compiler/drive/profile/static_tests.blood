@@ -20,7 +20,12 @@ fn pstat_test_write_script(path: str, body: str, executable: bool) needs { std.o
     }
 }
 
-fn pstat_test_tinfo(triple: str, arch: ProfArch, is_apple: bool, is_elf: bool, is_wasm: bool, matches_host: bool) -> ProfStaticTargetInfo {
+fn pstat_test_l1i(arch: Option<compiler.TargetArch>, is_apple: bool) -> (u64, str) {
+    let l1i = prof_cpu(arch).l1i
+    l1i(is_apple)
+}
+
+fn pstat_test_tinfo(triple: str, arch: Option<compiler.TargetArch>, is_apple: bool, is_elf: bool, is_wasm: bool, matches_host: bool) -> ProfStaticTargetInfo {
     ProfStaticTargetInfo { triple: triple.clone(), arch, is_apple, is_elf, is_wasm, matches_host_arch: matches_host }
 }
 
@@ -127,10 +132,10 @@ test "profile static: disassembler selection prefers llvm-objdump and falls back
         pstat_test_write_script("$bin_otool/otool", "#!/bin/sh\n", true)?
         pstat_test_write_script("$bin_gnu/objdump", "#!/bin/sh\n", true)?
 
-        let mac_arm = pstat_test_tinfo("aarch64-apple-darwin", ProfArch.Aarch64, true, false, false, false)
-        let lin_x64 = pstat_test_tinfo("x86_64-unknown-linux-gnu", ProfArch.X86_64, false, true, false, true)
-        let lin_arm_cross = pstat_test_tinfo("aarch64-unknown-linux-gnu", ProfArch.Aarch64, false, true, false, false)
-        let wasm = pstat_test_tinfo("wasm32-unknown-unknown", ProfArch.Other, false, false, true, false)
+        let mac_arm = pstat_test_tinfo("aarch64-apple-darwin", .Some(compiler.TargetArch.Aarch64), true, false, false, false)
+        let lin_x64 = pstat_test_tinfo("x86_64-unknown-linux-gnu", .Some(compiler.TargetArch.X86_64), false, true, false, true)
+        let lin_arm_cross = pstat_test_tinfo("aarch64-unknown-linux-gnu", .Some(compiler.TargetArch.Aarch64), false, true, false, false)
+        let wasm = pstat_test_tinfo("wasm32-unknown-unknown", .Some(.Wasm32), false, false, true, false)
 
         let p_mac_all = blood.drive_core.HostToolProbe { os: 1u8, path_env: bin_all.clone(), extra_llvm_dirs: Option.Some([bin_empty.clone()]) }
         let Option.Some(t1) = prof_find_disasm_tool_with(mac_arm, p_mac_all) else { assert false; return }
@@ -192,7 +197,7 @@ test "profile static: prof_run_disasm executes multiple batches, supports otool 
             let tag = if i < 10u64 { "0$i" } else { "$i" }
             objs.push("$dir/s$tag.o")
         }
-        let lin_x64 = pstat_test_tinfo("x86_64-unknown-linux-gnu", ProfArch.X86_64, false, true, false, true)
+        let lin_x64 = pstat_test_tinfo("x86_64-unknown-linux-gnu", .Some(compiler.TargetArch.X86_64), false, true, false, true)
         let res = prof_run_disasm_bounded(
             Option.Some(ProfDisasmTool { kind: ProfDisasmKind.Objdump, path: fake_od }),
             objs.view_of(),
@@ -211,7 +216,7 @@ test "profile static: prof_run_disasm executes multiple batches, supports otool 
         assert res.static_fns[0u64].raw_sym.contains("app.s00")
         assert res.static_fns[24u64].raw_sym.contains("app.s24")
 
-        let mac_arm = pstat_test_tinfo("aarch64-apple-darwin", ProfArch.Aarch64, true, false, false, false)
+        let mac_arm = pstat_test_tinfo("aarch64-apple-darwin", .Some(compiler.TargetArch.Aarch64), true, false, false, false)
         let two: Vec<str> = ["$dir/a.o", "$dir/b.o"]
         let ot_res = prof_run_disasm(
             Option.Some(ProfDisasmTool { kind: ProfDisasmKind.Otool, path: fake_ot }),
@@ -246,7 +251,7 @@ test "profile static: ARM64 spills count only inside loop spans" {
     code.push_u32_le(0xF94007E0u32) // 0x1c: ldr x0, [sp, #8]   (outside loop — after)
     code.push_u32_le(0xD65F03C0u32) // 0x20: ret
     let bv = code.view_of()
-    let obj = ProfObjFn { sym: "blood$$app.loop_arm$$0123456789abcdef", arch: ProfArch.Aarch64, code_off: 0u64, code_len: bv.len(), relocs: [] }
+    let obj = ProfObjFn { sym: "blood$$app.loop_arm$$0123456789abcdef", arch: .Some(compiler.TargetArch.Aarch64), code_off: 0u64, code_len: bv.len(), relocs: [] }
     let finds: Vec<ProfileFinding> = []
     let row = profile_analyze_fn(
         obj, bv, .Some(ProfBirFacts { name: "app.loop_arm", has_loop: true }), Map.new(), .Absent,
@@ -261,7 +266,7 @@ test "profile static: ARM64 spills count only inside loop spans" {
     for _ in 0u64..4u64 { flat.push_u32_le(0xF90007E0u32) }
     flat.push_u32_le(0xD65F03C0u32)
     let fbv = flat.view_of()
-    let fobj = ProfObjFn { sym: "blood$$app.flat_arm$$fedcba9876543210", arch: ProfArch.Aarch64, code_off: 0u64, code_len: fbv.len(), relocs: [] }
+    let fobj = ProfObjFn { sym: "blood$$app.flat_arm$$fedcba9876543210", arch: .Some(compiler.TargetArch.Aarch64), code_off: 0u64, code_len: fbv.len(), relocs: [] }
     let ffinds: Vec<ProfileFinding> = []
     let frow = profile_analyze_fn(
         fobj, fbv, .Some(ProfBirFacts { name: "app.flat_arm", has_loop: true }), Map.new(),
@@ -272,7 +277,7 @@ test "profile static: ARM64 spills count only inside loop spans" {
 
 test "profile static: parses ARM64 llvm-objdump (with relocs) and otool -tV / -tV -r" {
     let od_arm = "/tmp/a.o:\tfile format mach-o arm64\n\nDisassembly of section __TEXT,__text:\n\n0000000000000000 <_blood$$app.arm_hot$$aaaabbbbccccdddd>:\n       0:\tstp\tx29, x30, [sp, #-0x10]!\n       4:\tcbnz\tx0, 0xc\n       8:\tbl\t0x8 <ltmp0+0x8>\n\t\t0000000000000008:  ARM64_RELOC_BRANCH26\t___blood_trap_bounds_check\n       c:\tcbz\tx1, 0x18\n      10:\tmov\tx0, x1\n      14:\tbl\t0x14 <ltmp0+0x14>\n\t\t0000000000000014:  ARM64_RELOC_BRANCH26\t___blood_buf_cow_u8\n      18:\tldapr\tx8, [x2]\n      1c:\tldar\tx9, [x2]\n      20:\tldaxr\tw10, [x2]\n      24:\tldaddal\tx8, x9, [x2]\n      28:\tcasa\tx8, x9, [x2]\n      2c:\tswpa\tx8, x9, [x2]\n      30:\tdmb\tishld\n      34:\tldadd\tx8, x9, [x2]\n      38:\tldaddl\tx8, x9, [x2]\n      3c:\tumulh\tx9, x8, x9\n      40:\tsmulh\tx10, x8, x9\n      44:\tudiv\tx8, x8, x1\n      48:\tsdiv\tx9, x9, x1\n      4c:\tadrp\tx0, _tls@TLVPPAGE\n\t\t000000000000004c:  ARM64_RELOC_TLVP_LOAD_PAGE21\t_tls\n      50:\tldr\tx0, [x0, _tls@TLVPPAGEOFF]\n\t\t0000000000000050:  ARM64_RELOC_TLVP_LOAD_PAGEOFF12\t_tls\n      54:\tblr\tx0\n      58:\tadrp\tx0, 0x0\n\t\t0000000000000058:  R_AARCH64_TLSDESC_ADR_PAGE21\telf_tls\n      5c:\tldr\tx1, [x0]\n\t\t000000000000005c:  R_AARCH64_TLSDESC_LD64_LO12\telf_tls\n      60:\tmrs\tx8, TPIDR_EL0\n      64:\tbrk\t#0x1\n      68:\tbrk\t#0x0\n      6c:\tbl\t0x0 <str_free_val>\n      70:\tb\t0x0 <__blood_trap_overflow>\n"
-    let st_rows = profile_scan_disasm(od_arm, ProfDisasmKind.Objdump, ProfArch.Aarch64, "")
+    let st_rows = profile_scan_disasm(od_arm, ProfDisasmKind.Objdump, .Some(compiler.TargetArch.Aarch64), "")
     assert st_rows.len() == 1u64
     let f = st_rows[0u64]
     assert f.fn_name == "app.arm_hot"
@@ -295,7 +300,7 @@ test "profile static: parses ARM64 llvm-objdump (with relocs) and otool -tV / -t
 
     // Plain otool -tV (linked binary inline symbols & stub comment).
     let ot_plain = "(__TEXT,__text) section\n_linked_fn:\n0000000100001000\tbl\t___blood_trap_bounds_check\n0000000100001004\tbl\t0x100003f00 ; symbol stub for: _tlv_get_addr\n0000000100001008\tumulh\tx0, x0, x1\n000000010000100c\tbrk\t#1\n0000000100001010\tret\n"
-    let ot_p = profile_scan_disasm(ot_plain, ProfDisasmKind.Otool, ProfArch.Aarch64, "")
+    let ot_p = profile_scan_disasm(ot_plain, ProfDisasmKind.Otool, .Some(compiler.TargetArch.Aarch64), "")
     assert ot_p.len() == 1u64
     assert ot_p[0u64].fn_name == "_linked_fn" && ot_p[0u64].insns == 5u64
     assert ot_p[0u64].calls == 2u64 && ot_p[0u64].trap_calls == 1u64 && ot_p[0u64].trap_insns == 1u64
@@ -303,7 +308,7 @@ test "profile static: parses ARM64 llvm-objdump (with relocs) and otool -tV / -t
 
     // Multi-file otool -tV -r (relocation tables reset between objects; TLVLDP vs TLVLDPOF).
     let ot_rel = "/tmp/x.o:\nRelocation information (__TEXT,__text) 3 entries\naddress  pcrel length extern type    scattered symbolnum/value\n00000008 False long   True   TLVLDPOFFalse     _tls_v\n00000004 True  long   True   TLVLDP  False     _tls_v\n00000000 True  long   True   BR26    False     ___blood_trap_div_zero\n(__TEXT,__text) section\n_fx:\n0000000000000000\tbl\t0x0\n0000000000000004\tadrp\tx0, 0 ; 0x0\n0000000000000008\tldr\tx0, [x0]\n000000000000000c\tret\n/tmp/y.o:\n(__TEXT,__text) section\n_fy:\n0000000000000000\tbl\t_helper\n0000000000000004\tret\n"
-    let ot_r = profile_scan_disasm(ot_rel, ProfDisasmKind.Otool, ProfArch.Aarch64, "")
+    let ot_r = profile_scan_disasm(ot_rel, ProfDisasmKind.Otool, .Some(compiler.TargetArch.Aarch64), "")
     assert ot_r.len() == 2u64
     assert ot_r[0u64].trap_calls == 1u64 && ot_r[0u64].tls_ops == 1u64
     // Reset reloc table: _fy at 0x0 must NOT inherit _fx's trap relocation.
@@ -312,7 +317,7 @@ test "profile static: parses ARM64 llvm-objdump (with relocs) and otool -tV / -t
 
 test "profile static: parses x86-64 AT&T and Intel disassembly without false positives" {
     let x64_att = "/tmp/x.o:\tfile format elf64-x86-64\n\nDisassembly of section .text:\n\n0000000000000000 <blood$$app.x64_hot$$1111222233334444>:\n       0:\ttestq\t%rdi, %rdi\n       3:\tje\t0x10 <f+0x10>\n       5:\tmovq\t%rdi, %rsi\n       8:\tcallq\t0xd <f+0xd>\n\t\t0000000000000009:  R_X86_64_PLT32\t__blood_buf_cow_u8-0x4\n       d:\tcallq\t0x0 <buf_free_sized>\n      12:\tcallq\t0x0 <__blood_trap_bounds_check>\n\t\t0000000000000013:  R_X86_64_PLT32\t__blood_trap_bounds_check-0x4\n      17:\tjmp\t0x0 <__blood_trap_overflow>\n      1c:\tud2\n      1e:\tlock\tcmpxchgq\t%rcx, (%rdi)\n      23:\tlock\txchgq\t%rax, (%rdi)\n      27:\tmfence\n      2a:\tlfence\n      2d:\txchgl\t%eax, (%rdi)\n      2f:\txchgl\t%eax, %ebx\n      31:\txchgw\t%ax, %ax\n      34:\tmulq\t%rcx # imm, with comma\n      37:\tmulq\t(%rdi,%rsi,8)\n      3a:\timulq\t%rbx\n      3d:\timulq\t%rdi, %rax\n      41:\timulq\t$$0xa, %rdi, %rax\n      45:\tmulsd\t%xmm0, %xmm1\n      49:\tdivq\t%rbx\n      4c:\tidivl\t%ecx\n      4e:\tdivsd\t%xmm0, %xmm1\n      52:\tmovq\t%fs:0x0, %rax\n\t\t0000000000000056:  R_X86_64_TPOFF32\ttls_var\n      5a:\tmovq\t%gs:0x10, %rdx\n      62:\tcallq\t0x0 <__tls_get_addr>\n      67:\tcallq\t0x0 <_tlv_get_addr>\n      6c:\tmovq\t(%rip), %rdi\n\t\t000000000000006f:  X86_64_RELOC_TLV\t_mtls\n      73:\tretq\n"
-    let st_rows = profile_scan_disasm(x64_att, ProfDisasmKind.Objdump, ProfArch.X86_64, "")
+    let st_rows = profile_scan_disasm(x64_att, ProfDisasmKind.Objdump, .Some(compiler.TargetArch.X86_64), "")
     assert st_rows.len() == 1u64
     let f = st_rows[0u64]
     assert f.fn_name == "app.x64_hot"
@@ -337,23 +342,23 @@ test "profile static: parses x86-64 AT&T and Intel disassembly without false pos
 
     // Intel syntax: 1-op mul, 2-op imul, memory xchg, fs:[0], call, div.
     let x64_intel = "0000000000000000 <intel_fn>:\n  0:\tmul\trcx\n  3:\timul\trax, rdi\n  7:\txchg\tdword ptr [rdi], eax\n  9:\tmov\trax, qword ptr fs:[0]\n  12:\tcall\t0x0 <__blood_trap_bounds_check>\n  17:\tdiv\trbx\n  1a:\tret\n"
-    let in_rows = profile_scan_disasm(x64_intel, ProfDisasmKind.Objdump, ProfArch.X86_64, "")
+    let in_rows = profile_scan_disasm(x64_intel, ProfDisasmKind.Objdump, .Some(compiler.TargetArch.X86_64), "")
     assert in_rows.len() == 1u64
     let g = in_rows[0u64]
     assert g.magic_divs == 1u64 && g.acquire_lock == 1u64 && g.tls_ops == 1u64 && g.trap_calls == 1u64 && g.hw_divs == 1u64
 }
 
 test "profile static: census aggregates, deduplicates, sorts, respects --limit, fits <=40 lines, and round-trips JSON" {
-    let mac = pstat_test_tinfo("aarch64-apple-darwin", ProfArch.Aarch64, true, false, false, false)
-    let gen_arm = pstat_test_tinfo("aarch64-unknown-linux-gnu", ProfArch.Aarch64, false, true, false, false)
-    let lin = pstat_test_tinfo("x86_64-unknown-linux-gnu", ProfArch.X86_64, false, true, false, true)
-    let wasm = pstat_test_tinfo("wasm32-unknown-unknown", ProfArch.Other, false, false, true, false)
+    let mac = pstat_test_tinfo("aarch64-apple-darwin", .Some(compiler.TargetArch.Aarch64), true, false, false, false)
+    let gen_arm = pstat_test_tinfo("aarch64-unknown-linux-gnu", .Some(compiler.TargetArch.Aarch64), false, true, false, false)
+    let lin = pstat_test_tinfo("x86_64-unknown-linux-gnu", .Some(compiler.TargetArch.X86_64), false, true, false, true)
+    let wasm = pstat_test_tinfo("wasm32-unknown-unknown", .Some(.Wasm32), false, false, true, false)
 
-    let (l_mac, lbl_mac) = prof_static_l1i_estimate(ProfArch.Aarch64, true)
+    let (l_mac, lbl_mac) = pstat_test_l1i(.Some(.Aarch64), true)
     assert l_mac == 131_072u64 && lbl_mac.contains("(est") && lbl_mac.contains("192 KiB P")
-    assert prof_static_l1i_estimate(ProfArch.Aarch64, false).0 == 65_536u64
-    assert prof_static_l1i_estimate(ProfArch.X86_64, false).0 == 32_768u64
-    assert prof_static_l1i_estimate(ProfArch.Other, false).0 == 0u64
+    assert pstat_test_l1i(.Some(.Aarch64), false).0 == 65_536u64
+    assert pstat_test_l1i(.Some(.X86_64), false).0 == 32_768u64
+    assert pstat_test_l1i(.None, false).0 == 0u64
 
     // Empty input.
     let empty_hot: Vec<ProfileHotFn> = []
@@ -436,7 +441,7 @@ test "profile static: otool x86-64 operand-offset TLV, non-TLV TLVP symbol, ARM6
     // `_my_TLVP_helper` carries BRANCH (and inline symbol name) — must NOT increment tls_ops;
     // tail instruction at 0x2b has a BRANCH trap relocation at 0x2c flushed at EOF.
     let x64_ot = "/tmp/m.o:\nRelocation information (__TEXT,__text) 4 entries\naddress  pcrel length extern type    scattered symbolnum/value\n0000002c True  long   True   BRANCH  False     ___blood_trap_bounds_check\n00000025 True  long   True   TLV     False     _tls_x\n00000014 True  long   True   BRANCH  False     _my_TLVP_helper\n00000004 False ?( 3)  False  UNSIGND False     1 (__TEXT,__text)\n(__TEXT,__text) section\n_f:\n0000000000000000\tpushq\t%rbp\n0000000000000013\tcallq\t_my_TLVP_helper\n0000000000000022\tmovq\t_tls_x(%rip), %rdi\n0000000000000029\tnop\n000000000000002b\tjmp\t0x2b\n"
-    let xr = profile_scan_disasm(x64_ot, ProfDisasmKind.Otool, ProfArch.X86_64, "")
+    let xr = profile_scan_disasm(x64_ot, ProfDisasmKind.Otool, .Some(compiler.TargetArch.X86_64), "")
     assert xr.len() == 1u64
     assert xr[0u64].fn_name == "_f"
     assert xr[0u64].tls_ops == 1u64
@@ -444,25 +449,25 @@ test "profile static: otool x86-64 operand-offset TLV, non-TLV TLVP symbol, ARM6
 
     // Packed x86-64 functions: `_a`'s final 1-byte `retq` at 0x10 must NOT steal `_b`'s reloc at 0x12.
     let packed = "/tmp/p.o:\nRelocation information (__TEXT,__text) 1 entries\naddress  pcrel length extern type    scattered symbolnum/value\n00000012 True  long   True   BRANCH  False     ___blood_trap_overflow\n(__TEXT,__text) section\n_a:\n0000000000000010\tretq\n_b:\n0000000000000011\tjmp\t0x11\n"
-    let pr = profile_scan_disasm(packed, ProfDisasmKind.Otool, ProfArch.X86_64, "")
+    let pr = profile_scan_disasm(packed, ProfDisasmKind.Otool, .Some(compiler.TargetArch.X86_64), "")
     assert pr.len() == 2u64
     assert pr[0u64].fn_name == "_a" && pr[0u64].trap_calls == 0u64
     assert pr[1u64].fn_name == "_b" && pr[1u64].trap_calls == 1u64
 
     // Non-TLV UNSIGNED reloc against `_my_TLVP_helper` on ARM64 -> 0, exact-address TLVPPAGE21 -> 1.
     let arm_ot = "/tmp/a.o:\nRelocation information (__TEXT,__text) 3 entries\naddress  pcrel length extern type    scattered symbolnum/value\n00000008 False long   True   TLVPPAGE21 False  _tls_a\n00000004 True  long   True   UNSIGNED False    _my_TLVP_helper\n00000000 True  long   True   TLVLDPOFFalse     _tls_a\n(__TEXT,__text) section\n_arm:\n0000000000000000\tldr\tx0, [x0]\n0000000000000004\tbl\t_my_TLVP_helper\n0000000000000008\tadrp\tx0, 0 ; 0x0\n"
-    let ar = profile_scan_disasm(arm_ot, ProfDisasmKind.Otool, ProfArch.Aarch64, "")
+    let ar = profile_scan_disasm(arm_ot, ProfDisasmKind.Otool, .Some(compiler.TargetArch.Aarch64), "")
     assert ar.len() == 1u64 && ar[0u64].tls_ops == 1u64
 
     // Extreme-address final instruction at 0xfffffffffffffffe flushes without overflow.
     let hi_ot = "/tmp/h.o:\nRelocation information (__TEXT,__text) 1 entries\naddress  pcrel length extern type    scattered symbolnum/value\nffffffffffffffff True long True TLV False _tls_hi\n(__TEXT,__text) section\n_hi:\nfffffffffffffffe\tmovq\t(%rip), %rdi\n"
-    let hr = profile_scan_disasm(hi_ot, ProfDisasmKind.Otool, ProfArch.X86_64, "")
+    let hr = profile_scan_disasm(hi_ot, ProfDisasmKind.Otool, .Some(compiler.TargetArch.X86_64), "")
     assert hr.len() == 1u64 && hr[0u64].size_bytes == 4u64 && hr[0u64].tls_ops == 1u64
 
     // Consecutive Mach-O ARM64 labels after a pending instruction defer flush until the next
     // instruction address arrives, so `_a` keeps 0x0 and `_c` keeps 0x4 (not swallowed by `_a`).
     let alias_arm = "/tmp/alias.o:\nRelocation information (__TEXT,__text) 2 entries\naddress  pcrel length extern type    scattered symbolnum/value\n00000000 True  long   True   BR26    False     ___blood_trap_bounds_check\n00000004 True  long   True   BR26    False     ___blood_trap_overflow\n(__TEXT,__text) section\n_a:\n0000000000000000\tbl\t0x0\n_b:\n_c:\n0000000000000004\tbl\t0x4\n"
-    let alr = profile_scan_disasm(alias_arm, ProfDisasmKind.Otool, ProfArch.Aarch64, "")
+    let alr = profile_scan_disasm(alias_arm, ProfDisasmKind.Otool, .Some(compiler.TargetArch.Aarch64), "")
     assert alr.len() == 3u64
     assert alr[0u64].fn_name == "_a" && alr[0u64].insns == 1u64 && alr[0u64].trap_calls == 1u64
     assert alr[1u64].fn_name == "_b" && alr[1u64].insns == 0u64 && alr[1u64].trap_calls == 0u64
@@ -471,7 +476,7 @@ test "profile static: otool x86-64 operand-offset TLV, non-TLV TLVP symbol, ARM6
     // Section-end flush uses max_span - 1: ARM64 (4 - 1 = 3) does not absorb pending_addr + 4,
     // and trailing consecutive labels flush cleanly at section end without leaking across sections.
     let arm_end = "/tmp/ae.o:\nRelocation information (__TEXT,__text) 1 entries\naddress  pcrel length extern type    scattered symbolnum/value\n00000004 True  long   True   BR26    False     ___blood_trap_bounds_check\n(__TEXT,__text) section\n_tail:\n0000000000000000\tbl\t0x0\n_empty1:\n_empty2:\n(__TEXT,__stubs) section\n0000000000000004\tbl\t0x4\n"
-    let aer = profile_scan_disasm(arm_end, ProfDisasmKind.Otool, ProfArch.Aarch64, "")
+    let aer = profile_scan_disasm(arm_end, ProfDisasmKind.Otool, .Some(compiler.TargetArch.Aarch64), "")
     assert aer.len() == 3u64
     assert aer[0u64].fn_name == "_tail" && aer[0u64].insns == 1u64 && aer[0u64].trap_calls == 0u64
     assert aer[1u64].fn_name == "_empty1" && aer[1u64].insns == 0u64 && aer[1u64].trap_calls == 0u64
@@ -480,11 +485,11 @@ test "profile static: otool x86-64 operand-offset TLV, non-TLV TLVP symbol, ARM6
     // x86-64 section-end flush uses max_span - 1 = 14: pending_addr + 15 (0x1f) is NOT absorbed,
     // while pending_addr + 14 (0x1e) IS absorbed.
     let x64_end_out = "/tmp/xo.o:\nRelocation information (__TEXT,__text) 1 entries\naddress  pcrel length extern type    scattered symbolnum/value\n0000001f True  long   True   BRANCH  False     ___blood_trap_overflow\n(__TEXT,__text) section\n_xout:\n0000000000000010\tjmp\t0x10\n"
-    let xor = profile_scan_disasm(x64_end_out, ProfDisasmKind.Otool, ProfArch.X86_64, "")
+    let xor = profile_scan_disasm(x64_end_out, ProfDisasmKind.Otool, .Some(compiler.TargetArch.X86_64), "")
     assert xor.len() == 1u64 && xor[0u64].trap_calls == 0u64
 
     let x64_end_in = "/tmp/xi.o:\nRelocation information (__TEXT,__text) 1 entries\naddress  pcrel length extern type    scattered symbolnum/value\n0000001e True  long   True   BRANCH  False     ___blood_trap_overflow\n(__TEXT,__text) section\n_xin:\n0000000000000010\tjmp\t0x10\n"
-    let xir = profile_scan_disasm(x64_end_in, ProfDisasmKind.Otool, ProfArch.X86_64, "")
+    let xir = profile_scan_disasm(x64_end_in, ProfDisasmKind.Otool, .Some(compiler.TargetArch.X86_64), "")
     assert xir.len() == 1u64 && xir[0u64].trap_calls == 1u64
 }
 
@@ -492,20 +497,20 @@ test "profile static: cross-target L1I uses target is_apple, rejects Linux objdu
     // Cross-target non-Apple aarch64 uses 64 KiB (est) even when rendered with host cpu="apple-arm64".
     let lin_arm = prof_static_target_info("aarch64-unknown-linux-gnu")
     assert !lin_arm.is_apple && lin_arm.is_elf
-    assert prof_static_l1i_estimate(lin_arm.arch, lin_arm.is_apple) == (65_536u64, "64 KiB (est)")
+    assert pstat_test_l1i(lin_arm.arch, lin_arm.is_apple) == (65_536u64, "64 KiB (est)")
     let win_arm = prof_static_target_info("aarch64-pc-windows-msvc")
     assert !win_arm.is_apple && !win_arm.is_elf
-    assert prof_static_l1i_estimate(win_arm.arch, win_arm.is_apple) == (65_536u64, "64 KiB (est)")
+    assert pstat_test_l1i(win_arm.arch, win_arm.is_apple) == (65_536u64, "64 KiB (est)")
     let mac_arm = prof_static_target_info("aarch64-apple-darwin")
     assert mac_arm.is_apple && !mac_arm.is_elf
-    assert prof_static_l1i_estimate(mac_arm.arch, mac_arm.is_apple).0 == 131_072u64
+    assert pstat_test_l1i(mac_arm.arch, mac_arm.is_apple).0 == 131_072u64
     let bad_triples = [
         "riscv64-unknown-linux-gnu", "aarch64-unknown-freebsd",
         "wasm32-apple-unknown", "arm64-apple-macosx13.0",
     ]
     for bad in bad_triples {
         let i = prof_static_target_info(bad)
-        assert i.arch is .Other
+        assert i.arch is .None
         assert !(i.is_apple || i.is_elf || i.is_wasm || i.matches_host_arch)
     }
     let empty_hot: Vec<ProfileHotFn> = []
@@ -516,10 +521,10 @@ test "profile static: cross-target L1I uses target is_apple, rejects Linux objdu
 
     // Extreme addresses saturate at std.u64.MAX and leading '+' is ignored as non-address.
     let ext_od = "0000000000000000 <ext_fn>:\n0:\tnop\n+10:\tnop\nfffffffffffffffc:\tnop\nfffffffffffffffe:\tret\n"
-    let ext_st = profile_scan_disasm(ext_od, ProfDisasmKind.Objdump, ProfArch.Aarch64, "")
+    let ext_st = profile_scan_disasm(ext_od, ProfDisasmKind.Objdump, .Some(compiler.TargetArch.Aarch64), "")
     assert ext_st.len() == 1u64 && ext_st[0u64].insns == 3u64 && ext_st[0u64].size_bytes == std.u64.MAX
     let ext_ot = "_ext_ot:\n0000000000000000\tnop\n+0000000000000010\tnop\nfffffffffffffffe\tret\n"
-    let ext_ot_st = profile_scan_disasm(ext_ot, ProfDisasmKind.Otool, ProfArch.Aarch64, "")
+    let ext_ot_st = profile_scan_disasm(ext_ot, ProfDisasmKind.Otool, .Some(compiler.TargetArch.Aarch64), "")
     assert ext_ot_st.len() == 1u64 && ext_ot_st[0u64].insns == 2u64 && ext_ot_st[0u64].size_bytes == std.u64.MAX
 
     // Summed size_bytes past std.u64.MAX saturates cleanly on both hot_list and disasm-only paths.
@@ -559,15 +564,15 @@ test "profile static: cross-target L1I uses target is_apple, rejects Linux objdu
 
     // Format-header arch detection inspects only text after the last "file format " token so
     // directory/file names containing arch substrings or "file format " cannot misclassify.
-    assert pstat_detect_format_arch("/Users/dev/arm64-worktree/foo.o:\tfile format elf64-x86-64", ProfArch.Other) is ProfArch.X86_64
-    assert pstat_detect_format_arch("/tmp/aarch64/x.o: file format wasm", ProfArch.Aarch64) is ProfArch.Other
-    assert pstat_detect_format_arch("/tmp/x86-64/y.o: file format mach-o arm64", ProfArch.X86_64) is ProfArch.Aarch64
-    assert pstat_detect_format_arch("/tmp/arm64/z.o: file format coff-x86-64", ProfArch.Other) is ProfArch.X86_64
-    assert pstat_detect_format_arch("my file format arm64.o: file format elf64-x86-64", ProfArch.Other) is ProfArch.X86_64
-    assert pstat_detect_format_arch("/tmp/arm64/no-header.o", ProfArch.X86_64) is ProfArch.X86_64
-    assert pstat_detect_format_arch("/tmp/arm64/empty.o: file format ", ProfArch.X86_64) is ProfArch.X86_64
+    assert pstat_detect_format_arch("/Users/dev/arm64-worktree/foo.o:\tfile format elf64-x86-64", .None) is .Some(compiler.TargetArch.X86_64)
+    assert pstat_detect_format_arch("/tmp/aarch64/x.o: file format wasm", .Some(compiler.TargetArch.Aarch64)) is .Some(.Wasm32)
+    assert pstat_detect_format_arch("/tmp/x86-64/y.o: file format mach-o arm64", .Some(compiler.TargetArch.X86_64)) is .Some(compiler.TargetArch.Aarch64)
+    assert pstat_detect_format_arch("/tmp/arm64/z.o: file format coff-x86-64", .None) is .Some(compiler.TargetArch.X86_64)
+    assert pstat_detect_format_arch("my file format arm64.o: file format elf64-x86-64", .None) is .Some(compiler.TargetArch.X86_64)
+    assert pstat_detect_format_arch("/tmp/arm64/no-header.o", .Some(compiler.TargetArch.X86_64)) is .Some(compiler.TargetArch.X86_64)
+    assert pstat_detect_format_arch("/tmp/arm64/empty.o: file format ", .Some(compiler.TargetArch.X86_64)) is .Some(compiler.TargetArch.X86_64)
     let arm_path_x64 = "/Users/dev/arm64-worktree/foo.o:\tfile format elf64-x86-64\n0000000000000000 <f>:\n  0:\tmulq\t%rcx\n"
-    let apx = profile_scan_disasm(arm_path_x64, ProfDisasmKind.Objdump, ProfArch.Other, "")
+    let apx = profile_scan_disasm(arm_path_x64, ProfDisasmKind.Objdump, .None, "")
     assert apx.len() == 1u64 && apx[0u64].magic_divs == 1u64
 
     // Mach-O runtime helper `___blood_helper` joins with `hot_keys` `"raw:__blood_helper"`.
@@ -604,24 +609,13 @@ test "profile static: cross-target L1I uses target is_apple, rejects Linux objdu
         std.os.mkdir_all(empty.clone())?
         pstat_test_write_script("$bin/objdump", "#!/bin/sh\n", true)?
         let probe = blood.drive_core.HostToolProbe { os: 0u8, path_env: bin, extra_llvm_dirs: Option.Some([empty.clone()]), linux_usr_bin: empty }
-        let win_x64 = pstat_test_tinfo("x86_64-pc-windows-msvc", ProfArch.X86_64, false, false, false, true)
-        let lin_x64 = pstat_test_tinfo("x86_64-unknown-linux-gnu", ProfArch.X86_64, false, true, false, true)
+        let win_x64 = pstat_test_tinfo("x86_64-pc-windows-msvc", .Some(compiler.TargetArch.X86_64), false, false, false, true)
+        let lin_x64 = pstat_test_tinfo("x86_64-unknown-linux-gnu", .Some(compiler.TargetArch.X86_64), false, true, false, true)
         assert prof_find_disasm_tool_with(win_x64, probe) is Option.None
         assert prof_find_disasm_tool_with(lin_x64, probe) is Option.Some
         let w_win = prof_static_missing_tool_warning(0u8, win_x64)
         assert !w_win.contains("tried llvm-objdump, objdump") && w_win.contains("x86_64-pc-windows-msvc")
     }
-}
-
-test "profile: android NDK resolve prefers BLOOD_CC over NDK clang and ignores non-Android" {
-    let android = blood.drive_core.ANDROID_ARM64
-    let linux = blood.drive_core.LINUX_X64
-    assert profile_resolve_android_cc(android, "", Option<str>.None) == .Err(blood.drive_core.android_ndk_missing_message())
-    assert profile_resolve_android_cc(android, "/usr/bin/clang", Option<str>.None) == .Ok(Option.Some("/usr/bin/clang"))
-    assert profile_resolve_android_cc(android, "", Option.Some("/ndk/clang")) == .Ok(Option.Some("/ndk/clang"))
-    assert profile_resolve_android_cc(android, "/usr/bin/clang", Option.Some("/ndk/clang")) == .Ok(Option.Some("/usr/bin/clang"))
-    assert profile_resolve_android_cc(linux, "", Option<str>.None) == .Ok(Option<str>.None)
-    assert profile_resolve_android_cc(linux, "/usr/bin/clang", Option.Some("/ndk/clang")) == .Ok(Option<str>.None)
 }
 
 test "profile static: selects --macho for Mach-O targets and parses llvm-objdump --macho offset-0 output" {
@@ -653,7 +647,7 @@ test "profile static: selects --macho for Mach-O targets and parses llvm-objdump
     let main_hex = "27ceddc05db52eea5377516ef76e19c1"
     let raw_hex = "426aa4ff6c13dcec0e2366cad3edc401"
     let arm_macho = "/tmp/a.o:\n(__TEXT,__text) section\n_blood$$r4_app.main$$${main_hex}:\n       0:\tsub\tsp, sp, #0x10\n       4:\tcbz\tx0, 0xc\n       8:\tbl\t___blood_trap_bounds\n       c:\tadrp\tx0, _tls_x@TLVPPAGE\n      10:\tldr\tx0, [x0, _tls_x@TLVPPAGEOFF]\n       :\tnop\n      0::\tnop\n      14:\tret\n_blood$$std.ffi.Ptr.raw$$${raw_hex}:\n      18:\tret\nRelocation information (__TEXT,__text) 3 entries\naddress  pcrel length extern type    scattered symbolnum/value\n00000010 False long   True   TLVLDPOFFalse     _tls_x\n0000000c True  long   True   TLVLDP  False     _tls_x\n00000008 True  long   True   BR26    False     ___blood_trap_bounds\n/tmp/empty.o:\n(__TEXT,__text) section\n/tmp/c.o:\n(__TEXT,__text) section\n_unsym:\n       0:\tbl\t0x0\nRelocation information (__TEXT,__text) 1 entries\naddress  pcrel length extern type    scattered symbolnum/value\n00000000 True  long   True   BR26    False     ___blood_trap_div_zero\nRelocation information (__TEXT,__const) 1 entries\naddress  pcrel length extern type    scattered symbolnum/value\n00000000 False ?( 3)  True   UNSIGND False     _other\n/tmp/b.o:\n(__TEXT,__text) section\n_main:\n       0:\tbl\t0x0\n       4:\tret\nRelocation information (__TEXT,__const) 1 entries\naddress  pcrel length extern type    scattered symbolnum/value\n00000000 False ?( 3)  True   UNSIGND False     ___blood_trap_other\n"
-    let arm_rows = profile_scan_disasm(arm_macho, .Otool, .Aarch64, "")
+    let arm_rows = profile_scan_disasm(arm_macho, .Otool, .Some(.Aarch64), "")
     let want_arm: Vec<(str, u64, u64, u64, u64, u64)> = [
         ("r4_app.main", 6, 1, 1, 1, 1),
         ("std.ffi.Ptr.raw", 1, 0, 0, 0, 0),
@@ -686,14 +680,14 @@ test "profile static: selects --macho for Mach-O targets and parses llvm-objdump
     // x86-64 Mach-O: trailing TLV reloc counts once; zero-displacement operands symbolized with
     // offset-0 trap, TLS-helper, or SIMD-named symbols do not inflate those counters.
     let x64_macho = "/tmp/x.o:\n(__TEXT,__text) section\n___blood_trap_foo:\n       0:\tud2\n_use_tls:\n      10:\tmovq\t_tls_x(%rip), %rdi\n      17:\tcallq\t*___blood_trap_foo(%rdi)\n      19:\tjmp\t0x19\nRelocation information (__TEXT,__text) 2 entries\naddress  pcrel length extern type    scattered symbolnum/value\n0000001a True  long   True   BRANCH  False     ___blood_trap_bounds\n00000013 True  long   True   TLV     False     _tls_x"
-    let x64_rows = profile_scan_disasm(x64_macho, .Otool, .X86_64, "")
+    let x64_rows = profile_scan_disasm(x64_macho, .Otool, .Some(.X86_64), "")
     assert x64_rows.len() == 2
     assert x64_rows[0].trap_insns == 1
     assert x64_rows[1].fn_name == "_use_tls"
     assert (x64_rows[1].insns, x64_rows[1].calls, x64_rows[1].trap_calls, x64_rows[1].tls_ops) == (3, 2, 1, 1)
 
     let simd_macho = "/tmp/s.o:\n(__TEXT,__text) section\n_zmm_ymm_xmm_vmovmskps_tlv_get_addr:\n       0:\tmovq\t_zmm_ymm_xmm_vmovmskps_tlv_get_addr(%rdi), %rsi\n       3:\tmovl\t$$_zmm_ymm_xmm_vmovmskps_tlv_get_addr, %eax\n       8:\tcallq\t*_zmm_ymm_xmm_vmovmskps_tlv_get_addr(%rdi)\n       a:\tmovq\tkfoo(%rdi), %rsi\n       d:\tmovq\tk1(%rdi), %rsi\n      10:\tretq\n_sse:\n      11:\tvaddps\t%xmm0, %xmm1, %xmm2\n_wide:\n      15:\tvaddps\t%ymm0, %ymm1, %ymm2\n      19:\tvaddps\t%zmm0, %zmm1, %zmm2\n      1f:\tvmovmskps\t%ymm0, %eax\n      23:\tkmovq\t%k1, %rax\n      28:\tkmovd\t%k0, %eax\n      2c:\tkmovb\t%k2, kfoo(%rdi)\n      30:\tkmovq\t%rax, %k1\n      35:\tvpaddq\t%zmm0, %zmm1, %zmm2 {%k1}\n      3b:\tvpmovm2d\t%k1, %zmm0\n"
-    let simd_rows = profile_scan_disasm(simd_macho, .Otool, .X86_64, "")
+    let simd_rows = profile_scan_disasm(simd_macho, .Otool, .Some(.X86_64), "")
     assert simd_rows.len() == 3
     assert simd_rows[0].tls_ops == 0
     let want_simd: Vec<(u8, u64, u64, u64)> = [(1, 0, 0, 0), (16, 0, 0, 0), (64, 2, 3, 1)]
@@ -703,17 +697,17 @@ test "profile static: selects --macho for Mach-O targets and parses llvm-objdump
         assert (r.vec_bytes, r.avx2_ops, r.zmm_ops, r.vmovmskps_ops) == want_simd[i]
         assert r.k_mask_ops == want_km[i]
     }
-    let intel_k = profile_scan_disasm("0000000000000000 <ik>:\n  0:\tvpmovd2m\tk1, zmm0\n  6:\tmovq\tkfoo(%rdi), %rsi\n  9:\tmovq\tk1(%rdi), %rsi\n", .Objdump, .X86_64, "")
+    let intel_k = profile_scan_disasm("0000000000000000 <ik>:\n  0:\tvpmovd2m\tk1, zmm0\n  6:\tmovq\tkfoo(%rdi), %rsi\n  9:\tmovq\tk1(%rdi), %rsi\n", .Objdump, .Some(.X86_64), "")
     assert intel_k.len() == 1
     assert intel_k[0].k_mask_ops == 1
 
     // Inline comments (such as `llvm-objdump --macho` `literal pool for:` strings) do not bump SIMD,
     // k-mask, or TLS counters on scalar instructions (scalar `vec_bytes` stays 1).
     let lit = "\"@TLVPPAGE @TLVP :tlsdesc: %zmm0 %ymm0 %xmm0 {%k1}, %k2 vmovmskps\""
-    let lit_cases: Vec<(str, ProfDisasmKind, ProfArch)> = [
-        ("/tmp/l.o:\n(__TEXT,__text) section\n_f:\n       0:\tleaq\t0x2(%rip), %rax ## literal pool for: $lit\n       7:\tretq\n", .Otool, .X86_64),
-        ("(__TEXT,__text) section\n_f:\n10000037c:\tadd\tx0, x0, #0x38c ; literal pool for: $lit\n100000380:\tret\n", .Otool, .Aarch64),
-        ("0000000000000000 <f>:\n  0:\tleaq\t0x2(%rip), %rax # $lit\n  7:\tretq\n", .Objdump, .X86_64),
+    let lit_cases: Vec<(str, ProfDisasmKind, Option<compiler.TargetArch>)> = [
+        ("/tmp/l.o:\n(__TEXT,__text) section\n_f:\n       0:\tleaq\t0x2(%rip), %rax ## literal pool for: $lit\n       7:\tretq\n", .Otool, .Some(.X86_64)),
+        ("(__TEXT,__text) section\n_f:\n10000037c:\tadd\tx0, x0, #0x38c ; literal pool for: $lit\n100000380:\tret\n", .Otool, .Some(.Aarch64)),
+        ("0000000000000000 <f>:\n  0:\tleaq\t0x2(%rip), %rax # $lit\n  7:\tretq\n", .Objdump, .Some(.X86_64)),
     ]
     for (dump, kind, arch) in lit_cases {
         let lrows = profile_scan_disasm(dump, kind, arch, "")
@@ -734,7 +728,7 @@ test "profile static: selects --macho for Mach-O targets and parses llvm-objdump
         "/tmp/a.o:\n$rel_plain(__TEXT,__text) section\n_f1:\n0000000000000000\tbl\t0x0\n/tmp/b.o:\n$rel_trap(__TEXT,__text) section\n_f2:\n0000000000000000\tbl\t0x0\n",
     ]
     for dump in reset_cases {
-        let hrows = profile_scan_disasm(dump, .Otool, .Aarch64, "")
+        let hrows = profile_scan_disasm(dump, .Otool, .Some(.Aarch64), "")
         assert hrows.len() == 2
         assert (hrows[0].trap_calls, hrows[1].trap_calls) == (0, 1)
     }
@@ -742,7 +736,7 @@ test "profile static: selects --macho for Mach-O targets and parses llvm-objdump
     // ELF and COFF standard `llvm-objdump -d --no-show-raw-insn -r` parsing stays unchanged.
     for (fmt, reloc) in [("elf64-x86-64", "R_X86_64_PLT32\t__blood_trap_bounds-0x4"), ("coff-x86-64", "IMAGE_REL_AMD64_REL32\t__blood_trap_bounds")] {
         let dump = "/tmp/t.o:\tfile format $fmt\n\nDisassembly of section .text:\n\n0000000000000000 <first_fn>:\n       0:\tcallq\t0x5 <first_fn+0x5>\n\t\t0000000000000001:  $reloc\n       5:\tretq\n"
-        let rows = profile_scan_disasm(dump, .Objdump, .X86_64, "")
+        let rows = profile_scan_disasm(dump, .Objdump, .Some(.X86_64), "")
         assert rows.len() == 1
         assert (rows[0].fn_name.clone(), rows[0].insns, rows[0].calls, rows[0].trap_calls) == ("first_fn", 2, 1, 1)
     }

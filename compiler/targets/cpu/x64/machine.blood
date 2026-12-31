@@ -1,0 +1,322 @@
+/// What Blood's own code generator writes for x86-64, with the System V calling convention.
+namespace compiler
+
+pub fn x64_frame() -> FrameRules {
+    FrameRules { saved_integers: 0x001f, saved_floats: 0, largest: 1048576, record_by_address: x64_record_by_address }
+}
+
+/// `NativeCode.fn_sig` refuses a direct call of an exported function.
+priv fn x64_record_by_address(_m: BirModule, mut _memo: AbiMemo, _ty: u32) -> bool { true }
+
+pub const X64_CALLS: CallRules = CallRules {
+    integer_args: 6, result_address: .None, results: [.Acc, .A2, .A3, .A3], float_scratch: .A1,
+    packs_stack_args: false,
+    // LLVM's fastcc widens `<2 x float>` to `v4f32`, which takes 16 bytes.
+    float_pair_bytes: 16,
+    variadics_on_stack: false, copies_records: true, clears_empty_result: true, names_other_modules: true,
+    matches_llvm_calls: true,
+}
+
+pub fn x64_machine(move system: MachineSystem) -> Machine {
+    Machine {
+        name: "x64", result: .Acc,
+        moves: MoveHooks {
+            imm: x64m_imm, copy: x64m_copy, address: x64m_address, load: x64m_load, store: x64m_store,
+            clear_word: x64m_clear_word,
+            load_scalar: x64m_load_scalar, copy_if: x64m_copy_if,
+        },
+        arithmetic: ArithmeticHooks {
+            add: x64m_add, sub: x64m_sub, multiply: x64m_multiply, and_bits: x64m_and, or_bits: x64m_or,
+            xor_bits: x64m_xor, shift_left: x64m_shift_left, shift_right: x64m_shift_right,
+        },
+        flow: FlowHooks {
+            jump: x64m_jump, branch: x64m_branch, branch_if_zero: x64m_branch_if_zero, compare: x64m_compare,
+            compare_small: x64m_compare_small, compare_zero: x64m_compare_zero, set_if: x64m_set_if,
+        },
+        narrow: NarrowHooks {
+            mask: x64m_mask, canon: x64m_canon, count_bits: x64m_count_bits, rotate: x64m_rotate,
+            rotate_word: x64m_rotate_word, swap_word: x64m_swap_word, swap_bytes: x64m_swap_bytes,
+        },
+        wide: WideHooks {
+            negate: x64m_negate, invert: x64m_invert, shift: x64m_shift, divide: x64m_divide,
+            multiply_high: x64m_multiply_high, multiply_checked: x64m_multiply_checked, multiply_size: x64m_multiply_size,
+        },
+        float_moves: FloatMoveHooks {
+            copy: x64m_float_copy, load: x64m_float_load, store: x64m_float_store,
+            from_bits: x64m_float_from_bits, to_bits: x64m_float_to_bits,
+        },
+        floats: FloatHooks {
+            branch_swaps_less: true, branch: x64m_float_branch, compare: x64m_float_compare,
+            arithmetic: x64m_float_arithmetic, square_root: x64m_square_root, round: .None, negate: x64m_float_negate,
+        },
+        float_casts: FloatCastHooks {
+            from_int: x64m_from_int, to_int: x64m_to_int, resize: x64m_float_resize, add_bits: x64m_add_bits,
+        },
+        atomics: AtomicHooks {
+            load: x64m_atomic_load, store: x64m_atomic_store, update: x64m_atomic_update, expected: .Acc,
+            compare_exchange: x64m_compare_exchange, fence: x64m_fence, pause: x64m_pause,
+        },
+        frame: x64_frame(), calls: X64_CALLS,
+        call_code: CallHooks {
+            enter: x64m_enter, leave: x64m_leave, release: x64m_release, direct: x64m_direct,
+            through_frame: x64m_through_frame, through_ptr: x64m_through_ptr, c_record: x64m_c_record,
+            before_c_call: x64m_before_c_call, c_bool: x64m_c_bool, store_vector: .Some(x64m_store_vector),
+            check_export: .None,
+        },
+        symbols: SymbolHooks {
+            runtime_prefix: "__blood_", lists_externals: false, call: x64m_call, call_c: x64m_call_c,
+            import_c: x64m_call_c, c_address: x64m_c_address, address: x64m_symbol_address,
+            global_address: x64m_global_address, find: x64m_find, name_function: x64m_name_function,
+            jump_stub: .None,
+        },
+        data: DataHooks {
+            constant: x64m_constant, trap: x64m_trap, empty_storage: x64m_empty_storage, wipes_in_release: true,
+            image: x64m_image,
+        },
+        system,
+    }
+}
+
+priv fn F.x(f: F) -> Xmm { match f { .Work(i) | .Lane(i) | .Saved(i) => native_xmm(i) } }
+
+priv fn x64m_imm(mut c: NativeCode, d: G, n: u64) { mov_ri64(mut c.code, d.x(), n) }
+priv fn x64m_copy(mut c: NativeCode, d: G, s: G) { mov_rr(mut c.code, d.x(), s.x()) }
+priv fn x64m_address(mut c: NativeCode, d: G, base: G, off: i32) { lea(mut c.code, d.x(), mem_operand(base.x(), off)) }
+priv fn x64m_load(mut c: NativeCode, d: G, base: G, at: i32, size: u64) { x64_load_sized(mut c.code, d.x(), base.x(), at, size) }
+priv fn x64m_store(mut c: NativeCode, base: G, at: i32, s: G, size: u64) { x64_store_sized(mut c.code, base.x(), at, s.x(), size) }
+priv fn x64m_load_scalar(mut c: NativeCode, d: G, base: G, at: i32, size: u64, ty: BirScalar) {
+    c.read(d, base, at, size)
+    c.canon(d, ty)
+}
+priv fn x64m_copy_if(mut c: NativeCode, cond: When, d: G, s: G) { cmovcc(mut c.code, cond.x(), d.x(), s.x()) }
+
+priv fn x64m_add(mut c: NativeCode, d: G, s: G) { add_rr(mut c.code, d.x(), s.x()) }
+priv fn x64m_sub(mut c: NativeCode, d: G, s: G) { sub_rr(mut c.code, d.x(), s.x()) }
+priv fn x64m_multiply(mut c: NativeCode, d: G, s: G) { imul_rr(mut c.code, d.x(), s.x()) }
+priv fn x64m_and(mut c: NativeCode, d: G, s: G) { and_rr(mut c.code, d.x(), s.x()) }
+priv fn x64m_or(mut c: NativeCode, d: G, s: G) { or_rr(mut c.code, d.x(), s.x()) }
+priv fn x64m_xor(mut c: NativeCode, d: G, s: G) { xor_rr(mut c.code, d.x(), s.x()) }
+priv fn x64m_shift_left(mut c: NativeCode, r: G, bits: u32) { shift_imm(mut c.code, .Shl, r.x(), bits.to_u8()) }
+priv fn x64m_shift_right(mut c: NativeCode, d: G, s: G, bits: u32) {
+    c.mov(d, s)
+    shift_imm(mut c.code, .Shr, d.x(), bits.to_u8())
+}
+
+priv fn x64m_jump(mut c: NativeCode, l: Label) { jmp(mut c.code, l) }
+priv fn x64m_branch(mut c: NativeCode, cond: When, l: Label) { jcc(mut c.code, cond.x(), l) }
+priv fn x64m_branch_if_zero(mut c: NativeCode, r: G, l: Label) {
+    c.zero_flags(r)
+    c.branch(.Eq, l)
+}
+priv fn x64m_compare(mut c: NativeCode, l: G, r: G) { cmp_rr(mut c.code, l.x(), r.x()) }
+priv fn x64m_compare_small(mut c: NativeCode, l: G, n: u32) { cmp_ri(mut c.code, l.x(), n.to_i32()) }
+priv fn x64m_compare_zero(mut c: NativeCode, r: G) { test_rr(mut c.code, r.x(), r.x()) }
+priv fn x64m_set_if(mut c: NativeCode, cond: When, d: G) {
+    setcc(mut c.code, cond.x(), d.x())
+    movzx8(mut c.code, d.x(), d.x())
+}
+
+priv fn x64m_mask(mut c: NativeCode, d: G, n: u64) {
+    if n <= 0xffff_ffffu64 { x64_and32_imm(mut c.code, d.x(), n.to_u32()) }
+    else {
+        require_native_mask(n >= 0xffff_ffff_8000_0000u64)
+        and_ri(mut c.code, d.x(), n.to_i32())
+    }
+}
+priv fn x64m_canon(mut c: NativeCode, d: G, ty: BirScalar) { x64_canon(mut c.code, d.x(), ty) }
+priv fn x64m_count_bits(mut c: NativeCode, bits: u64, op: BirUnaryOp) { x64_count_bits(mut c.code, bits.to_i32(), op) }
+priv fn x64m_rotate(mut c: NativeCode, bits: u64, right: bool) { x64_rotate(mut c.code, bits, right) }
+priv fn x64m_rotate_word(mut c: NativeCode, d: G, by: u32) {
+    c.mov(d, .Ptr)
+    x64_ror32(mut c.code, d.x(), by.to_u8())
+}
+priv fn x64m_swap_word(mut c: NativeCode) {
+    bswap(mut c.code, .Rax)
+    c.shr(.Acc, .Acc, 32)
+}
+priv fn x64m_swap_bytes(mut c: NativeCode) { bswap(mut c.code, .Rax) }
+
+priv fn x64m_negate(mut c: NativeCode) { neg(mut c.code, .Rax) }
+priv fn x64m_invert(mut c: NativeCode) { bit_not(mut c.code, .Rax) }
+priv fn x64m_shift(mut c: NativeCode, left: bool, signed: bool) {
+    shift_cl(mut c.code, if left { .Shl } else if signed { .Sar } else { .Shr }, .Rax)
+}
+priv fn x64m_divide(mut c: NativeCode, signed: bool, rem: bool) {
+    if signed { cqo(mut c.code); idiv(mut c.code, .Rcx) } else { xor_rr(mut c.code, .Rdx, .Rdx); div(mut c.code, .Rcx) }
+    if rem { c.mov(.Acc, .A2) }
+}
+priv fn x64m_multiply_high(mut c: NativeCode) {
+    mul_r(mut c.code, .Rcx)
+    c.mov(.Acc, .A2)
+}
+/// Both multiplications set `OF` when the product doesn't fit.
+priv fn x64m_multiply_checked(mut c: NativeCode, signed: bool) -> When {
+    if signed { imul_rr(mut c.code, .Rax, .Rcx) } else { mul_r(mut c.code, .Rcx) }
+    .Overflow
+}
+priv fn x64m_multiply_size(mut c: NativeCode) {
+    mul_r(mut c.code, .R10)
+    setcc(mut c.code, .O, .Rcx)
+    movzx8(mut c.code, .Rcx, .Rcx)
+    mov_rr(mut c.code, .Rsi, .Rax)
+}
+
+priv fn x64m_float_copy(mut c: NativeCode, d: F, s: F) { movsd_rr(mut c.code, d.x(), s.x()) }
+priv fn x64m_float_load(mut c: NativeCode, d: F, base: G, off: i32, single: bool) {
+    let from = mem_operand(base.x(), off)
+    if single { begin_mem(mut c.code, .Rep, false, true, 0x10, d.x().code(), from) } else { movsd_r_mem(mut c.code, d.x(), from) }
+}
+priv fn x64m_float_store(mut c: NativeCode, base: G, off: i32, s: F, single: bool) {
+    let to = mem_operand(base.x(), off)
+    if single { begin_mem(mut c.code, .Rep, false, true, 0x11, s.x().code(), to) } else { movsd_mem_r(mut c.code, to, s.x()) }
+}
+priv fn x64m_float_from_bits(mut c: NativeCode, d: F, s: G) { x64_movq_xmm(mut c.code, d.x(), s.x()) }
+priv fn x64m_float_to_bits(mut c: NativeCode, d: G, s: F) { x64_movq_gpr(mut c.code, d.x(), s.x()) }
+
+priv fn x64_branch_ord_eq(mut a: CodeBuffer, eq_l: Label, ne_l: Label, fall_eq: bool, fall_ne: bool) {
+    // Unordered (NaN) sets both PF and ZF; divert to `ne_l` before testing ZF.
+    jcc(mut a, .P, ne_l)
+    if fall_eq {
+        jcc(mut a, .Ne, ne_l)
+    } else {
+        jcc(mut a, .E, eq_l)
+        if !fall_ne { jmp(mut a, ne_l) }
+    }
+}
+priv fn x64m_float_branch(mut c: NativeCode, f: FloatBranch) {
+    if f.single { begin_rr(mut c.code, .None, false, true, 0x2e, 0, 1) } else { ucomisd(mut c.code, .Xmm0, .Xmm1) }
+    match f.op {
+        .Gt | .Lt => c.branch_to(.Hi, f.to)
+        .Ge | .Le => c.branch_to(.Hs, f.to)
+        .Eq => x64_branch_ord_eq(mut c.code, f.to.then_l, f.to.else_l, f.to.fall_then, f.to.fall_else)
+        _ => x64_branch_ord_eq(mut c.code, f.to.else_l, f.to.then_l, f.to.fall_else, f.to.fall_then)
+    }
+}
+priv fn x64m_float_compare(mut c: NativeCode, op: BirBinOp, single: bool) { x64_float_cmp(mut c.code, op, single) }
+priv fn x64m_float_arithmetic(mut c: NativeCode, op: BirBinOp, single: bool) -> bool {
+    let code: u8 = match op {
+        .FloatAdd => 0x58, .FloatSub => 0x5c, .FloatMul => 0x59, .FloatDiv => 0x5e
+        _ => return false
+    }
+    begin_rr(mut c.code, if single { .Rep } else { .Repne }, false, true, code, 0, 1)
+    true
+}
+priv fn x64m_square_root(mut c: NativeCode, single: bool) {
+    begin_rr(mut c.code, if single { .Rep } else { .Repne }, false, true, 0x51, 0, 0)
+}
+priv fn x64m_float_negate(mut c: NativeCode, s: BirScalar) { c.flip_sign(s) }
+
+priv fn x64m_from_int(mut c: NativeCode, single: bool, unsigned: bool, full: bool) {
+    x64_from_int(mut c.code, single, unsigned && full)
+}
+priv fn x64m_to_int(mut c: NativeCode, src: BirScalar, bits: u64, signed: bool) {
+    if src is .F32 { x64m_float_resize(mut c, true) }
+    x64_to_int(mut c.code, bits, signed)
+}
+priv fn x64m_float_resize(mut c: NativeCode, widen: bool) {
+    begin_rr(mut c.code, if widen { .Rep } else { .Repne }, false, true, 0x5a, 0, 0)
+}
+priv fn x64m_add_bits(mut c: NativeCode, plus: bool) {
+    x64_movq_xmm(mut c.code, .Xmm14, .Rax)
+    x64_movq_xmm(mut c.code, .Xmm15, .R10)
+    ss_binop(mut c.code, if plus { 0x58 } else { 0x5c }, .Xmm14, .Xmm15)
+    x64_movq_gpr(mut c.code, .Rax, .Xmm14)
+}
+
+/// Loads are already ordered. An ordered store is an exchange.
+priv fn x64m_atomic_load(mut c: NativeCode, n: u64) { c.read(.Acc, .Ptr, 0, n) }
+priv fn x64m_atomic_store(mut c: NativeCode, n: u64, release: bool) {
+    if release { c.write(.Ptr, 0, .A2, n) } else { x64_locked(mut c.code, .Exchange, n) }
+}
+priv fn x64m_atomic_update(mut c: NativeCode, op: AtomRmwOp, n: u64) { x64_rmw(mut c.code, op, n) }
+priv fn x64m_compare_exchange(mut c: NativeCode, n: u64) {
+    x64_locked(mut c.code, .Compare, n)
+    c.set(.A3, .Eq)
+}
+priv fn x64m_fence(mut c: NativeCode) { x64_mfence(mut c.code) }
+priv fn x64m_pause(mut c: NativeCode) { x64_pause(mut c.code) }
+
+priv fn x64m_clear_word(mut c: NativeCode, base: G, at: i32) { c.zero(base, at, 4) }
+
+priv fn x64m_enter(mut c: NativeCode, frame: u64) { prologue_sysv(mut c.code, frame) }
+priv fn x64m_leave(mut c: NativeCode) { epilogue_sysv(mut c.code) }
+priv fn x64m_release(mut c: NativeCode, n: u64) { add_ri(mut c.code, .Rsp, n.to_i32()) }
+priv fn x64m_direct(mut c: NativeCode, b: NativeBody, callee: u32) -> Result<(), NativeGap> {
+    let sym = x64_symbol(b.m, native_lookup_sym(mut c, b.syms, callee), callee)
+    if b.dev { c.call_sym(move sym) } else { call_sym(mut c.code, move sym) }
+    .Ok(())
+}
+priv fn x64m_through_frame(mut c: NativeCode, at: i32) {
+    c.ld(.Ptr, .Fp, at)
+    call_r(mut c.code, .R11)
+}
+priv fn x64m_through_ptr(mut c: NativeCode) { call_r(mut c.code, .R11) }
+
+/// Clang/LLVM counts a pair with a low `<2 x half>` with pre-pair SSE banks for byval, then widens the
+/// half to `i64` (GPR, even splitting across GPR/stack when GPRs are full); a C call with one is left to LLVM.
+priv fn x64m_c_record(mut c: NativeCode, m: BirModule, ty: u32) -> Result<NativeShape, NativeGap> {
+    let (.Struct { def } | .Enum { def }) = m.types[ty.to_u64()] else { return .Err(NativeGap.Layout(ty)) }
+    let .Some(l) = type_layout(m, mut c.memo, ty) else { return .Err(NativeGap.Layout(ty)) }
+    if l.align > 16 { return .Err(NativeGap.Frame(.OverAlignedCRecord)) }
+    let a = sysv_classify(m, mut c.memo, def, l)
+    .Ok(NativeShape { size: l.size, n: a.gprs + a.sses, fp: a.sse_mask, skip: a.skip,
+        sret: a.pass is .ByVal, vector: a.regs == 16 && a.sses == 1 && a.gprs == 0,
+        widens_halves: sysv_pair_widens_lo_half2(a) })
+}
+/// Vector arguments go in whole, and `al` says how many vector registers an optional argument may use.
+priv fn x64m_before_c_call(mut c: NativeCode, p: NativeSig, variadic: bool) {
+    for a in p.args {
+        if a.shape.vector && a.memory is .None && a.lanes[0] is .Fp(i) {
+            begin_mem(mut c.code, .Rep, false, true, 0x6f, i.to_u8(), mem_operand(.Rsp, p.area().to_i32() + a.scratch))
+        }
+    }
+    if variadic { c.imm(.Acc, p.fp) }
+}
+priv fn x64m_c_bool(mut c: NativeCode, bits: u64) -> G {
+    c.mov(.A3, .Acc)
+    c.unsigned(.A3, bits)
+    .A3
+}
+priv fn x64m_store_vector(mut c: NativeCode, base: G, at: i32) {
+    begin_mem(mut c.code, .Rep, false, true, 0x7f, 0, mem_operand(base.x(), at))
+}
+
+priv fn x64m_call(mut c: NativeCode, move name: str) { x64_call_got(mut c.code, move name) }
+/// The development program finds C functions by [[X64_C_IMPORT]].
+priv fn x64m_call_c(mut c: NativeCode, dev: bool, move name: str) {
+    if dev { x64_call_got(mut c.code, "$X64_C_IMPORT$name") } else { call_sym(mut c.code, move name) }
+}
+priv fn x64m_c_address(mut c: NativeCode, dev: bool, move name: str) -> bool {
+    x64_mov_got(mut c.code, .Rax, if dev { "$X64_C_IMPORT$name" } else { name })
+    true
+}
+priv fn x64m_symbol_address(mut c: NativeCode, d: G, move name: str) { x64_mov_got(mut c.code, d.x(), move name) }
+priv fn x64m_global_address(mut c: NativeCode, move name: str) { lea_sym(mut c.code, .R11, move name) }
+priv fn x64m_find(mut c: NativeCode, b: NativeBody, def: u32) -> Option<str> { native_lookup_sym(mut c, b.syms, def) }
+priv fn x64m_name_function(m: BirModule, def: u32, move _exported: Option<str>, move supplied: Option<str>) -> Option<str> {
+    .Some(x64_symbol(m, move supplied, def))
+}
+
+/// Constants go in a pool of their own, each with a local symbol.
+priv fn x64m_constant(mut c: NativeCode, d: G, move bytes: Vec<u8>, align: u64) {
+    let _ = binfmt.align(mut c.code.consts, align, 0)
+    let name = "x64data${c.pool_entries.len()}"
+    c.pool_entries.push(ObjSymDef { name: name.clone(), kind: .Local, section: .Rodata, at: c.code.consts.len() })
+    c.code.consts.append_move(move bytes)
+    lea_sym(mut c.code, d.x(), move name)
+}
+priv fn x64m_trap(mut c: NativeCode) { ud2(mut c.code) }
+priv fn x64m_empty_storage(mut c: NativeCode, dev: bool, align: u64) -> bool {
+    if dev && align <= BUF_DATA_ALIGN { c.address(.Acc, "__blood_buf_empty"); return false }
+    c.cstring(.Acc, "")
+    if align <= 4 { return false }
+    binfmt.push_zeros(mut c.code.consts, align)
+    true
+}
+priv fn x64m_image(move c: NativeCode, move symbols: Vec<ObjSymDef>) -> Result<ObjImage, NativeGap> {
+    x64_seal_rodata(mut c.code)
+    let finished = try native_check_finish(c.code.finish(x64_patch_branch))
+    if finished is .Err(gap) { return .Err(gap) }
+    symbols.append_move(std.mem.take(mut c.pool_entries))
+    .Ok(ObjImage { target: .X86_64, text: c.code.bytes, rodata: c.code.consts, symbols, relocs: c.code.relocs })
+}

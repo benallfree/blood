@@ -545,20 +545,20 @@ fn k2_direct_request(req: TestRequest) -> bool {
 
 /// Pure decision for whether a test invocation needs `CloseTarget.dev_image = true`.
 /// Keeping `dev_image = false` when LLVM is selected (`BLOOD_DEV_BACKEND=llvm`, `BLOOD_TEST_VM=1`,
-/// `BLOOD_DEV_JIT=0` (when `BLOOD_DEV_BACKEND` is unset or `x64`), `--engine release|guarded`, or hosts without a direct backend) lets K2 reuse
+/// `BLOOD_DEV_JIT=0` (when `BLOOD_DEV_BACKEND` is unset or its images are resident), `--engine release|guarded`, or hosts without a direct backend) lets K2 reuse
 /// mounted `std-store` proofs instead of re-checking reachable `std` definitions.
 /// Preserves `true` when `strict` or `jit` is explicitly requested so `k2_direct_step` still
 /// surfaces its explicit decline diagnostic when no direct backend is available.
-fn k2_direct_enabled_for(req: TestRequest, auto: blood.emit.AutoDevBackend, strict: bool, jit: bool) -> bool {
+fn k2_direct_enabled_for(req: TestRequest, auto: blood.emit.AutoDevGenerator, strict: bool, jit: bool) -> bool {
     if !k2_direct_request(req) { return false }
     if strict || jit { return true }
-    auto is .Direct(_)
+    auto is .Own(_)
 }
 
 fn k2_direct_enabled(req: TestRequest) -> bool needs { std.os.Libc } {
     k2_direct_enabled_for(
         req,
-        blood.emit.dev_test_auto_backend(),
+        blood.emit.dev_test_auto_generator(),
         blood.drive_core.env_is_one("BLOOD_DEV_STRICT"),
         blood.drive_core.env_is_one("BLOOD_DEV_JIT"),
     )
@@ -569,7 +569,7 @@ fn k2_direct_enabled(req: TestRequest) -> bool needs { std.os.Libc } {
 /// system disk; an unavailable direct backend under `BLOOD_DEV_STRICT` or
 /// `BLOOD_DEV_JIT` declines instead of silently falling back to LLVM.
 @derive(Eq)
-enum K2DirectStep { Assemble(blood.emit.DevBackend), Declined(str), NotAttempted }
+enum K2DirectStep { Assemble(compiler.LlvmTarget), Declined(str), NotAttempted }
 
 /// Source metadata carried alongside a `K2Exec.Bundle`: empty for pure-VM runs, deferred `(id, name)`
 /// pairs when emission may still be skipped (VM tests that can cut over under `Auto`), or ready when
@@ -594,15 +594,15 @@ struct K2DirectInputs {
     direct: bool = true
     system_disk: bool = true
     eligible: bool = true
-    auto: blood.emit.AutoDevBackend = .Llvm
+    auto: blood.emit.AutoDevGenerator = .Llvm
     strict: bool = false
     jit: bool = false
 }
 
 fn k2_direct_step(inp: K2DirectInputs) -> Result<K2DirectStep, str> {
-    if inp.auto is .Invalid(raw) { return .Err(blood.emit.dev_unknown_backend_text(raw)) }
+    if inp.auto is .Invalid(raw) { return .Err(blood.emit.dev_unknown_generator_text(raw)) }
     if !(inp.engine is .Native) || !inp.direct || !inp.system_disk || !inp.eligible { return .Ok(.NotAttempted) }
-    if inp.auto is .Direct(backend) { return .Ok(.Assemble(backend)) }
+    if inp.auto is .Own(on) { return .Ok(.Assemble(on)) }
     if inp.strict || inp.jit { return .Ok(.Declined("no direct native backend is available for this host or configuration")) }
     .Ok(.NotAttempted)
 }

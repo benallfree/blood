@@ -268,8 +268,8 @@ priv fn sst_verify_and_lower_backends(types: Vec<compiler.BirTypeNode>, orig: co
     if check_native {
         let m_nat = sst_module(types, verified)
         let sites = compiler.NativeProgram { owner: "sst" }
-        assert compiler.lower_dev_arm64(m_nat, 0, [], sites.clone())?.text.len() > 0
-        assert compiler.lower_dev_x64(move m_nat, 0, [], move sites, compiler.LlvmTarget.X86_64Linux)?.text.len() > 0
+        assert compiler.lower_dev(m_nat, 0, [], sites.clone(), .Aarch64MacOs)?.text.len() > 0
+        assert compiler.lower_dev(m_nat, 0, [], move sites, compiler.LlvmTarget.X86_64Linux)?.text.len() > 0
     }
     verified
 }

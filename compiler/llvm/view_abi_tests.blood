@@ -1166,7 +1166,7 @@ test "VolatileZero scales byte count by element stride, sets alignment, guards o
 
     let pm = emit_memo(m)
     let decls: Vec<EmitRow> = []
-    collect_op_decls_isa(m, LlvmTarget.X86_64Linux, SimdIsa.Generic, false, TargetCpuAttrs {}, BirOp.VolatileZero { place: BirPlace { root: 0, projections: [] } }, mut pm, mut decls)?
+    collect_op_decls(m, CpuBuild { target: LlvmTarget.X86_64Linux, attrs: TargetCpuAttrs {} }, BirOp.VolatileZero { place: BirPlace { root: 0, projections: [] } }, mut pm, mut decls)?
     assert decls.any(|d| d.key == "@llvm.memset.p0.i64") && decls.any(|d| d.key == "@llvm.trap")
 
     // Unit-level decl collection and standalone emit_fn_unit must also declare @llvm.trap when

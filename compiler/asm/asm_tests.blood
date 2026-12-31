@@ -3,7 +3,7 @@
 namespace compiler;
 
 /// The little-endian word at index `i` of an AArch64 image.
-priv fn a64_word_at(a: Arm64Asm, i: u64) -> u32 { std.bytes.load_u32_le(a64_code(a), i * 4) }
+priv fn a64_word_at(a: CodeBuffer, i: u64) -> u32 { std.bytes.load_u32_le(a.code(), i * 4) }
 
 /// The little-endian dword at byte offset `at` of `bytes`.
 priv fn dword_at(bytes: [u8], at: u64) -> u32 { std.bytes.load_u32_le(bytes, at) }
@@ -22,12 +22,12 @@ priv fn test_obj_syms(labels: [Option<std.NonMaxU64>], exports: [(str, Label)], 
     syms
 }
 
-priv fn x64_test_image(move a: X64Asm, exports: [(str, Label)], imports: [str]) -> ObjImage {
+priv fn x64_test_image(move a: CodeBuffer, exports: [(str, Label)], imports: [str]) -> ObjImage {
     let symbols = test_obj_syms(a.labels.view_of(), exports, imports)
     ObjImage { target: .X86_64, text: move a.bytes, rodata: move a.consts, symbols, relocs: move a.relocs }
 }
 
-priv fn a64_test_image(move a: Arm64Asm, exports: [(str, Label)]) -> ObjImage {
+priv fn a64_test_image(move a: CodeBuffer, exports: [(str, Label)]) -> ObjImage {
     let symbols = test_obj_syms(a.labels.view_of(), exports, [])
     ObjImage { target: .Aarch64, text: move a.bytes, rodata: [], symbols, relocs: move a.relocs }
 }
@@ -122,7 +122,7 @@ priv fn no_section() -> binfmt.Section64 {
 }
 
 test "x86-64 integer moves and addressing encode exactly as objdump shows them" {
-    let a: X64Asm = x64_new()
+    let a: CodeBuffer = CodeBuffer.new()
     mov_rr(mut a, Reg64.Rax, Reg64.Rcx)
     mov_rr(mut a, Reg64.R8, Reg64.R15)
     mov_ri(mut a, Reg64.Rax, 0 - 8)
@@ -152,7 +152,7 @@ test "x86-64 integer moves and addressing encode exactly as objdump shows them" 
 }
 
 test "x86-64 arithmetic, division and shifts encode exactly" {
-    let a: X64Asm = x64_new()
+    let a: CodeBuffer = CodeBuffer.new()
     add_rr(mut a, Reg64.Rax, Reg64.Rdi)
     add_ri(mut a, Reg64.Rax, 16)
     add_ri(mut a, Reg64.Rax, 0x1234)
@@ -187,7 +187,7 @@ test "x86-64 arithmetic, division and shifts encode exactly" {
 }
 
 test "x86-64 extensions, memory forms and immediates encode exactly" {
-    let a: X64Asm = x64_new()
+    let a: CodeBuffer = CodeBuffer.new()
     movzx16(mut a, Reg64.Rax, Reg64.Rdi)
     movsx8(mut a, Reg64.Rax, Reg64.Rdi)
     mov_r_mem(mut a, Reg64.Rax, mem_operand(Reg64.Rdi, 0))
@@ -205,8 +205,9 @@ test "x86-64 extensions, memory forms and immediates encode exactly" {
 }
 
 test "the x86-64 constant pool carries a C string into .rodata" {
-    let a: X64Asm = x64_new()
-    let at: u64 = x64_const_cstr(mut a, "hello")
+    let a: CodeBuffer = CodeBuffer.new()
+    let at: u64 = a.consts.len()
+    a.consts.push_bytes(b"hello\0")
     let bytes_at: u64 = a.consts.len()
     a.consts.push_bytes(b"\x01\x02")
     x64_seal_rodata(mut a)
@@ -219,11 +220,12 @@ test "the x86-64 constant pool carries a C string into .rodata" {
 }
 
 test "the x86-64 ELF64 writer carries .rodata and a local label image" {
-    let a: X64Asm = x64_new()
-    let f: Label = x64_label(mut a)
-    x64_bind(mut a, f)
+    let a: CodeBuffer = CodeBuffer.new()
+    let f: Label = a.label()
+    a.bind(f)
     ret(mut a)
-    let at: u64 = x64_const_cstr(mut a, "hi")
+    let at: u64 = a.consts.len()
+    a.consts.push_bytes(b"hi\0")
     x64_seal_rodata(mut a)
     assert at == 0
     assert x64_finish(mut a)
@@ -238,7 +240,7 @@ test "the x86-64 ELF64 writer carries .rodata and a local label image" {
 }
 
 test "x86-64 compares, selects, stack and traps encode exactly" {
-    let a: X64Asm = x64_new()
+    let a: CodeBuffer = CodeBuffer.new()
     cmp_rr(mut a, Reg64.Rax, Reg64.Rdi)
     test_rr(mut a, Reg64.Rax, Reg64.Rdi)
     setcc(mut a, Cond.E, Reg64.Rax)
@@ -269,13 +271,13 @@ test "x86-64 compares, selects, stack and traps encode exactly" {
 }
 
 test "x86-64 labels backpatch rel32 and symbol calls leave a PLT32 relocation" {
-    let a: X64Asm = x64_new()
-    let done: Label = x64_label(mut a)
+    let a: CodeBuffer = CodeBuffer.new()
+    let done: Label = a.label()
     jmp(mut a, done)
     jcc(mut a, Cond.E, done)
     call(mut a, done)
-    let mid: u64 = x64_len(a)
-    x64_bind(mut a, done)
+    let mid: u64 = a.len()
+    a.bind(done)
     assert x64_finish(mut a)
     let code: [u8] = a.bytes.view_of()
     assert code[0] == 0xE9
@@ -284,7 +286,7 @@ test "x86-64 labels backpatch rel32 and symbol calls leave a PLT32 relocation" {
     assert dword_at(code, 1) == 11
     assert dword_at(code, 7) == 5
     assert dword_at(code, 12) == 0
-    let b: X64Asm = x64_new()
+    let b: CodeBuffer = CodeBuffer.new()
     call_sym(mut b, "external_add")
     assert b.bytes.view_of().eq(b"\xe8\x00\x00\x00\x00")
     assert b.relocs.len() == 1
@@ -294,7 +296,7 @@ test "x86-64 labels backpatch rel32 and symbol calls leave a PLT32 relocation" {
 }
 
 test "x86-64 scalar SSE2 core encodes exactly" {
-    let a: X64Asm = x64_new()
+    let a: CodeBuffer = CodeBuffer.new()
     movsd_rr(mut a, Xmm.Xmm0, Xmm.Xmm1)
     ss_binop(mut a, 0x58, Xmm.Xmm0, Xmm.Xmm1)
     subsd(mut a, Xmm.Xmm0, Xmm.Xmm1)
@@ -317,7 +319,7 @@ test "x86-64 scalar SSE2 core encodes exactly" {
 }
 
 test "x86-64 SysV and Win64 frames reserve 16-byte-aligned stacks" {
-    let a: X64Asm = x64_new()
+    let a: CodeBuffer = CodeBuffer.new()
     prologue_sysv(mut a, 32)
     epilogue_sysv(mut a)
     x64_prologue(mut a, 0, .Win64WithShadow)
@@ -332,8 +334,8 @@ test "x86-64 SysV and Win64 frames reserve 16-byte-aligned stacks" {
 
 /// Both ABIs must emit the same bytes for the same padded size, including Win64 shadow space.
 fn check_x64_frame_probes(frame: u64, load_count: [u8], tail: [u8]) {
-    let sysv = x64_new()
-    let win = x64_new()
+    let sysv = CodeBuffer.new()
+    let win = CodeBuffer.new()
     prologue_sysv(mut sysv, frame)
     x64_prologue(mut win, frame - 32, .Win64WithShadow)
     assert x64_finish(mut sysv)
@@ -373,19 +375,19 @@ test "x86-64 SysV and Win64 probe each 4 KiB step and only the remaining tail" {
 
 test "x86-64 prologues trap on alignment or shadow space overflow" {
     check_x64_frame_probes(0xFFFF_FFFF_FFFF_FFF0u64, b"\x49\xbb\x00\xf0\xff\xff\xff\xff\xff\xff", b"\x48\x81\xec\xf0\x0f\x00\x00\x4c\x89\x1c\x24")
-    let sysv = x64_new()
+    let sysv = CodeBuffer.new()
     prologue_sysv(mut sysv, 0xFFFF_FFFF_FFFF_FFF1u64)
     assert sysv.bytes.view_of().eq(b"\x0f\x0b")
-    let win = x64_new()
+    let win = CodeBuffer.new()
     x64_prologue(mut win, 0xFFFF_FFFF_FFFF_FFD1u64, .Win64WithShadow)
     assert win.bytes.view_of().eq(b"\x0f\x0b")
-    let shadow = x64_new()
+    let shadow = CodeBuffer.new()
     x64_prologue(mut shadow, 0xFFFF_FFFF_FFFF_FFE0u64, .Win64WithShadow)
     assert shadow.bytes.view_of().eq(b"\x0f\x0b")
 }
 
 test "arm64 moves, arithmetic and logicals match clang's exact words" {
-    let a: Arm64Asm = a64_new()
+    let a: CodeBuffer = CodeBuffer.new()
     movz(mut a, XReg.X0, 1, 0)
     movk(mut a, XReg.X0, 2, 16)
     movn(mut a, XReg.X1, 3, 0)
@@ -431,22 +433,22 @@ test "arm64 moves, arithmetic and logicals match clang's exact words" {
 }
 
 test "arm64 materializes any 64-bit constant in movz plus movk or one movn" {
-    let a: Arm64Asm = a64_new()
+    let a: CodeBuffer = CodeBuffer.new()
     mov_imm64(mut a, XReg.X0, 0x1234_5678_9ABC_DEF0u64)
     assert a64_word_at(a, 0) == 0xD29B_DE00u32
     assert a64_word_at(a, 1) == 0xF2B3_5780u32
     assert a64_word_at(a, 2) == 0xF2CA_CF00u32
     assert a64_word_at(a, 3) == 0xF2E2_4680u32
-    let b: Arm64Asm = a64_new()
+    let b: CodeBuffer = CodeBuffer.new()
     mov_imm64(mut b, XReg.X0, 0)
     assert a64_word_at(b, 0) == 0xD280_0000u32
-    let c: Arm64Asm = a64_new()
+    let c: CodeBuffer = CodeBuffer.new()
     mov_imm64(mut c, XReg.X9, 0xFFFF_FFFF_FFFF_FFFDu64)
     assert a64_word_at(c, 0) == 0x9280_0049u32
 }
 
 test "arm64 compares, selects, loads, stores and pairs match clang's exact words" {
-    let a: Arm64Asm = a64_new()
+    let a: CodeBuffer = CodeBuffer.new()
     cmp_reg(mut a, XReg.X2, XReg.X3)
     cmp_imm(mut a, XReg.X2, 5)
     cset(mut a, XReg.X0, ACond.Eq)
@@ -486,15 +488,15 @@ test "arm64 compares, selects, loads, stores and pairs match clang's exact words
 }
 
 test "arm64 branches backpatch their PC-relative fields, and traps and floats match" {
-    let a: Arm64Asm = a64_new()
-    let target: Label = a64_label(mut a)
+    let a: CodeBuffer = CodeBuffer.new()
+    let target: Label = a.label()
     b(mut a, target)
     b_cond(mut a, ACond.Eq, target)
     cbz(mut a, XReg.X0, target)
     cbnz(mut a, XReg.X0, target)
     bl(mut a, target)
-    let end: u64 = a64_len(a)
-    a64_bind(mut a, target)
+    let end: u64 = a.len()
+    a.bind(target)
     assert a64_finish(mut a)
     assert end == 20
     assert a64_word_at(a, 0) == 0x1400_0005u32
@@ -502,7 +504,7 @@ test "arm64 branches backpatch their PC-relative fields, and traps and floats ma
     assert a64_word_at(a, 2) == 0xB400_0060u32
     assert a64_word_at(a, 3) == 0xB500_0040u32
     assert a64_word_at(a, 4) == 0x9400_0001u32
-    let t: Arm64Asm = a64_new()
+    let t: CodeBuffer = CodeBuffer.new()
     brk(mut t, 1)
     ret_lr(mut t)
     blr(mut t, XReg.X8)
@@ -547,10 +549,10 @@ test "the arm64 logical bitmask solver names the constants clang encodes" {
 
 /// The three functions the native outside judge links: `fib`, `sum_slice` and an external call.
 priv fn proof_image() -> ObjImage needs { std.test.Asserts } {
-    let a: X64Asm = x64_new()
-    let f: Label = x64_label(mut a)
-    let base: Label = x64_label(mut a)
-    x64_bind(mut a, f)
+    let a: CodeBuffer = CodeBuffer.new()
+    let f: Label = a.label()
+    let base: Label = a.label()
+    a.bind(f)
     cmp_ri(mut a, Reg64.Rdi, 2)
     jcc(mut a, Cond.L, base)
     push(mut a, Reg64.Rbx)
@@ -567,14 +569,14 @@ priv fn proof_image() -> ObjImage needs { std.test.Asserts } {
     pop(mut a, Reg64.R12)
     pop(mut a, Reg64.Rbx)
     ret(mut a)
-    x64_bind(mut a, base)
+    a.bind(base)
     mov_rr(mut a, Reg64.Rax, Reg64.Rdi)
     ret(mut a)
-    let sum: Label = x64_label(mut a)
-    let done: Label = x64_label(mut a)
-    x64_bind(mut a, sum)
+    let sum: Label = a.label()
+    let done: Label = a.label()
+    a.bind(sum)
     xor_rr(mut a, Reg64.Rax, Reg64.Rax)
-    x64_bind(mut a, done)
+    a.bind(done)
     test_rr(mut a, Reg64.Rsi, Reg64.Rsi)
     jcc(mut a, Cond.E, done)
     alu_r_mem(mut a, Alu.Add, Reg64.Rax, mem_operand(Reg64.Rdi, 0))
@@ -582,8 +584,8 @@ priv fn proof_image() -> ObjImage needs { std.test.Asserts } {
     sub_ri(mut a, Reg64.Rsi, 1)
     jmp(mut a, done)
     ret(mut a)
-    let ext: Label = x64_label(mut a)
-    x64_bind(mut a, ext)
+    let ext: Label = a.label()
+    a.bind(ext)
     sub_ri(mut a, Reg64.Rsp, 8)
     call_sym(mut a, "external_add")
     add_ri(mut a, Reg64.Rsp, 8)
@@ -670,9 +672,9 @@ test "the x86-64 ELF64 writer partitions mixed fields by destination section" {
 }
 
 test "the aarch64 ELF64 object carries CALL26, PAGE21 and PAGEOFF12 relocations" {
-    let a: Arm64Asm = a64_new()
-    let f: Label = a64_label(mut a)
-    a64_bind(mut a, f)
+    let a: CodeBuffer = CodeBuffer.new()
+    let f: Label = a.label()
+    a.bind(f)
     adrp_sym(mut a, XReg.X0, "ext")
     add_pageoff_sym(mut a, XReg.X0, XReg.X0, "ext")
     bl_sym(mut a, "ext")
@@ -698,9 +700,9 @@ test "the aarch64 ELF64 object carries CALL26, PAGE21 and PAGEOFF12 relocations"
 }
 
 test "the arm64 Mach-O object round-trips through binfmt with __text and __const" {
-    let a: Arm64Asm = a64_new()
-    let f: Label = a64_label(mut a)
-    a64_bind(mut a, f)
+    let a: CodeBuffer = CodeBuffer.new()
+    let f: Label = a.label()
+    a.bind(f)
     adrp_sym(mut a, XReg.X0, "_ext")
     add_pageoff_sym(mut a, XReg.X0, XReg.X0, "_ext")
     bl_sym(mut a, "_ext")
@@ -726,9 +728,9 @@ test "the arm64 Mach-O object round-trips through binfmt with __text and __const
 }
 
 test "the x86-64 Mach-O object round-trips through binfmt with BRANCH and SIGNED relocations" {
-    let a: X64Asm = x64_new()
-    let f: Label = x64_label(mut a)
-    x64_bind(mut a, f)
+    let a: CodeBuffer = CodeBuffer.new()
+    let f: Label = a.label()
+    a.bind(f)
     lea_sym(mut a, Reg64.Rax, "_ext")
     call_sym(mut a, "_ext")
     ret(mut a)
@@ -751,7 +753,7 @@ test "the x86-64 Mach-O object round-trips through binfmt with BRANCH and SIGNED
 // ---------------------------------------------------------------------------
 
 test "x86-64 lea_sym is RIP-relative mod=00 rm=101, never a register ModRM" {
-    let a: X64Asm = x64_new()
+    let a: CodeBuffer = CodeBuffer.new()
     lea_sym(mut a, Reg64.Rax, "ext")
     lea_sym(mut a, Reg64.R9, "ext")
     assert a.bytes.view_of().eq(b"\x48\x8d\x05\x00\x00\x00\x00\x4c\x8d\x0d\x00\x00\x00\x00")
@@ -762,7 +764,7 @@ test "x86-64 lea_sym is RIP-relative mod=00 rm=101, never a register ModRM" {
 }
 
 test "x86-64 x64_mov_got emits RIP-relative GOT load with REX.R for high registers" {
-    let a: X64Asm = x64_new()
+    let a: CodeBuffer = CodeBuffer.new()
     x64_mov_got(mut a, Reg64.Rax, "foo")
     x64_mov_got(mut a, Reg64.R8, "bar")
     x64_mov_got(mut a, Reg64.R13, "baz")
@@ -783,7 +785,7 @@ test "x86-64 x64_mov_got emits RIP-relative GOT load with REX.R for high registe
 }
 
 test "x86-64 test neither mutates memory nor adds its immediate" {
-    let a: X64Asm = x64_new()
+    let a: CodeBuffer = CodeBuffer.new()
     alu_r_mem(mut a, Alu.Test, Reg64.Rax, mem_operand(Reg64.Rdi, 0))
     alu_ri(mut a, Alu.Test, Reg64.Rcx, 8)
     alu_ri(mut a, Alu.Test, Reg64.R8, 0x1234)
@@ -795,7 +797,7 @@ test "x86-64 test neither mutates memory nor adds its immediate" {
 }
 
 test "arm64 add_imm_any shifts the high half and spans the whole i32 range" {
-    let a: Arm64Asm = a64_new()
+    let a: CodeBuffer = CodeBuffer.new()
     add_imm_any(mut a, XReg.X0, XReg.X1, 0x123456)
     add_imm_any(mut a, XReg.X2, XReg.X3, 0 - 0x123456)
     add_imm_any(mut a, XReg.X4, XReg.X5, 0x100_0000)
@@ -815,13 +817,13 @@ test "arm64 add_imm_any shifts the high half and spans the whole i32 range" {
 }
 
 test "arm64 add_imm_any and large-offset accesses preserve x16 and caller scratch" {
-    let a: Arm64Asm = a64_new()
+    let a: CodeBuffer = CodeBuffer.new()
     // When `rn` is x16, materialize into x17 instead of overwriting `rn`.
     add_imm_any(mut a, XReg.X17, XReg.X16, 0x100_0000)
     add_imm_any(mut a, XReg.X17, XReg.X16, 0 - 0x100_0000)
     // When `rn` is not x16, keep using x16 as scratch.
     add_imm_any(mut a, XReg.X0, XReg.X1, 0x100_0000)
-    assert a64_len(a) == 28
+    assert a.len() == 28
     assert a64_word_at(a, 0) == 0xD2A0_2011u32
     assert a64_word_at(a, 1) == 0x8B11_0211u32
     assert a64_word_at(a, 2) == 0x929F_FFF1u32
@@ -831,10 +833,10 @@ test "arm64 add_imm_any and large-offset accesses preserve x16 and caller scratc
     assert a64_word_at(a, 6) == 0x8B10_0020u32
 
     // `ldr_x` with base x16 selects x17; `str_x` with value x16 and base x17 selects x9.
-    let b: Arm64Asm = a64_new()
+    let b: CodeBuffer = CodeBuffer.new()
     ldr_x(mut b, XReg.X0, XReg.X16, 0x100_0000)
     str_x(mut b, XReg.X16, XReg.X17, 0x100_0000)
-    assert a64_len(b) == 24
+    assert b.len() == 24
     assert a64_word_at(b, 0) == 0xD2A0_2011u32
     assert a64_word_at(b, 1) == 0x8B11_0211u32
     assert a64_word_at(b, 2) == 0xF940_0220u32
@@ -843,10 +845,10 @@ test "arm64 add_imm_any and large-offset accesses preserve x16 and caller scratc
     assert a64_word_at(b, 5) == 0xF900_0130u32
 
     // `stp_off` and `ldp_off` stay inside the caller's scratch register instead of touching x16.
-    let c: Arm64Asm = a64_new()
+    let c: CodeBuffer = CodeBuffer.new()
     stp_off(mut c, XReg.X16, XReg.X17, XReg.X29, 0x100_0000, XReg.X9)
     ldp_off(mut c, XReg.X11, XReg.X12, XReg.X16, 0x100_0000, XReg.X9)
-    assert a64_len(c) == 24
+    assert c.len() == 24
     assert a64_word_at(c, 0) == 0xD2A0_2009u32
     assert a64_word_at(c, 1) == 0x8B09_03A9u32
     assert a64_word_at(c, 2) == 0xA900_4530u32
@@ -856,7 +858,7 @@ test "arm64 add_imm_any and large-offset accesses preserve x16 and caller scratc
 }
 
 test "arm64 SP in add, sub and cmp takes the extended-register opcode" {
-    let a: Arm64Asm = a64_new()
+    let a: CodeBuffer = CodeBuffer.new()
     add_reg(mut a, XReg.X0, XReg.Sp, XReg.X1, 0)
     sub_reg(mut a, XReg.X6, XReg.Sp, XReg.X7, 0)
     cmp_reg(mut a, XReg.Sp, XReg.X8)
@@ -865,7 +867,7 @@ test "arm64 SP in add, sub and cmp takes the extended-register opcode" {
     // Shifts above 4 materialize into a scratch register that avoids `rn` and `rm`.
     add_reg(mut a, XReg.Sp, XReg.X16, XReg.X1, 5)
     sub_reg(mut a, XReg.Sp, XReg.X16, XReg.X1, 5)
-    assert a64_len(a) == 36
+    assert a.len() == 36
     assert a64_word_at(a, 0) == 0x8B21_63E0u32
     assert a64_word_at(a, 1) == 0xCB27_63E6u32
     assert a64_word_at(a, 2) == 0xEB28_63FFu32
@@ -891,7 +893,7 @@ test "the arm64 logical solver names wrapping runs across every valid mask" {
         Option.Some(fields) => assert fields == 0x1107u32,
         Option.None => assert false,
     }
-    let a: Arm64Asm = a64_new()
+    let a: CodeBuffer = CodeBuffer.new()
     assert and_imm(mut a, XReg.X2, XReg.X3, 0x8000_0000_0000_0001u64)
     assert and_imm(mut a, XReg.X4, XReg.X5, 0xFFFF_FFFF_0000_FFFFu64)
     assert orr_imm(mut a, XReg.X8, XReg.X9, 0x8000_0000_0000_0001u64)
@@ -901,9 +903,9 @@ test "the arm64 logical solver names wrapping runs across every valid mask" {
 }
 
 test "the ELF64 symtab puts sh_info past the locals even with no global" {
-    let a: X64Asm = x64_new()
-    let f: Label = x64_label(mut a)
-    x64_bind(mut a, f)
+    let a: CodeBuffer = CodeBuffer.new()
+    let f: Label = a.label()
+    a.bind(f)
     ret(mut a)
     let img: ObjImage = x64_test_image(a, [], [])
     img.symbols.push(ObjSymDef { name: "local_only", kind: ObjSymKind.Local, section: ObjSection.Text, at: 0 })
@@ -914,9 +916,9 @@ test "the ELF64 symtab puts sh_info past the locals even with no global" {
 }
 
 test "the Mach-O writer keeps __const aligned and owns its relocations and symbol values" {
-    let a: X64Asm = x64_new()
-    let f: Label = x64_label(mut a)
-    x64_bind(mut a, f)
+    let a: CodeBuffer = CodeBuffer.new()
+    let f: Label = a.label()
+    a.bind(f)
     mov_rr(mut a, Reg64.Rax, Reg64.Rcx)
     ret(mut a)
     // Four text bytes, then eight constant bytes with a pointer-sized field at offset 0.
@@ -946,9 +948,9 @@ test "the Mach-O writer keeps __const aligned and owns its relocations and symbo
 }
 
 test "the Mach-O writer refuses a nonzero arm64 branch addend instead of dropping it" {
-    let a: Arm64Asm = a64_new()
-    let f: Label = a64_label(mut a)
-    a64_bind(mut a, f)
+    let a: CodeBuffer = CodeBuffer.new()
+    let f: Label = a.label()
+    a.bind(f)
     bl_sym(mut a, "_ext")
     ret_lr(mut a)
     assert a64_finish(mut a)
@@ -959,7 +961,7 @@ test "the Mach-O writer refuses a nonzero arm64 branch addend instead of droppin
 }
 
 test "byte-register forms prefix spl, bpl, sil and dil with a REX byte" {
-    let a: X64Asm = x64_new()
+    let a: CodeBuffer = CodeBuffer.new()
     setcc(mut a, Cond.E, Reg64.Rdi)
     mov_mem_r8(mut a, mem_operand(Reg64.Rax, 0), Reg64.Rdi)
     let code: [u8] = a.bytes.view_of()
@@ -997,34 +999,34 @@ test "the aarch64 ELF64 writer keeps a rodata ABS64 out of the text table" {
 }
 
 test "NativeCode.mask, home alignment, and sized loads/stores guard out-of-range inputs" {
-    let x = NativeCode { on: .X86_64Linux, memo: abi_memo(empty_module()) }
+    let x = NativeCode { on: .X86_64Linux, machine: linux_x64_machine(), memo: abi_memo(empty_module()) }
     x.mask(.Acc, std.u64.MAX)
-    assert x64_len(x.x) == 0
+    assert x.code.len() == 0
     x.mask(.Acc, 0)
-    assert x64_len(x.x) > 0
+    assert x.code.len() > 0
     x.mask(.Acc, 0xffff_ffffu64)
     x.mask(.Acc, 0xffff_ffff_8000_0000u64)
     x.home(.Acc, .Fp, 0, 0x8000_0000u64)
 
-    let a = NativeCode { on: .Aarch64Linux, memo: abi_memo(empty_module()) }
+    let a = NativeCode { on: .Aarch64Linux, machine: linux_arm64_machine(), memo: abi_memo(empty_module()) }
     a.mask(.Acc, std.u64.MAX)
-    assert a64_len(a.a) == 0
+    assert a.code.len() == 0
     a.mask(.Acc, 0)
-    assert a64_len(a.a) == 4 && (a64_word_at(a.a, 0) & 0xFFFF_FFE0u32) == 0xD280_0000u32
+    assert a.code.len() == 4 && (a64_word_at(a.code, 0) & 0xFFFF_FFE0u32) == 0xD280_0000u32
     a.mask(.Acc, 0xffff_ffff_8000_0000u64)
-    assert a64_len(a.a) == 8
+    assert a.code.len() == 8
     a.home(.Acc, .Fp, 0, 0x8000_0000u64)
-    assert a64_len(a.a) > 8
+    assert a.code.len() > 8
 
     provide { std.os.Libc, std.test.TrapChild } {
         let z: u64 = std.perf.now_ns() >> 63
-        std.test.expect_trap(|| { let c = NativeCode { on: .X86_64Linux, memo: abi_memo(empty_module()) }; c.mask(.Acc, 0x1_0000_0000u64 + z) })
-        std.test.expect_trap(|| { let c = NativeCode { on: .X86_64Linux, memo: abi_memo(empty_module()) }; c.mask(.Acc, 0xffff_ffff_7fff_ffffu64 + z) })
-        std.test.expect_trap(|| { let c = NativeCode { on: .Aarch64Linux, memo: abi_memo(empty_module()) }; c.mask(.Acc, 0x1234u64 + z) })
-        std.test.expect_trap(|| { let c = NativeCode { on: .X86_64Linux, memo: abi_memo(empty_module()) }; c.home(.Acc, .Fp, 0, 0x8000_0001u64 + z) })
-        std.test.expect_trap(|| { let bx = x64_new(); x64_load_sized(mut bx, Reg64.Rax, Reg64.Rbp, 0, 3u64 + z) })
-        std.test.expect_trap(|| { let ba = a64_new(); arm_store_sized(mut ba, XReg.X0, 0, XReg.X1, 3u64 + z) })
-        std.test.expect_trap(|| { let c = NativeCode { on: .Aarch64Linux, memo: abi_memo(empty_module()) }; c.read(.Acc, .Fp, 0, 3u64 + z) })
+        std.test.expect_trap(|| { let c = NativeCode { on: .X86_64Linux, machine: linux_x64_machine(), memo: abi_memo(empty_module()) }; c.mask(.Acc, 0x1_0000_0000u64 + z) })
+        std.test.expect_trap(|| { let c = NativeCode { on: .X86_64Linux, machine: linux_x64_machine(), memo: abi_memo(empty_module()) }; c.mask(.Acc, 0xffff_ffff_7fff_ffffu64 + z) })
+        std.test.expect_trap(|| { let c = NativeCode { on: .Aarch64Linux, machine: linux_arm64_machine(), memo: abi_memo(empty_module()) }; c.mask(.Acc, 0x1234u64 + z) })
+        std.test.expect_trap(|| { let c = NativeCode { on: .X86_64Linux, machine: linux_x64_machine(), memo: abi_memo(empty_module()) }; c.home(.Acc, .Fp, 0, 0x8000_0001u64 + z) })
+        std.test.expect_trap(|| { let bx = CodeBuffer.new(); x64_load_sized(mut bx, Reg64.Rax, Reg64.Rbp, 0, 3u64 + z) })
+        std.test.expect_trap(|| { let ba = CodeBuffer.new(); arm_store_sized(mut ba, XReg.X0, 0, XReg.X1, 3u64 + z) })
+        std.test.expect_trap(|| { let c = NativeCode { on: .Aarch64Linux, machine: linux_arm64_machine(), memo: abi_memo(empty_module()) }; c.read(.Acc, .Fp, 0, 3u64 + z) })
     }
 }
 
@@ -1326,95 +1328,95 @@ test "elf64_checked_layout rejects symbol-count, multiplication, alignment and s
     assert (obj_checked_align_up(std.u64.MAX, 1) ?? 0u64) == std.u64.MAX
 }
 
-test "x64_finish_status distinguishes unbound labels from out-of-range branches and honors first error" {
-    let bound: X64Asm = x64_new()
-    let bl: Label = x64_label(mut bound)
+test "finishing x86-64 code distinguishes unbound labels from out-of-range branches and honors first error" {
+    let bound: CodeBuffer = CodeBuffer.new()
+    let bl: Label = bound.label()
     jmp(mut bound, bl)
-    let _ = x64_bind(mut bound, bl)
-    assert x64_finish_status(mut bound) is .Ok
+    let _ = bound.bind(bl)
+    assert bound.finish(x64_patch_branch) is .Ok
 
-    let pending: X64Asm = x64_new()
-    let pl: Label = x64_label(mut pending)
+    let pending: CodeBuffer = CodeBuffer.new()
+    let pl: Label = pending.label()
     jmp(mut pending, pl)
-    assert x64_finish_status(mut pending) is .UnboundLabel
+    assert pending.finish(x64_patch_branch) is .UnboundLabel
 
-    let oob: X64Asm = x64_new()
+    let oob: CodeBuffer = CodeBuffer.new()
     jmp(mut oob, Label { raw: 99u32 })
-    assert x64_finish_status(mut oob) is .UnboundLabel
+    assert oob.finish(x64_patch_branch) is .UnboundLabel
 
-    let forward_over: X64Asm = x64_new()
-    let fo: Label = x64_label(mut forward_over)
+    let forward_over: CodeBuffer = CodeBuffer.new()
+    let fo: Label = forward_over.label()
     jmp(mut forward_over, fo)
     let fo_end: u64 = forward_over.bytes.len()
     forward_over.labels[fo.raw.to_u64()] = std.NonMaxU64.new(fo_end + 2_147_483_648u64)
-    assert x64_finish_status(mut forward_over) is .BranchOutOfRange
+    assert forward_over.finish(x64_patch_branch) is .BranchOutOfRange
 
-    let max_target: X64Asm = x64_new()
-    let mt: Label = x64_label(mut max_target)
+    let max_target: CodeBuffer = CodeBuffer.new()
+    let mt: Label = max_target.label()
     jmp(mut max_target, mt)
     max_target.labels[mt.raw.to_u64()] = std.NonMaxU64.new(std.u64.MAX - 1u64)
-    assert x64_finish_status(mut max_target) is .BranchOutOfRange
+    assert max_target.finish(x64_patch_branch) is .BranchOutOfRange
     assert reloc_rel32(std.u64.MAX, 5u64) is .None
 
-    let forward_max: X64Asm = x64_new()
-    let fm: Label = x64_label(mut forward_max)
+    let forward_max: CodeBuffer = CodeBuffer.new()
+    let fm: Label = forward_max.label()
     jmp(mut forward_max, fm)
     let fm_end: u64 = forward_max.bytes.len()
     forward_max.labels[fm.raw.to_u64()] = std.NonMaxU64.new(fm_end + 2_147_483_647u64)
-    assert x64_finish_status(mut forward_max) is .Ok
+    assert forward_max.finish(x64_patch_branch) is .Ok
     let forward_code: [u8] = forward_max.bytes.view_of()
     assert dword_at(forward_code, 1) == 2_147_483_647u32
 
-    let oob_at: X64Asm = x64_new()
-    let oa: Label = x64_label(mut oob_at)
+    let oob_at: CodeBuffer = CodeBuffer.new()
+    let oa: Label = oob_at.label()
     jmp(mut oob_at, oa)
-    let _ = x64_bind(mut oob_at, oa)
+    let _ = oob_at.bind(oa)
     oob_at.fixups[0].at = 100u64
-    assert x64_finish_status(mut oob_at) is .BranchOutOfRange
+    assert oob_at.finish(x64_patch_branch) is .BranchOutOfRange
     let oob_code: [u8] = oob_at.bytes.view_of()
     assert dword_at(oob_code, 1) == 0u32
 
-    let oob_at_max: X64Asm = x64_new()
-    let om: Label = x64_label(mut oob_at_max)
+    let oob_at_max: CodeBuffer = CodeBuffer.new()
+    let om: Label = oob_at_max.label()
     jmp(mut oob_at_max, om)
-    let _ = x64_bind(mut oob_at_max, om)
+    let _ = oob_at_max.bind(om)
     oob_at_max.fixups[0].at = std.u64.MAX
-    assert x64_finish_status(mut oob_at_max) is .BranchOutOfRange
+    assert oob_at_max.finish(x64_patch_branch) is .BranchOutOfRange
     let max_code: [u8] = oob_at_max.bytes.view_of()
     assert dword_at(max_code, 1) == 0u32
 
-    let oob_tail: X64Asm = x64_new()
-    let ot: Label = x64_label(mut oob_tail)
+    let oob_tail: CodeBuffer = CodeBuffer.new()
+    let ot: Label = oob_tail.label()
     jmp(mut oob_tail, ot)
-    let _ = x64_bind(mut oob_tail, ot)
+    let _ = oob_tail.bind(ot)
     let tail_len: u64 = oob_tail.bytes.len()
     oob_tail.fixups[0].at = tail_len - 2u64
-    assert x64_finish_status(mut oob_tail) is .BranchOutOfRange
+    assert oob_tail.finish(x64_patch_branch) is .BranchOutOfRange
     let tail_code: [u8] = oob_tail.bytes.view_of()
     assert dword_at(tail_code, 1) == 0u32
 
-    let unbound_first: X64Asm = x64_new()
+    let unbound_first: CodeBuffer = CodeBuffer.new()
     jmp(mut unbound_first, Label { raw: 99u32 })
-    let uf: Label = x64_label(mut unbound_first)
+    let uf: Label = unbound_first.label()
     jmp(mut unbound_first, uf)
-    let _ = x64_bind(mut unbound_first, uf)
+    let _ = unbound_first.bind(uf)
     unbound_first.fixups[1].at = 100u64
-    assert x64_finish_status(mut unbound_first) is .UnboundLabel
+    assert unbound_first.finish(x64_patch_branch) is .UnboundLabel
 
-    let oob_first: X64Asm = x64_new()
-    let of: Label = x64_label(mut oob_first)
+    let oob_first: CodeBuffer = CodeBuffer.new()
+    let of: Label = oob_first.label()
     jmp(mut oob_first, of)
-    let _ = x64_bind(mut oob_first, of)
+    let _ = oob_first.bind(of)
     jmp(mut oob_first, Label { raw: 99u32 })
     oob_first.fixups[0].at = 100u64
-    assert x64_finish_status(mut oob_first) is .BranchOutOfRange
+    assert oob_first.finish(x64_patch_branch) is .BranchOutOfRange
 
-    let mixed: X64Asm = x64_new()
-    let mv: Label = x64_label(mut mixed)
+    let mixed: CodeBuffer = CodeBuffer.new()
+    let mv: Label = mixed.label()
     jmp(mut mixed, mv)
     jmp(mut mixed, Label { raw: 99u32 })
-    let _ = x64_bind(mut mixed, mv)
-    assert x64_finish_status(mut mixed) is .UnboundLabel
+    let _ = mixed.bind(mv)
+    assert mixed.finish(x64_patch_branch) is .UnboundLabel
     let mixed_code: [u8] = mixed.bytes.view_of()
     assert dword_at(mixed_code, 1) == 5u32
     assert dword_at(mixed_code, 6) == 0u32

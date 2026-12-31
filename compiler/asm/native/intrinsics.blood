@@ -18,7 +18,8 @@ fn NativeCode.mem_move(mut c: NativeCode, b: NativeBody, dst: u32, doff: u32, sr
     c.raw_addr(b, .A1, src, soff)?
     c.get(b, .A2, len)?
     let done = c.label()
-    if c.x86() { c.zero_flags(.A2); c.branch(.Eq, done) } else { cbz(mut c.a, .X2, done) }
+    let branch_if_zero = c.machine.flow.branch_if_zero
+    branch_if_zero(mut c, .A2, done)
     c.call_c(b, if copy { "memcpy" } else { "memmove" })
     c.bind(done)
 }
@@ -84,9 +85,10 @@ fn NativeCode.str_from(mut c: NativeCode, b: NativeBody, dst: u32, data: u32, le
     c.bind(check)
     c.imm(.Tmp, CAP_LIMIT)
     c.cmp(.A3, .Tmp)
-    c.branch(.Hs, c.trap)
+    let trap = c.trap
+    c.branch(.Hs, trap)
     c.cmp(.A2, .Tmp)
-    c.branch(.Ge, c.trap)
+    c.branch(.Ge, trap)
     c.bind(ready)
     c.pair(.Fp, b.reg(dst))
     c.st(.Fp, b.reg(dst) + 16, .A2)
@@ -113,15 +115,16 @@ fn NativeCode.atom_addr(mut c: NativeCode, b: NativeBody, target: AtomTarget) fa
     }
 }
 fn NativeCode.atom_load(mut c: NativeCode, n: u64) {
-    if c.x86() { c.read(.Acc, .Ptr, 0, n) } else { a64_atomic(mut c.a, .Acquire, n, .X9, .X11) }
+    let load = c.machine.atomics.load
+    load(mut c, n)
 }
 fn NativeCode.atom_store(mut c: NativeCode, n: u64, release: bool) {
-    if !c.x86() { a64_atomic(mut c.a, .Release, n, .X2, .X11) }
-    else if release { c.write(.Ptr, 0, .A2, n) }
-    else { x64_locked(mut c.x, .Exchange, n) }
+    let store = c.machine.atomics.store
+    store(mut c, n, release)
 }
 fn NativeCode.rmw(mut c: NativeCode, op: AtomRmwOp, n: u64) {
-    if c.x86() { x64_rmw(mut c.x, op, n) } else { arm_rmw(mut c.a, op, n) }
+    let update = c.machine.atomics.update
+    update(mut c, op, n)
 }
 /// A locked byte/word result may have stale upper bits. Atomic booleans
 /// convert every nonzero byte to true, not just its low bit.
@@ -140,15 +143,10 @@ fn NativeCode.compare_exchange(mut c: NativeCode, b: NativeBody, dst: u32, targe
     c.clear_reg(b, dst)
     c.atom_addr(b, target)?
     c.get(b, .A2, desired)?
-    if c.x86() {
-        c.get(b, .Acc, expected)?
-        x64_locked(mut c.x, .Compare, n)
-        c.set(.A3, .Eq)
-    } else {
-        c.get(b, .A3, expected)?
-        c.unsigned(.A3, n * 8)
-        arm_compare(mut c.a, n)
-    }
+    let held = c.machine.atomics.expected
+    c.get(b, held, expected)?
+    let compare_exchange = c.machine.atomics.compare_exchange
+    compare_exchange(mut c, n)
     c.atom_result(b, b.ty(expected), n)?
     c.write(.Fp, b.reg(dst) + second, .A3, 1)
     c.write(.Fp, b.reg(dst), .Acc, n)
@@ -238,54 +236,17 @@ fn NativeCode.interrupt_set(mut c: NativeCode, b: NativeBody) fails { NativeGap 
     c.st(.Ptr, off, .A1)
 }
 fn NativeCode.park(mut c: NativeCode, b: NativeBody, op: ParkOp, addr: u32, expected: Option<u32>) fails { NativeGap } {
-    if c.on is .Aarch64MacOs {
-        if op is .Wait {
-            let exp = expected ?? fail NativeGap.Inst(.MissingWaitValue)
-            // Stage addr in .Tmp (X10, outside GP lanes and addr_scratch) so .A0 cannot
-            // clobber expected if .Park operands are ever assigned to GP lanes.
-            c.get(b, .Tmp, addr)?
-            c.get(b, .A1, exp)?
-            c.mov(.A0, .Tmp)
-            c.mask(.A1, 0xffff_ffff)
-            c.imm(.A2, 4)
-            c.imm(.A3, 0)
-            c.call_c(b, "os_sync_wait_on_address")
-        } else {
-            c.get(b, .A0, addr)?
-            c.imm(.A1, 4)
-            c.imm(.A2, 0)
-            let sym = if op is .WakeAll {
-                "os_sync_wake_by_address_all"
-            } else {
-                "os_sync_wake_by_address_any"
-            }
-            c.call_c(b, sym)
-        }
-        return
-    }
-    c.get(b, .A1, addr)?
-    // syscall(SYS_futex, address, {WAIT,WAKE}_PRIVATE, value, 0, 0, 0)
-    c.imm(.A0, if c.x86() { 202 } else { 98 })
-    c.imm(.A2, if op is .Wait { 128 } else { 129 })
-    if op is .Wait { c.get(b, .A3, expected ?? fail NativeGap.Inst(.MissingWaitValue))? }
-    else { c.imm(.A3, if op is .WakeOne { 1 } else { 2147483647 }) }
-    c.imm(.A4, 0)
-    c.imm(.A5, 0)
-    if c.x86() { c.reserve(16); c.imm(.Acc, 0); c.st(.Sp, 0, .Acc) } else { mov_imm64(mut c.a, .X6, 0) }
-    c.call_c(b, "syscall")
-    if c.x86() { c.release(16) }
+    let park = c.machine.system.park
+    park(mut c, b, op, addr, expected).clone()?
 }
 
 fn NativeCode.global(mut c: NativeCode, b: NativeBody, def: u32) fails { NativeGap } {
-    let key = if c.x86() { native_lookup_sym(mut c, b.syms, def) } else { c.a.ext_syms.get_cloned(def) }
+    let find = c.machine.symbols.find
+    let key = find(mut c, b, def).clone()
     let name = key ?? fail NativeGap.Const(.MissingConstSymbol)
-    if b.dev { c.address(.Ptr, move name) }
-    else if c.x86() { lea_sym(mut c.x, .R11, name) }
-    else {
-        adrp_sym(mut c.a, .X16, name.clone())
-        add_pageoff_sym(mut c.a, .X16, .X16, name)
-        mov_reg(mut c.a, .X11, .X16)
-    }
+    if b.dev { c.address(.Ptr, move name); return }
+    let global_address = c.machine.symbols.global_address
+    global_address(mut c, move name)
 }
 
 /// A baked constant needs no import. A provider's global may itself contain
@@ -353,9 +314,9 @@ fn NativeCode.lane_binary(mut c: NativeCode, b: NativeBody, dst: u32, ty: u32, o
     let top = c.lane_start(v, 0)
     if is_float(v.s) {
         c.read(.Acc, .A5, b.reg(lhs), v.n)
-        c.fp_bits(v.s, 0)
+        c.fp_bits(v.s, .Work(0))
         c.read(.Acc, .A5, b.reg(rhs), v.n)
-        c.fp_bits(v.s, 1)
+        c.fp_bits(v.s, .Work(1))
         if op is .FloatRem { c.lane_save() }
         c.fp_op(b, v.s, op)?
         if op is .FloatRem { c.lane_restore() }
@@ -449,9 +410,9 @@ fn NativeCode.lane_op(mut c: NativeCode, b: NativeBody, dst: Option<u32>, ty: u3
             if v.w > 1 {
                 let top = c.lane_start(v, 1)
                 if is_float(v.s) {
-                    c.fp_bits(v.s, 0)
+                    c.fp_bits(v.s, .Work(0))
                     c.read(.Acc, .A5, b.reg(a), v.n)
-                    c.fp_bits(v.s, 1)
+                    c.fp_bits(v.s, .Work(1))
                     c.fp_op(b, v.s, .FloatAdd)?
                 } else { c.read(.A3, .A5, b.reg(a), v.n); c.add(.Acc, .A3) }
                 c.lane_next(v, top)
@@ -552,7 +513,7 @@ fn NativeCode.lane_op(mut c: NativeCode, b: NativeBody, dst: Option<u32>, ty: u3
                 .Fma => {
                     for i in 0u64..3 {
                         c.read(.Acc, .A5, b.reg(args[i]), v.n)
-                        c.fp_bits(v.s, i.to_u32())
+                        c.fp_bits(v.s, .Work(i))
                     }
                     c.lane_save()
                     c.call_c(b, if v.s is .F32 { "fmaf" } else { "fma" })
@@ -570,22 +531,13 @@ fn NativeCode.lane_op(mut c: NativeCode, b: NativeBody, dst: Option<u32>, ty: u3
 /// Emits literal [[SHA256_K]] data (not a host instruction stencil) into the constant pool or
 /// inline table and points `.A5` at it.
 priv fn NativeCode.sha_k(mut c: NativeCode) {
-    if c.x86() {
-        let _ = binfmt.align(mut c.x.consts, 4, 0)
-        let at = c.x.consts.len()
-        for k in SHA256_K { c.x.consts.push_u32_le(k) }
-        c.pool(.A5, at)
-    } else {
-        let next = c.label()
-        require_arm64_fit(adr_offset(mut c.a, .X5, 8))
-        c.jump(next)
-        for k in SHA256_K { c.a.bytes.push_u32_le(k) }
-        c.bind(next)
-    }
+    let table: Vec<u8> = Vec.with_capacity<u8>(256)
+    for k in SHA256_K { table.push_u32_le(k) }
+    c.constant_bytes(.A5, move table, 4)
 }
 priv fn NativeCode.ror32(mut c: NativeCode, d: G, by: u32) {
-    if c.x86() { c.mov(d, .Ptr); x64_ror32(mut c.x, d.x(), by.to_u8()) }
-    else { a64_ror_w(mut c.a, d.arm(), .X11, by) }
+    let rotate_word = c.machine.narrow.rotate_word
+    rotate_word(mut c, d, by)
 }
 priv fn NativeCode.sigma(mut c: NativeCode, x: u32, y: u32, z: u32, small: bool) {
     c.ror32(.Acc, x)
@@ -621,7 +573,8 @@ fn NativeCode.sha256(mut c: NativeCode, b: NativeBody, state: BirPlace, blocks: 
     c.addr(.A5, .Sp, 64)
     c.bind(input)
     c.read(.Acc, .A3, 0, 4)
-    if c.x86() { bswap(mut c.x, .Rax); c.shr(.Acc, .Acc, 32) } else { a64_rev_w(mut c.a, .X9, .X9) }
+    let swap_word = c.machine.narrow.swap_word
+    swap_word(mut c)
     c.write(.A4, 0, .Acc, 4)
     c.addr(.A3, .A3, 4)
     c.addr(.A4, .A4, 4)

@@ -1,0 +1,14 @@
+/// watchOS on arm64, device and simulator.
+/// A device build takes the toolchain's generic CPU. The simulator runs on the Mac and takes its CPU
+/// flag.
+namespace compiler;
+
+pub const TARGET_WATCHOS: TargetDefinition = TargetDefinition {
+    target: .Aarch64Watchos, name: .Some("watchos-arm64"), triple: "arm64-apple-watchos26.0",
+    system: SYSTEM_WATCHOS, cpu_flag: .None, clang_triple: .None, std_archive: false, ..TARGET_MACOS_ARM64
+}
+
+pub const TARGET_WATCHOS_SIMULATOR: TargetDefinition = TargetDefinition {
+    target: .Aarch64WatchosSimulator, name: .Some("watchos-sim-arm64"), triple: "arm64-apple-watchos10.4-simulator",
+    system: SYSTEM_WATCHOS_SIMULATOR, clang_triple: .None, std_archive: false, ..TARGET_MACOS_ARM64
+}

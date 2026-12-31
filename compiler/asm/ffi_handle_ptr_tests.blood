@@ -201,8 +201,8 @@ priv fn hptr_try_ccall_errno(on: LlvmTarget, m: BirModule, dst_ty: u32, ret: CRe
     let entries: Vec<Label> = []
     let defs: Vec<u32> = []
     let res = try {
-        let c = NativeCode { on, memo: abi_memo_at(m, PtrWidth.B64) }
-        let plan = NativeSig { on, ret: NativeShape {} }
+        let c = NativeCode { on, machine: machine_for_test(on), memo: abi_memo_at(m, PtrWidth.B64) }
+        let plan = NativeSig { rules: machine_for_test(on).calls, ret: NativeShape {} }
         let frame = c.frame(m, f, plan, Option<NativeProgram>.None)?
         let b = NativeBody { m, f, sites, frame, syms, entries, defs, dev: false }
         let sig = CSignature {
@@ -227,8 +227,8 @@ priv fn hptr_try_errno_both(on: LlvmTarget, m: BirModule, dst_ty: u32, ret: CRet
     let defs: Vec<u32> = []
 
     let direct = try {
-        let c = NativeCode { on, memo: abi_memo_at(m, PtrWidth.B64) }
-        let plan = NativeSig { on, ret: NativeShape {} }
+        let c = NativeCode { on, machine: machine_for_test(on), memo: abi_memo_at(m, PtrWidth.B64) }
+        let plan = NativeSig { rules: machine_for_test(on).calls, ret: NativeShape {} }
         let frame = c.frame(m, f, plan, Option<NativeProgram>.None)?
         let b = NativeBody { m, f, sites, frame, syms, entries, defs, dev: false }
         let failed = c.label()
@@ -398,7 +398,7 @@ test "native c_plan reserves 16-byte disjoint scratch slots for HandlePtr and pr
     let entries: Vec<Label> = []
     let defs: Vec<u32> = []
     for on in [LlvmTarget.X86_64Linux, LlvmTarget.Aarch64Linux, LlvmTarget.Aarch64MacOs] {
-        let c = NativeCode { on, memo: abi_memo_at(m, PtrWidth.B64) }
+        let c = NativeCode { on, machine: machine_for_test(on), memo: abi_memo_at(m, PtrWidth.B64) }
         let frame = NativeFrame { homes: NativeHomes {}, indirect: [false, false] }
         let b = NativeBody { m, f, sites, frame, syms, entries, defs, dev: false }
         for nullable in [false, true] {
@@ -490,7 +490,7 @@ test "native arm64 c_arg stages nullable HandlePtr in scratch without zeroing ca
     let syms: Vec<AsmSymbol> = []
     let entries: Vec<Label> = []
     let defs: Vec<u32> = []
-    let c = NativeCode { on: LlvmTarget.Aarch64Linux, memo: abi_memo_at(m, PtrWidth.B64) }
+    let c = NativeCode { on: .Aarch64Linux, machine: linux_arm64_machine(), memo: abi_memo_at(m, PtrWidth.B64) }
     let frame = NativeFrame { homes: NativeHomes {}, indirect: [false] }
     let b = NativeBody { m, f, sites, frame, syms, entries, defs, dev: false }
     let sig = hptr_sig("one", [CParam.HandlePtr { nullable: true }], CRet.Int { scalar: BirScalar.I64 }, true)
@@ -498,16 +498,16 @@ test "native arm64 c_arg stages nullable HandlePtr in scratch without zeroing ca
     let nul = c.label()
     c.c_arg(b, p, p.args[0], CParam.HandlePtr { nullable: true }, false, nul)?
     c.bind(nul)
-    assert a64_finish(mut c.a)
+    assert a64_finish(mut c.code)
     // p.area() == 16, a.scratch == 0 => tmp = 16 (scratch word), tmp + 8 = 24 (saved ptr).
-    assert a64_word_at(c.a, 0) == 0xF900_0FEB // str x11, [sp, #24]
-    assert a64_word_at(c.a, 1) == 0x3940_0169 // ldrb w9, [x11]
-    assert a64_word_at(c.a, 2) == 0xF100_013F // cmp x9, #0
-    assert a64_word_at(c.a, 3) == 0x5400_0040 // b.eq +8
-    assert a64_word_at(c.a, 4) == 0xF940_0569 // ldr x9, [x11, #8]
-    assert a64_word_at(c.a, 5) == 0xF900_0BE9 // str x9, [sp, #16]
-    assert a64_word_at(c.a, 6) == 0x9100_43E9 // add x9, sp, #16
-    assert a64_word_at(c.a, 7) == 0xF900_03E9 // str x9, [sp]
+    assert a64_word_at(c.code, 0) == 0xF900_0FEB // str x11, [sp, #24]
+    assert a64_word_at(c.code, 1) == 0x3940_0169 // ldrb w9, [x11]
+    assert a64_word_at(c.code, 2) == 0xF100_013F // cmp x9, #0
+    assert a64_word_at(c.code, 3) == 0x5400_0040 // b.eq +8
+    assert a64_word_at(c.code, 4) == 0xF940_0569 // ldr x9, [x11, #8]
+    assert a64_word_at(c.code, 5) == 0xF900_0BE9 // str x9, [sp, #16]
+    assert a64_word_at(c.code, 6) == 0x9100_43E9 // add x9, sp, #16
+    assert a64_word_at(c.code, 7) == 0xF900_03E9 // str x9, [sp]
 }
 
 test "native HandlePtr stages in scratch across errno failure, success writeback, and null traps" {

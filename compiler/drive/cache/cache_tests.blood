@@ -4962,7 +4962,7 @@ test "objs_lease: shared readers, read-only, busy skip, stamp cooldown, and turn
         let rcpt_file = "$rcpt_dir/${HC_HEX_2}.k2r"
         let thin_dir = "$objs/thinlto/0123456789abcdef"
         let thin_file = "$thin_dir/llvmcache-1"
-        let prov_dir = "$objs/${blood.emit.DEV_PROVIDER_LEAF}/${HC_HEX_5}"
+        let prov_dir = "$objs/dev-provider/${HC_HEX_5}"
         let prov_file = "$prov_dir/prov.bin"
         let k2_dir = "$cache/k2-std/${hc_test_k2_key("objs-lease-k2")}"
         let k2_file = "$k2_dir/pack"

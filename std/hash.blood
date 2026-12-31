@@ -289,7 +289,7 @@ priv fn mix_block(cv: [u32; 8], m: [u32; 16], c_lo: u32, c_hi: u32, block_len: u
 
 /// Byte-aligned 16-bit lane rotate right on `simd<u32, 4>` via an explicit constant byte
 /// permutation (`shufflevector`): lowers to `vpshufb` on AVX2, `pshuflw`/`pshufhw` on SSE2/SSSE3,
-/// and `i8x16.shuffle` on wasm32 SIMD without invoking `simd_swizzle` (whose `SimdIsa.Generic`
+/// and `i8x16.shuffle` on wasm32 SIMD without invoking `simd_swizzle` (whose baseline CPU
 /// fallback is a 16-way lane sweep).
 @inline(always)
 priv fn rot16_x4(v: simd<u32, 4>) -> simd<u32, 4> {
@@ -775,7 +775,7 @@ priv fn splat_key_x8(key: [u32; 8]) -> [simd<u32, 8>; 8] {
 
 /// BLAKE3 8-wide quarter-round. The byte-aligned 16-bit rotate uses
 /// `std.simd.u32x8.rotate_right`, while the 8-bit rotate uses an explicit inline constant byte
-/// permutation (`shufflevector`) rather than `u8x32.swizzle` (whose `SimdIsa.Generic` fallback
+/// permutation (`shufflevector`) rather than `u8x32.swizzle` (whose baseline CPU fallback
 /// is a 32-way lane sweep) or a separate helper (which would exceed inlining depth inside
 /// `merge_gstack_half -> mix_block_x8 -> round_x8 -> g8` and emit 112 `call` + `vzeroupper`
 /// sequences on AVX2).

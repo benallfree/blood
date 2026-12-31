@@ -1170,39 +1170,48 @@ priv const WINDOWS_BUILD_TOOLS_WINGET: str =
 priv const WINDOWS_BUILD_TOOLS_ARM64_WINGET: str =
     "winget install Microsoft.VisualStudio.2022.BuildTools --override \"--quiet --wait --add Microsoft.VisualStudio.Workload.VCTools --add Microsoft.VisualStudio.Component.VC.Tools.ARM64 --includeRecommended\""
 
-/// Which Visual Studio Build Tools / Windows SDK install command a Windows Clang hint names.
-@derive(Copy, std.Eq)
-priv enum WindowsSdkHint { X64, Arm64 }
+/// What a Windows computer needs besides LLVM to build for a CPU.
+pub struct WindowsBuildTools {
+    /// The parts to install and the command that does.
+    pub install: str
+    /// The hint for a link that didn't find them.
+    pub missing: str
+}
 
-/// Select the Windows SDK / MSVC Build Tools hint for `target`, falling back to `host_arch` when no
-/// target was supplied. Non-Windows targets (such as Wasm or Linux) need no Windows SDK.
-priv fn windows_sdk_hint_for(target: Option<Target>, host_arch: Option<compiler.TargetArch>) -> Option<WindowsSdkHint> {
-    match target {
-        .Some(t) => if !t.is_windows() {
-            .None
-        } else if t.arch() is .Aarch64 {
-            .Some(.Arm64)
-        } else {
-            .Some(.X64)
-        }
-        .None => match host_arch {
-            .Some(.Aarch64) => .Some(.Arm64)
-            .Some(.Wasm32) => .None
-            .Some(.X86_64) | .None => .Some(.X64)
-        }
+pub fn windows_x64_build_tools() -> WindowsBuildTools {
+    WindowsBuildTools {
+        install: "Visual Studio Build Tools with the C++ desktop workload and Windows SDK (`$WINDOWS_BUILD_TOOLS_WINGET`)",
+        missing: "hint: Windows SDK or MSVC CRT libraries were not found. Install Visual Studio Build Tools with the C++ desktop workload (`$WINDOWS_BUILD_TOOLS_WINGET`) or run from the `x64 Native Tools Command Prompt`.",
     }
+}
+
+pub fn windows_arm64_build_tools() -> WindowsBuildTools {
+    WindowsBuildTools {
+        install: "Visual Studio Build Tools with the C++ desktop workload, ARM64 build tools, and Windows SDK (`$WINDOWS_BUILD_TOOLS_ARM64_WINGET`)",
+        missing: "hint: Windows ARM64 SDK or MSVC CRT libraries were not found for `aarch64-pc-windows-msvc`. Install the Visual Studio ARM64 C++ build tools component (`Microsoft.VisualStudio.Component.VC.Tools.ARM64`) and Windows SDK via Visual Studio Installer or `$WINDOWS_BUILD_TOOLS_ARM64_WINGET`, or run from an ARM64 Visual Studio Developer Prompt.",
+    }
+}
+
+/// What a Windows computer needs to build for `target`, or for `host_arch` when no target was
+/// supplied. Targets such as Wasm or Linux need nothing from Microsoft.
+priv fn windows_build_tools_for(target: Option<Target>, host_arch: Option<compiler.TargetArch>) -> Option<WindowsBuildTools> {
+    let arch = match target {
+        .Some(t) => if t.toolchain().build_tools { t.arch() } else { return .None }
+        .None => host_arch ?? compiler.host_arch_of(.X86_64)
+    }
+    let .Some(tools) = arch.tools().windows_build_tools else { return .None }
+    .Some(tools())
 }
 
 /// Package-manager install instructions for Clang `MIN_CLANG_MAJOR+` on `os` (each command backticked).
 /// Includes the Windows SDK / MSVC Build Tools note only when `windows_sdk` is `.Some`, so upgrade
 /// hints and non-Windows targets (such as Wasm) do not ask to install Build Tools.
-priv fn clang_install_how(os: std.os.Os, windows_sdk: Option<WindowsSdkHint>) -> str {
+priv fn clang_install_how(os: std.os.Os, windows_sdk: Option<WindowsBuildTools>) -> str {
     match os {
         .MacOs => "Xcode Command Line Tools (`xcode-select --install`) or Homebrew LLVM (`brew install llvm`)"
         .Linux | .Wasm => "`sudo apt install clang lld` (Debian/Ubuntu; if your distro ships Clang older than $MIN_CLANG_MAJOR, install a newer release from https://apt.llvm.org), `sudo dnf install clang lld` (Fedora), or `sudo pacman -S clang lld` (Arch)"
         .Windows => match windows_sdk {
-            .Some(.X64) => "LLVM (`winget install LLVM.LLVM` or `scoop install llvm`) and Visual Studio Build Tools with the C++ desktop workload and Windows SDK (`$WINDOWS_BUILD_TOOLS_WINGET`)"
-            .Some(.Arm64) => "LLVM (`winget install LLVM.LLVM` or `scoop install llvm`) and Visual Studio Build Tools with the C++ desktop workload, ARM64 build tools, and Windows SDK (`$WINDOWS_BUILD_TOOLS_ARM64_WINGET`)"
+            .Some(tools) => "LLVM (`winget install LLVM.LLVM` or `scoop install llvm`) and ${tools.install}"
             .None => "LLVM (`winget install LLVM.LLVM` or `scoop install llvm`)"
         }
     }
@@ -1225,7 +1234,7 @@ pub fn spawn_failure_hint(
     host_arch: Option<compiler.TargetArch> = .None,
 ) -> Option<str> {
     if item != "compiler identity" || !word.starts_with("could not start ") { return Option<str>.None }
-    let win_sdk: Option<WindowsSdkHint> = if os is .Windows { windows_sdk_hint_for(target, host_arch) } else { .None }
+    let win_sdk: Option<WindowsBuildTools> = if os is .Windows { windows_build_tools_for(target, host_arch) } else { .None }
     let how = clang_install_how(os, win_sdk)
     let env_ex = clang_env_example(os)
     let hint = match os {

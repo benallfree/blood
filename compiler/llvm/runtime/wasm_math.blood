@@ -640,11 +640,10 @@ priv enum I128DivLibcallAbi {
 /// (`__udivti3`, `__umodti3`, `__divti3`, `__modti3`) for Windows COFF targets, whose MSVC
 /// CRT/UCRT link libraries provide no compiler-rt 128-bit division builtins.
 priv fn push_windows_i128_div_libcalls(mut out: str, target: LlvmTarget) {
-    if !target_is_windows(target) { return }
-    let abi = match target_profile(target).arch {
-        .X86_64 => I128DivLibcallAbi.CoffWin64Comdat
-        .Aarch64 => I128DivLibcallAbi.CoffAarch64Comdat
-        .Wasm32 => return
+    let abi = match target_definition(target).c_abi {
+        .Win64 => I128DivLibcallAbi.CoffWin64Comdat
+        .Aapcs64 => I128DivLibcallAbi.CoffAarch64Comdat
+        _ => return
     }
     ensure_rt_decl(mut out, "@llvm.trap", DECL_TRAP)
     push_i128_divmod(mut out, "", abi)

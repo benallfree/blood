@@ -128,7 +128,7 @@ priv fn scu_emit_mode(triple: str, closure_ty: u32, move_cap: bool, mode: RtMode
 }
 
 priv fn runtime_decls_at_for_test(mode: RtMode, target: LlvmTarget) -> Vec<UnitRtDecl> {
-    if target_is_wasm(target) { runtime_decls_for(mode, PtrWidth.B32) }
+    if (target_profile(target).obj_format is .Wasm) { runtime_decls_for(mode, PtrWidth.B32) }
     else { runtime_decls_for_target(mode, target) }
 }
 

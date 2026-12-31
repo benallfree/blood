@@ -48,13 +48,13 @@ test "native backend refuses padded @repr(C, union) members and keeps dense ones
         let mx = np_union_case(kind)
         assert (try lower_x64_image(mx, [0], [])) is .Err(.Place(.PaddedUnionMember))
         let ma = np_union_case(kind)
-        assert (try lower_module_arm64(ma, Arm64Target.Aapcs64, [])) is .Err(.Place(.PaddedUnionMember))
+        assert (try lower_module_arm64(ma, LlvmTarget.Aarch64Linux, [])) is .Err(.Place(.PaddedUnionMember))
     }
     for kind in [3u32, 4u32] {
         let mx = np_union_case(kind)
         assert lower_x64_image(mx, [0], [])?.text.len() > 0
         let ma = np_union_case(kind)
-        assert lower_module_arm64(ma, Arm64Target.Aapcs64, [])?.text.len() > 0
+        assert lower_module_arm64(ma, LlvmTarget.Aarch64Linux, [])?.text.len() > 0
     }
 }
 

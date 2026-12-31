@@ -428,7 +428,7 @@ test "wasm32 rounds f16 arithmetic, reduce_add, and narrowing casts via runtime 
             let red_ir = emit_fn_unit(ir_probe_unit(wasm_f16_reduce_add_wire(4, triple, sid, ""), [])?)?
             sid += 1
             let sl_u = ir_probe_unit(wasm_f16_slice_add_wire(8, triple, sid), [])?
-            sl_u.simd_isa = .WasmSimd128
+            sl_u.cpu_level = Wasm32Level.Simd128.level()
             let sl_ir = emit_fn_unit(sl_u)?
             sid += 1
             for (tc_cc, tc_tag) in ccs {
@@ -459,20 +459,20 @@ test "wasm32 rounds f16 arithmetic, reduce_add, and narrowing casts via runtime 
             for (kind, name) in scalar_cases {
                 let u = ir_probe_unit(wasm_f16_scalar_wire(kind, triple, sid, name), [])?
                 u.rt_mode = .Library
-                u.simd_isa = .WasmSimd128
+                u.cpu_level = Wasm32Level.Simd128.level()
                 units.push(u)
                 sid += 1
             }
             for (bop, name) in vec_cases {
                 let u = ir_probe_unit(wasm_f16_vec_binop_wire(bop, 4, triple, sid, name), [])?
                 u.rt_mode = .Library
-                u.simd_isa = .WasmSimd128
+                u.cpu_level = Wasm32Level.Simd128.level()
                 units.push(u)
                 sid += 1
             }
             let ru = ir_probe_unit(wasm_f16_reduce_add_wire(4, triple, sid, "reduce_add_f16x4"), [])?
             ru.rt_mode = .Library
-            ru.simd_isa = .WasmSimd128
+            ru.cpu_level = Wasm32Level.Simd128.level()
             units.push(ru)
             sid += 1
             let shard_ir = emit_fn_shard(units, ShardConfig { target: triple.clone() })?

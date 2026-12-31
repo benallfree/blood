@@ -3,15 +3,12 @@
 /// are all prerequisites of the receipt, never answers in their own right.
 namespace blood.emit;
 
+/// The format of a saved index and its receipt.
 priv const DEV_INDEX_SCHEMA: str = "b2.arm64.image.v10"
 /// The development image's own digest domain for its static link table
 /// (`.meta` file), so the dev stream shares no identity with V1 link receipts.
 pub const DEV_STATIC_DOMAIN: str = "b2.dev.static.v1"
-/// Subdirectory beneath an `objs` root holding arm64 direct-dev state.
-pub const DEV_ARM64_LEAF: str = "dev-arm64"
-/// Subdirectory beneath an `objs` root holding x86_64 direct-dev state.
-pub const DEV_X64_LEAF: str = "dev-x64"
-/// Subdirectory beneath `DEV_ARM64_LEAF` or `DEV_X64_LEAF` holding incremental dev streams.
+/// The folder in [[DevImages.folder]] that holds incremental dev streams.
 pub const DEV_STREAMS_LEAF: str = "streams"
 /// Sibling lock-file suffix appended to a dev stream base path.
 pub const DEV_STREAM_LOCK_SUFFIX: str = ".lock"
@@ -160,8 +157,8 @@ priv fn dev_x64_tool_probe_with(clang: str, target: str, mode: ProbeLldMode, lin
 /// because it will try standalone static ELF or direct dynamic Layer 1 PIE emission first.
 /// Returns `(standalone, no_cc_layer1)`. When either flag is true, `dev_selection` invokes
 /// [[DevProviderProbe.before_provider]] right before falling back to the provider path.
-pub fn dev_x64_no_cc_modes(allow_standalone: bool, x64: bool, purpose: blood.drive_core.EmitPurpose, output: str, has_layer1: bool) -> (bool, bool) needs { std.os.Libc } {
-    let eligible = allow_standalone && x64 && purpose is .Dev && output != ""
+pub fn dev_x64_no_cc_modes(allow_standalone: bool, shares_runtime: bool, purpose: blood.drive_core.EmitPurpose, output: str, has_layer1: bool) -> (bool, bool) needs { std.os.Libc } {
+    let eligible = allow_standalone && shares_runtime && purpose is .Dev && output != ""
     let standalone = eligible && x64_standalone_requested()
     let no_cc_layer1 = eligible && !standalone && has_layer1
     (standalone, no_cc_layer1)
@@ -186,17 +183,17 @@ priv fn dev_canonical_output_path(path: str) -> Option<str> needs { std.os.Libc 
     .Some(std.path.join_in(flavor, resolved, leaf))
 }
 
-/// Ensures `<objs_dir>/<arch_leaf>/streams` exists as a chain of real directories, refusing a
+/// Ensures `<objs_dir>/<folder>/streams` exists as a chain of real directories, refusing a
 /// symlink (including a dangling one) or non-directory at any of the three components before
 /// resolving the canonical stream root path.
-priv fn dev_ensure_stream_root(objs_dir: str, arch_leaf: str) -> Option<str> needs { std.os.Libc } {
+priv fn dev_ensure_stream_root(objs_dir: str, folder: str) -> Option<str> needs { std.os.Libc } {
     let objs_fd = (try emit_ensure_real_dir(objs_dir)).ok() ?? return .None
     defer std.os.DirFd.close_quiet(move objs_fd)
-    let arch_fd = emit_ensure_real_subdir(objs_fd, arch_leaf) ?? return .None
+    let arch_fd = emit_ensure_real_subdir(objs_fd, folder) ?? return .None
     defer std.os.DirFd.close_quiet(move arch_fd)
     let streams_fd = emit_ensure_real_subdir(arch_fd, DEV_STREAMS_LEAF) ?? return .None
     defer std.os.DirFd.close_quiet(move streams_fd)
-    let root = "$objs_dir/$arch_leaf/$DEV_STREAMS_LEAF"
+    let root = "$objs_dir/$folder/$DEV_STREAMS_LEAF"
     provide { std.sys.SystemFs } { (try std.sys.Fs.resolve(root)).ok() }
 }
 
@@ -204,14 +201,13 @@ priv fn dev_stream_for<R: bind.Pack, S: bind.Pack>(roots: R, purpose: blood.driv
     // Mutable package inputs require the native planner. Keep these builds
     // eligible for direct emission but never skip its input validation.
     if opts.objs_dir == "" || dev_has_native(opts) { return .None }
-    let x64 = compiler.target_from_triple(opts.target) is .Some(.X86_64Linux)
-    let arch_leaf = if x64 { DEV_X64_LEAF } else { DEV_ARM64_LEAF }
-    let dir = dev_ensure_stream_root(opts.objs_dir, arch_leaf) ?? return .None
+    let images = dev_images_for(opts.target) ?? return .None
+    let dir = dev_ensure_stream_root(opts.objs_dir, images.folder) ?? return .None
     let testing = purpose is .Test
     let out = if testing { output.clone() } else { dev_canonical_output_path(output) ?? return .None }
     let slot = blood.codec.pack(cd_purpose_digest(purpose))
     if testing { bind.Pack.pack(roots, mut slot.items) } else { bind.Pack.pack(out, mut slot.items) }
-    let key = blood.digest(if x64 { "b2.x64.stream.v1" } else { "b2.arm64.stream.v1" }, slot.view_of())
+    let key = blood.digest(blood.DEV_STREAM_DOMAIN, slot.view_of())
     let base = "$dir/${key.hex()}"
     let path = if testing { "$base.bin" } else { out }
     let req = blood.codec.pack(key)
@@ -224,25 +220,18 @@ priv fn dev_stream_for<R: bind.Pack, S: bind.Pack>(roots: R, purpose: blood.driv
     bind.Pack.pack(opts.cc_path, mut req.items)
     bind.Pack.pack(opts.symbols, mut req.items)
     bind.Pack.pack(opts.test_link_context, mut req.items)
-    // Darwin's selected SDK and deployment target shape the dylib it provisions. A Linux x64
-    // provider is the host clang's own target, so a stray DEVELOPER_DIR on a Linux box must not
-    // move its stream key.
-    let env_names: Vec<str> = if x64 {
-        ["BLOOD_CPU", "PATH", "LIBRARY_PATH", "COMPILER_PATH", "GCC_EXEC_PREFIX", "BLOOD_DEV_CC", "BLOOD_DEV_PROVISION", "BLOOD_LIBLLVM", "BLOOD_LD"]
-    } else {
-        ["BLOOD_CPU", "PATH", "DEVELOPER_DIR", "SDKROOT", "TOOLCHAINS", "MACOSX_DEPLOYMENT_TARGET", "LIBRARY_PATH", "BLOOD_DEV_CC", "BLOOD_DEV_PROVISION"]
-    }
-    for name in env_names {
+    let environment = images.environment
+    for name in environment() {
         bind.Pack.pack(blood.drive_core.env_text(name), mut req.items)
     }
-    if x64 {
+    if images.pins_linker {
         bind.Pack.pack(x64_linker_env_tag(), mut req.items)
     }
     bind.Pack.pack(opts.host_cache, mut req.items)
     bind.Pack.pack(opts.host_cache_access is .ReadOnly, mut req.items)
-    bind.Pack.pack(dev_provider_cache_dir(x64, opts.objs_dir, opts.host_cache, opts.host_cache_access), mut req.items)
-    if x64 { bind.Pack.pack(opts.std_dev_runtime, mut req.items) }
-    let (standalone, no_cc_layer1) = dev_x64_no_cc_modes(allow_standalone, x64, purpose, output, opts.std_dev_runtime is .Some(_))
+    bind.Pack.pack(dev_provider_cache_dir(images, opts.objs_dir, opts.host_cache, opts.host_cache_access), mut req.items)
+    if images.shared_runtime { bind.Pack.pack(opts.std_dev_runtime, mut req.items) }
+    let (standalone, no_cc_layer1) = dev_x64_no_cc_modes(allow_standalone, images.shared_runtime, purpose, output, opts.std_dev_runtime is .Some(_))
     bind.Pack.pack(standalone, mut req.items)
     bind.Pack.pack(no_cc_layer1, mut req.items)
     let self_path = std.os.self_path() ?? return .None
@@ -251,17 +240,18 @@ priv fn dev_stream_for<R: bind.Pack, S: bind.Pack>(roots: R, purpose: blood.driv
         let selector = cc_find_path_in(opts.cc_path, blood.drive_core.env_text("PATH"), [], blood.drive_core.host_path_style()) ?? return .None
         let resolved = provide { std.sys.SystemFs } { std.sys.Fs.resolve(selector) ?? return .None }
         bind.Pack.pack((resolved.clone(), dev_generation(resolved) ?? return .None), mut req.items)
-        if x64 {
+        if images.pins_linker {
             let tools = dev_x64_tool_probe(opts.cc_path, opts.target, dev_x64_provider_link_args(opts.link)) ?? return .None
             bind.Pack.pack(tools, mut req.items)
         }
     }
-    if x64 { return .Some(DevStream { base, testing, path, request: blood.digest("b2.x64.image.v1", req.view_of()), standalone, no_cc_layer1 }) }
-    // Track the platform's selected toolchain without launching xcrun on
-    // the fast path. The resolved clang itself is sealed at provisioning.
-    let selected: Option<ToolGeneration> = try { .Some(tool_generation(std.os.lstat("/var/db/xcode_select_link")?)) } catch { std.os.Errno { .. } => Option<ToolGeneration>.None }
-    bind.Pack.pack(selected, mut req.items)
-    .Some(DevStream { base, testing, path, request: blood.digest(DEV_INDEX_SCHEMA, req.view_of()) })
+    if images.tools_link != "" {
+        // Track the platform's selected toolchain without launching xcrun on
+        // the fast path. The resolved clang itself is sealed at provisioning.
+        let selected: Option<ToolGeneration> = try { .Some(tool_generation(std.os.lstat(images.tools_link)?)) } catch { std.os.Errno { .. } => Option<ToolGeneration>.None }
+        bind.Pack.pack(selected, mut req.items)
+    }
+    .Some(DevStream { base, testing, path, request: blood.digest(DEV_INDEX_SCHEMA, req.view_of()), standalone, no_cc_layer1 })
 }
 
 /// Opens `${stream.base}.lock` through `blood.host.StageDir` (regular file,
@@ -720,7 +710,7 @@ priv fn dev_hot_verify_cc(
 priv fn dev_hot_decline_current(
     stream: DevStream,
     decline: DevDecline,
-    is_x64: bool,
+    pins_linker: bool,
     clang: str,
     target: str,
 ) -> bool needs { std.os.Libc } {
@@ -730,7 +720,7 @@ priv fn dev_hot_decline_current(
         return self_path == decline.tool
             && dev_generation(decline.tool) == .Some(decline.generation)
     }
-    let x64_check: DevX64ToolCheck = if !is_x64 {
+    let x64_check: DevX64ToolCheck = if !pins_linker {
         .NonX64
     } else if stream.standalone || stream.no_cc_layer1 {
         .LiveProbe
@@ -746,7 +736,7 @@ priv fn dev_hot_decline_current(
 /// Resolve the `(tool, generation, x64_tools)` binding for a `.k2.receipt`: `pinned = .None`
 /// binds to `self_path`, while `pinned = .Some(pin)` re-verifies the live external toolchain.
 priv fn dev_hot_resolve_seal_tool(
-    is_x64: bool,
+    pins_linker: bool,
     clang: str,
     target: str,
     move pinned: Option<DevProviderTool>,
@@ -758,8 +748,8 @@ priv fn dev_hot_resolve_seal_tool(
             .Some((self_path, gen, Option<DevX64Toolchain>.None))
         }
         .Some(pin) => {
-            if is_x64 != (pin.x64_tools is .Some) { return .None }
-            let live = dev_capture_provider_tool(is_x64, clang, target) ?? return .None
+            if pins_linker != (pin.x64_tools is .Some) { return .None }
+            let live = dev_capture_provider_tool(pins_linker, clang, target) ?? return .None
             if live != pin { return .None }
             let DevProviderTool { tool, generation, x64_tools } = move pin
             .Some((tool, generation, x64_tools))
@@ -773,7 +763,7 @@ priv fn dev_hot_resolve_seal_tool(
 priv fn dev_hot_seal_decline(
     stream: DevStream,
     move key: DevDeclineKey,
-    is_x64: bool,
+    pins_linker: bool,
     clang: str,
     target: str,
     move pinned: Option<DevDeclineCc>,
@@ -784,7 +774,7 @@ priv fn dev_hot_seal_decline(
         .Some(DevDeclineCc { tool, cc_digest }) => (.Some(tool), .Some(cc_digest))
     }
     let (tool, generation, x64_tools) =
-        dev_hot_resolve_seal_tool(is_x64, clang, target, move pin_tool) ?? return false
+        dev_hot_resolve_seal_tool(pins_linker, clang, target, move pin_tool) ?? return false
     let decline = DevDecline {
         request: stream.request, key, cc_digest, tool, generation, x64_tools,
         reason: reason.clone(),
@@ -838,10 +828,10 @@ pub struct DevProviderTool {
     priv x64_tools: Option<DevX64Toolchain>
 }
 
-priv fn dev_capture_provider_tool_mode(is_x64: bool, clang: str, target: str, link_args: Vec<str>, mode: ProbeLldMode) -> Option<DevProviderTool> needs { std.os.Libc } {
+priv fn dev_capture_provider_tool_mode(pins_linker: bool, clang: str, target: str, link_args: Vec<str>, mode: ProbeLldMode) -> Option<DevProviderTool> needs { std.os.Libc } {
     let tool = dev_tool_file(clang) ?? return .None
     let generation = dev_generation(tool) ?? return .None
-    let x64_tools: Option<DevX64Toolchain> = if is_x64 {
+    let x64_tools: Option<DevX64Toolchain> = if pins_linker {
         let probed = dev_x64_tool_probe_with(clang, target, mode, link_args) ?? return .None
         let .Some(after) = dev_tool_file(clang) else { return .None }
         if after != tool || dev_generation(tool) != .Some(generation) { return .None }
@@ -852,12 +842,12 @@ priv fn dev_capture_provider_tool_mode(is_x64: bool, clang: str, target: str, li
     .Some(DevProviderTool { tool, generation, x64_tools })
 }
 
-/// Capture the resolved compiler driver, its file generation, and (for x64) the effective linker
+/// Capture the resolved compiler driver, its file generation, and (when `pins_linker`) the effective linker
 /// for `link_args` and `libLLVM` generations. Re-checks the driver after probing `x64_tools` and
 /// fails closed (`.None`) if any required tool cannot be resolved, lacks a usable generation, or
 /// drifts mid-probe.
-pub fn dev_capture_provider_tool_for(is_x64: bool, clang: str, target: str, link_args: Vec<str>) -> Option<DevProviderTool> needs { std.os.Libc } {
-    dev_capture_provider_tool_mode(is_x64, clang, target, link_args, .Auto)
+pub fn dev_capture_provider_tool_for(pins_linker: bool, clang: str, target: str, link_args: Vec<str>) -> Option<DevProviderTool> needs { std.os.Libc } {
+    dev_capture_provider_tool_mode(pins_linker, clang, target, link_args, .Auto)
 }
 
 /// Capture the resolved compiler driver, its file generation, `libLLVM` generation, and the exact
@@ -868,12 +858,12 @@ pub fn dev_capture_provider_tool_literal(clang: str, target: str, lld_flag: Opti
     dev_capture_provider_tool_mode(true, clang, target, link_args, .Literal { flag: lld_flag.clone() })
 }
 
-/// Capture the resolved compiler driver, its file generation, and (for x64) its effective linker
+/// Capture the resolved compiler driver, its file generation, and (when `pins_linker`) its effective linker
 /// and `libLLVM` generations. Re-checks the driver after probing `x64_tools` and fails closed
 /// (`.None`) if any required tool cannot be resolved, lacks a usable generation, or drifts
 /// mid-probe.
-pub fn dev_capture_provider_tool(is_x64: bool, clang: str, target: str) -> Option<DevProviderTool> needs { std.os.Libc } {
-    dev_capture_provider_tool_for(is_x64, clang, target, [])
+pub fn dev_capture_provider_tool(pins_linker: bool, clang: str, target: str) -> Option<DevProviderTool> needs { std.os.Libc } {
+    dev_capture_provider_tool_for(pins_linker, clang, target, [])
 }
 
 /// Persist a cold snapshot's `.k2.{index,hot,receipt}` files using `pinned` (captured before

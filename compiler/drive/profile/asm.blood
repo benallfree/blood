@@ -319,7 +319,7 @@ fn prof_asm_strip_addr(line: str) -> Option<str> {
     if body == "" { .None } else { .Some(body) }
 }
 
-fn prof_asm_strip_inline_comment(insn: str, is_arm64: bool) -> str {
+fn prof_asm_strip_inline_comment(insn: str, hash_comments: bool) -> str {
     let in_quote = false
     let cut = insn.len
     let i = 0u64
@@ -329,7 +329,7 @@ fn prof_asm_strip_inline_comment(insn: str, is_arm64: bool) -> str {
         if !in_quote {
             if b == ';' { cut = i; break }
             if b == '/' && i + 1u64 < insn.len && insn.byte(i + 1u64) == '/' { cut = i; break }
-            if !is_arm64 && b == '#' { cut = i; break }
+            if hash_comments && b == '#' { cut = i; break }
             if b == '<' && (i == 0u64 || insn.byte(i - 1u64) == ' ' || insn.byte(i - 1u64) == '\t') { cut = i; break }
         }
         i += 1u64
@@ -340,12 +340,12 @@ fn prof_asm_strip_inline_comment(insn: str, is_arm64: bool) -> str {
 /// Extracts clean instruction-only assembly suitable for `llvm-mca` from disassembled function
 /// lines, stripping source comments, addresses, raw instruction bytes, labels, and directives.
 /// Returns `(assembly_text, instruction_count)`.
-pub fn prof_asm_sanitize_for_mca(lines: Vec<str>, is_arm64: bool) -> (str, u64) {
+pub fn prof_asm_sanitize_for_mca(lines: Vec<str>, hash_comments: bool) -> (str, u64) {
     let out: Vec<str> = []
     for raw_ln in lines {
         let ln = prof_asm_trim_cr(raw_ln)
         let .Some(body) = prof_asm_strip_addr(ln) else { continue }
-        let clean = prof_asm_strip_inline_comment(body, is_arm64)
+        let clean = prof_asm_strip_inline_comment(body, hash_comments)
         if clean == "" || clean.starts_with(".") || clean.ends_with(":") || pstat_is_reloc_body(clean) { continue }
         out.push(clean)
     }
@@ -474,15 +474,8 @@ pub fn prof_asm_mca_cpu_for(triple: str, is_host: bool, detected_cpu: str, cpu_o
         return ov
     }
     let .Some(pt) = (try blood.drive_core.Target.parse(triple)).ok() else { return "generic" }
-    match pt.arch() {
-        .Aarch64 => if pt.is_apple() { "apple-m1" } else { "generic" },
-        .X86_64 => {
-            if is_host && detected_cpu.starts_with("zen4") { "znver4" }
-            else if is_host && detected_cpu.starts_with("zen3") { "znver3" }
-            else { "x86-64-v3" }
-        }
-        .Wasm32 => "generic",
-    }
+    let mca_cpu = pt.arch().tools().mca_cpu
+    mca_cpu(pt.llvm_target(), if is_host { detected_cpu } else { "" }).clone()
 }
 
 /// One-line degrade-on-miss note when `--mca` is requested and `llvm-mca` is not installed.
@@ -511,17 +504,12 @@ pub fn prof_asm_disasm_args(tool: AsmDisasmTool, obj_path: str, obj_sym: str, wa
 
 /// Whether `blood profile --asm` can scan function symbols from `target`'s object format
 /// (currently ELF and Mach-O; Windows COFF and WebAssembly are not yet scanned).
-pub fn prof_asm_target_supported(target: blood.drive_core.Target) -> bool {
-    match target.obj_format() {
-        compiler.ObjFormat.Elf | compiler.ObjFormat.MachO => true
-        compiler.ObjFormat.Coff | compiler.ObjFormat.Wasm => false
-    }
-}
+pub fn prof_asm_target_supported(target: blood.drive_core.Target) -> bool { target.toolchain().profiles_asm }
 
 /// Whether GNU `objdump` may be used as a fallback disassembler: only on Linux hosts when
 /// inspecting an ELF object matching the physical host architecture.
 pub fn prof_asm_allows_gnu_objdump(host_os: u8, target: blood.drive_core.Target, host: blood.drive_core.Target) -> bool {
-    host_os == 0u8 && target.is_elf() && target.arch() == host.arch()
+    host_os == 0u8 && target.toolchain().linker is .Elf && target.arch() == host.arch()
 }
 
 /// Groups indices `0..take` of `syms` by distinct `obj_path` in first-seen order so `otool -tV`
@@ -936,8 +924,8 @@ fn prof_run_asm_report(
     let is_phys_host = parsed_target is .Some(t) && t == phys_host
     let mca_opt: Option<ProfileMca> = .None
     if want_mca && first_name != "" {
-        let is_arm64 = parsed_target is .Some(t) && t.arch() is .Aarch64
-        let (clean_asm, insn_count) = prof_asm_sanitize_for_mca(first_raw_lines, is_arm64)
+        let hash_comments = !(parsed_target is .Some(t)) || t.arch().tools().hash_comments
+        let (clean_asm, insn_count) = prof_asm_sanitize_for_mca(first_raw_lines, hash_comments)
         let mcpu = prof_asm_mca_cpu_for(target.triple, is_phys_host, target.cpu, blood.drive_core.env_text("BLOOD_CPU"))
         let mca_tool = blood.drive_core.find_host_tool_for_cc("llvm-mca", blood.drive_core.ToolKind.Llvm, cc_path)
         let (mo, mnote) = prof_asm_run_mca(move ProfAsmMcaRunSpec {

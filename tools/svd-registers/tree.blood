@@ -1,0 +1,77 @@
+/// The SVD file as a tree of elements.
+namespace svd_registers
+
+/// The file isn't well-formed XML, or it holds something the generator doesn't handle.
+pub struct BadSvd { pub why: str }
+
+/// One element: its text, and the elements inside it.
+pub struct Node {
+    priv name: str
+    priv derived_from: str = ""
+    priv text: str = ""
+    priv children: Vec<Node> = []
+}
+
+/// Reads the whole file into its root element.
+priv fn parse_tree(src: [u8]) -> Node fails { BadSvd } {
+    let scanner = xml.Scanner.new()
+    scanner.push(src)
+    scanner.finish()
+    let open: Vec<Node> = [Node { name: "" }]
+    loop {
+        match next_token(mut scanner)? {
+            .Token { token } => {
+                let buf = scanner.buffer()
+                match token.kind {
+                    .StartTag => open.push(start(token, buf)?),
+                    .EmptyTag => {
+                        let node = start(token, buf)?
+                        open[open.len() - 1].children.push(move node)
+                    },
+                    .EndTag => {
+                        if open.len() < 2 { fail BadSvd { why: "a closing tag has no opening tag" } }
+                        let done = open.pop() catch { NotFound => fail BadSvd { why: "a closing tag has no opening tag" } }
+                        open[open.len() - 1].children.push(move done)
+                    },
+                    .Text => open[open.len() - 1].text.push(xml.decode(token.content(buf))),
+                    .Cdata | .Comment | .Pi | .Declaration => {},
+                }
+            },
+            .NeedMore | .Eof => break,
+        }
+    }
+    if open.len() != 1 { fail BadSvd { why: "the file ends inside <${open[open.len() - 1].name}>" } }
+    for root in open[0].children { if root.name == "device" { return root.clone() } }
+    fail BadSvd { why: "there is no <device>" }
+}
+
+priv fn next_token(mut scanner: xml.Scanner) -> xml.Step fails { BadSvd } {
+    scanner.next() catch { _ => fail BadSvd { why: "bad XML near byte ${scanner.offset()}" } }
+}
+
+priv fn start(token: xml.Token, buf: [u8]) -> Node fails { BadSvd } {
+    let name = std.text.from_utf8_slice(token.local(buf)) catch { std.Malformed { .. } => fail BadSvd { why: "a tag name isn't UTF-8" } }
+    let derived_from = match token.attr(buf, "derivedFrom") {
+        .Some(attr) => attr.value(buf),
+        .None => "",
+    }
+    Node { name: move name, derived_from: move derived_from }
+}
+
+/// The trimmed text of the child called `name`, or "" without one.
+pub fn Node.get(n: Node, name: str) -> str {
+    for c in n.children { if c.name == name { return c.text.trim().clone() } }
+    ""
+}
+
+/// The number in the child called `name`, or `missing` without one.
+pub fn Node.number(n: Node, name: str, missing: u64) -> u64 fails { BadSvd } {
+    let text = n.get(name)
+    if text == "" { return missing }
+    try {
+        if text.starts_with("0x") { std.num.parse_u64_radix(text[2..], 16)? } else { std.num.parse_u64(text)? }
+    } catch {
+        std.Malformed { .. } => fail BadSvd { why: "$name is $text" },
+        std.Overflow { .. } => fail BadSvd { why: "$name is $text" },
+    }
+}

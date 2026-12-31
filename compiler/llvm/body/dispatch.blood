@@ -52,7 +52,7 @@ priv fn plan_dispatch(
     block_lifetime_ends: Vec<BlockLifetimeEnd>, linkage: IrLinkage, jt: JumpThreadPlan, gate: JtGate,
 ) -> DispatchPlan {
     let none = DispatchPlan {}
-    if gate is .Off || linkage is .AvailableExternally || target_is_wasm(c.target) { return none }
+    if gate is .Off || linkage is .AvailableExternally || !target_cpu(c.target).jumps_to_addresses { return none }
     let nb = c.f.blocks.len()
     let nr = c.f.reg_types.len()
     let head = nb

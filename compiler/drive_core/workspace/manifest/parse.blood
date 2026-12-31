@@ -37,6 +37,9 @@ pub struct LinkSpec {
     /// links. Never written in a `Link` block; `PkgNativeResolver.resolve` fills it from the entry
     /// package's `name`, `version`, and optional `windows` section alone.
     pub win_res: Option<WinResMeta> = .None
+    /// The microcontroller of a target a package describes. Never written in a `Link` block;
+    /// `PkgNativeResolver.resolve` finds it by the name in the target's triple.
+    pub chip: Option<compiler.ChipDescription> = .None
 }
 
 /// Optional Windows PE resource metadata declared by `Package { windows: Windows { .. } }`.
@@ -102,6 +105,7 @@ pub fn pkg_ffi_counts(ffi: FfiSpec) -> (u64, u64) {
     pkg_ffi_add_counts(ffi.macos, mut srcs, mut libs)
     pkg_ffi_add_counts(ffi.linux, mut srcs, mut libs)
     pkg_ffi_add_counts(ffi.windows, mut srcs, mut libs)
+    pkg_ffi_add_counts(ffi.bare_metal, mut srcs, mut libs)
     (srcs.len(), libs.len())
 }
 
@@ -135,6 +139,7 @@ pub struct FfiSpec {
     macos: LinkSpec = LinkSpec {}
     linux: LinkSpec = LinkSpec {}
     windows: LinkSpec = LinkSpec {}
+    bare_metal: LinkSpec = LinkSpec {}
 }
 
 /// One load batch: the name a file's batch column shows, its marks, and the git-style pathspecs
@@ -231,6 +236,8 @@ pub struct PackageManifest {
     ffi: Option<FfiSpec> = Option<FfiSpec>.None
     /// Optional Windows PE icon and `VERSIONINFO` overrides for binaries rooted in this package.
     pub windows: Option<WindowsSpec> = .None
+    /// Microcontrollers this package describes, for `--target` in every project that reaches it.
+    pub targets: Vec<PackageTarget> = []
     batches: Vec<Batch> = []
     unloaded: Vec<str> = []
     deps: Vec<DepSpec> = []
@@ -586,7 +593,8 @@ priv fn pkg_link_strs(tree: blood.Surface, fields: Vec<blood.SurfaceExprField>, 
 /// flags, `-I`/`-L` dirs inside it or a system tree, an `-rpath` allowed for `section`, the
 /// operand-free Wasm linker switches `--export-memory` and `--allow-undefined`, and (in
 /// `windows.ld_flags` only) the exact Windows GUI subsystem switch `-Wl,/SUBSYSTEM:WINDOWS` and
-/// bare-basename `-Wl,/DELAYLOAD:<name>.dll`. Nothing that runs code in `clang` or `ld` or writes
+/// bare-basename `-Wl,/DELAYLOAD:<name>.dll`, and (in `bare_metal.ld_flags` only) `--defsym` for a
+/// layout symbol in [[BARE_METAL_SYMBOLS]]. Nothing that runs code in `clang` or `ld` or writes
 /// or reads a file of its choosing gets through: `-Xclang`, `-fplugin`, `-load`, `-fuse-ld`,
 /// `@file`, `-MF`, `-Wl,--plugin`, `--allow-undefined-file` and every flag not listed are refused.
 priv fn pkg_link_ok(section: str, field: str, v: str) -> bool {
@@ -597,6 +605,7 @@ priv fn pkg_link_ok(section: str, field: str, v: str) -> bool {
         if section == "windows" && (v == WINDOWS_GUI_SUBSYSTEM_FLAG || windows_delayload_flag_allowed(v)) {
             return true
         }
+        if section == "bare_metal" && bare_metal_ld_flag_ok(v) { return true }
         if v.starts_with("-L") { return pkg_flag_dir(v[2u64..v.len()]) }
         let target: RpathTarget = if section == "macos" { .MachO } else { .Other }
         v.starts_with("-Wl,-rpath,") && pkg_rpath_ok(v[11u64..v.len()], target)
@@ -817,7 +826,7 @@ priv fn pkg_ffi_value(tree: blood.Surface, id: blood.SurfaceExprId) -> FfiSpec f
         pkg_need(tree, id, some_fields, "Some", "value")?
     } else { id }
     let ffi = pkg_fields(
-        tree, target_id, "Ffi", ["symbols", "archives", "common", "macos", "linux", "windows"], .Some("ffi"),
+        tree, target_id, "Ffi", ["symbols", "archives", "common", "macos", "linux", "windows", "bare_metal"], .Some("ffi"),
     )?
     FfiSpec {
         symbols: pkg_strs(tree, ffi, "symbols")?,
@@ -826,6 +835,7 @@ priv fn pkg_ffi_value(tree: blood.Surface, id: blood.SurfaceExprId) -> FfiSpec f
         macos: pkg_link(tree, ffi, "macos")?,
         linux: pkg_link(tree, ffi, "linux")?,
         windows: pkg_link(tree, ffi, "windows")?,
+        bare_metal: pkg_link(tree, ffi, "bare_metal")?,
     }
 }
 
@@ -1266,7 +1276,7 @@ priv fn pkg_grants_with(tree: blood.Surface, fields: Vec<blood.SurfaceExprField>
 /// One `Package { .. }` value. A dep name written twice (including across `deps` and `test_deps`)
 /// is refused so each manifest gives one canonical edge per dependency name.
 priv fn pkg_package(tree: blood.Surface, id: blood.SurfaceExprId, grants_mode: GrantDecode) -> PackageManifest fails { ManifestError } {
-    let fields = pkg_fields(tree, id, "Package", ["name", "trust", "version", "src", "entry", "caps", "test_caps", "ffi", "windows", "batches", "unloaded", "deps", "test_deps", "grants", "toolchain"])?
+    let fields = pkg_fields(tree, id, "Package", ["name", "trust", "version", "src", "entry", "caps", "test_caps", "ffi", "windows", "targets", "batches", "unloaded", "deps", "test_deps", "grants", "toolchain"])?
     let deps = pkg_dep_list(tree, fields, "deps", Set.new<str>())?
     let dep_names = Set.new<str>()
     for d in deps { let _ = dep_names.insert_str_view(d.name) }
@@ -1282,6 +1292,7 @@ priv fn pkg_package(tree: blood.Surface, id: blood.SurfaceExprId, grants_mode: G
         test_caps: pkg_caps_opt(tree, fields, "test_caps")?,
         ffi: pkg_ffi(tree, fields)?,
         windows: pkg_windows(tree, fields)?,
+        targets: pkg_targets(tree, fields)?,
         batches: [pkg_batch(tree, it)? for it in pkg_list(tree, fields, "batches", "a list of Batch")?],
         unloaded: pkg_strs(tree, fields, "unloaded")?,
         deps,

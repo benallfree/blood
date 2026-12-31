@@ -8,7 +8,7 @@
 namespace compiler
 
 /// Storage location assigned to a `BirSlot` for an entire function body.
-/// Bit indices match `native_callee_masks`: `0..4` (x64) / `0..9` (ARM64) for
+/// Bit indices match [[compiler.FrameRules]]: `0..4` (x64) / `0..9` (ARM64) for
 /// `Gp`, and `0..7` (ARM64) for `Fp`.
 @derive(Copy, Eq)
 enum NativeSlotLoc { Stack, Gp(u8), Fp(u8) }
@@ -331,7 +331,7 @@ priv fn native_slot_plan(
     f: BirFunction,
     indirect: Vec<bool>,
     has_scalar_glue: bool,
-    x86: bool,
+    rules: FrameRules,
 ) -> NativeSlotPlan {
     let ns = f.slots.len()
     let nb = f.blocks.len()
@@ -362,7 +362,8 @@ priv fn native_slot_plan(
             }
         }
     }
-    let (gp_allowed, fp_allowed) = native_callee_masks(x86)
+    let gp_allowed = rules.saved_integers
+    let fp_allowed = rules.saved_floats
     let gp_cands: Vec<(u64, u64)> = []
     let fp_cands: Vec<(u64, u64)> = []
     for s in 0..ns {
@@ -393,8 +394,8 @@ priv fn slot_clear_locals(mut ids: LocalOperands) {
     ids.places.clear()
 }
 
-/// Independently verifies that `plan` is sound for `(m, f, frame, x86)`:
-/// length matches, masks are within `native_callee_masks(x86)` and match both
+/// Independently verifies that `plan` is sound for `(m, f, frame, rules)`:
+/// length matches, masks are within `rules` and match both
 /// `frame` and the disjoint union of assigned lanes, no `.UnwindBegin` is
 /// present when any slot is promoted, and every promoted slot passes both the
 /// exhaustive `BirOp`/`OwnershipOp` scan and a `BirIds` cross-check with a
@@ -406,7 +407,7 @@ priv fn check_slot_plan(
     has_scalar_glue: bool,
     frame: NativeFrame,
     plan: NativeSlotPlan,
-    x86: bool,
+    rules: FrameRules,
 ) -> Option<SlotPlanRefusal> {
     let ns = f.slots.len()
     if plan.slots.len() == 0 {
@@ -414,7 +415,8 @@ priv fn check_slot_plan(
     } else if plan.slots.len() != ns {
         return .Some(.LenMismatch)
     }
-    let (gp_allowed, fp_allowed) = native_callee_masks(x86)
+    let gp_allowed = rules.saved_integers
+    let fp_allowed = rules.saved_floats
     let gp_bad = 0xffffu16 ^ gp_allowed
     let fp_bad = 0xffffu16 ^ fp_allowed
     if (plan.callee_gp & gp_bad) != 0u16 || (plan.callee_fp & fp_bad) != 0u16

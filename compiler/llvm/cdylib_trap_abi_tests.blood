@@ -668,7 +668,7 @@ test "a trapping ObjC block helper in RtMode.Library exits 101 instead of longjm
         let memo = emit_memo_for(m, target)
         let traps = trap_table()
         let rows: Vec<EmitRow> = Vec.new()
-        let ao = target_is_darwin(target)
+        let ao = target_system(target).objc_runtime
         let _ = emit_objc_block_helpers(mut rows, m, mut memo, mut traps, target, unit_flags(), 2, ObjcBlockKind.View, cb_view, RtMode.Library, ao)?
         let _ = emit_objc_block_helpers(mut rows, m, mut memo, mut traps, target, unit_flags(), 3, ObjcBlockKind.Once, cb_once, RtMode.Library, ao)?
         let ir: str = ""

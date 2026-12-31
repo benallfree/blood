@@ -956,7 +956,7 @@ test "an embedded @export never calls pthread_setspecific in wrappers, binds onc
     let sw_wasm = BirWire { target: "wasm32-unknown-unknown", entry_abi: EntryAbi.Program, arena_capacity_bytes: 65536, unchecked_bounds: false, module: sm, library: Option<AbiPlan>.None }
     let u_wasm = fixture_unit_input(sw_wasm, 0, StepCount.Off, false)?
     u_wasm.rt_mode = RtMode.Library
-    u_wasm.simd_isa = SimdIsa.WasmSimd128
+    u_wasm.cpu_level = Wasm32Level.Simd128.level()
     let wasm_needed = needed_unit_rt_syms(u_wasm.function, .Off, false, u_wasm.types, u_wasm.enums)
     let u_wasm_shr = u_wasm.clone()
     u_wasm.rt_decls = select_unit_rt_decls(runtime_decls_for(.Library, .B32), wasm_needed)?
@@ -1198,7 +1198,7 @@ test "Plan 2 P1b: native library foreign exit flushes buf_flush after arena tear
     let w_wasm = BirWire { target: "wasm32-unknown-unknown", entry_abi: EntryAbi.Program, arena_capacity_bytes: 65536, unchecked_bounds: false, module: m, library: Option<AbiPlan>.None }
     let u_wasm = fixture_unit_input(w_wasm, 0, StepCount.Off, false)?
     u_wasm.rt_mode = RtMode.Library
-    u_wasm.simd_isa = SimdIsa.WasmSimd128
+    u_wasm.cpu_level = Wasm32Level.Simd128.level()
     let wasm_needed = needed_unit_rt_syms(u_wasm.function, .Off, false, u_wasm.types, u_wasm.enums)
     let u_wasm_shr = u_wasm.clone()
     u_wasm.rt_decls = select_unit_rt_decls(runtime_decls_for(.Library, .B32), wasm_needed)?

@@ -203,12 +203,55 @@ priv fn qv2_read_dir_build_entry(mut disk: blood.drive_core.Disk, dir: str, labe
     Result<str, str>.Ok { value: trimmed }
 }
 
+/// `target` with the name of a target that a package describes replaced by its triple. A name no
+/// package describes is left for the caller's own refusal. Locked packages that aren't downloaded are
+/// fetched once when `fetch` permits, as the load of the checkout does later.
+priv fn qv2_package_target(mut disk: blood.drive_core.Disk, root: str, target: str, fetch: PkgAutoFetch) -> Result<str, str> needs { std.os.Libc } {
+    let name = target.trim()
+    let chip = compiler.packaged_chip_name(name)
+    if name == "" || (chip is .None && compiler.target_from_name_or_triple(name) is .Some(_)) { return .Ok(target.clone()) }
+    let found = try { blood.drive_core.pkg_target_triple(mut disk, root, chip ?? name)? } catch {
+        blood.drive_core.PkgCacheMiss { path, at } => {
+            if !(fetch is .MissingLocked) || !disk.is_system() { return .Err("$path: $at") }
+            match pkg_auto_fetch_locked(root) {
+                .Ok(true) => return qv2_package_target(mut disk, root, target, .Off)
+                .Ok(false) => return .Err("$path: $at")
+                .Err(why) => return .Err("package.lock: $why")
+            }
+        }
+        blood.drive_core.WorkspaceFault.Missing { path } => return .Err(qv2_workspace_fault_text(.Missing { path }))
+        blood.drive_core.WorkspaceFault.Unreadable { path } => return .Err(qv2_workspace_fault_text(.Unreadable { path }))
+        blood.drive_core.WorkspaceFault.Malformed { path, at } => return .Err(qv2_workspace_fault_text(.Malformed { path, at }))
+    }
+    match found {
+        .Some(triple) if chip is .None || triple == name => .Ok(triple.clone())
+        .Some(triple) => .Err("target '$name' does not match its package, which describes $triple")
+        .None if chip is .Some(_) => .Err("no package in this project describes the target '$name'")
+        .None => .Ok(target.clone())
+    }
+}
+
+/// Resolve what a `Command.Build` names against the checkout: first a `--target` that a package
+/// describes ([[qv2_package_target]]), then its entry ([[qv2_resolve_build_entry]]).
+priv fn qv2_resolve_build_cmd(mut disk: blood.drive_core.Disk, root: str, cmd: Command, launch_dir: str, verb: str = "build", fetch: PkgAutoFetch = .Off) -> Result<Command, str> needs { std.os.Libc } {
+    let Command.Build { entry, out, target, dev, symbols, strip_blame, no_fallback, kind, state_type, emit_header, emit_ir, rt_prefix, sanitizer, lto, pgo, opt } = cmd.clone() else {
+        return .Ok(cmd.clone())
+    }
+    let resolved = match qv2_package_target(mut disk, root, target, fetch) {
+        .Ok(triple) => triple.clone()
+        .Err(why) => return .Err(why.clone())
+    }
+    if resolved == target { return qv2_resolve_build_entry(mut disk, root, cmd, launch_dir, verb) }
+    let named: Command = .Build { entry, out, target: resolved, dev, symbols, strip_blame, no_fallback, kind, state_type, emit_header, emit_ir, rt_prefix, sanitizer, lto, pgo, opt }
+    qv2_resolve_build_entry(mut disk, root, named, launch_dir, verb)
+}
+
 /// Resolve an explicit directory target on `Command.Build`: non-library link kinds read
 /// `Package.entry` from that directory's `package.blood` and normalize existing in-checkout
 /// `.blood` file entries to checkout-relative paths, while `--cdylib` and `--staticlib` rebase
 /// explicit path targets from `launch_dir` onto `root` for `qv2_library_exports`. Then delegate
 /// omitted `entry` / `-o` handling to `cli_resolve_build_cmd`.
-priv fn qv2_resolve_build_cmd(mut disk: blood.drive_core.Disk, root: str, cmd: Command, launch_dir: str, verb: str = "build") -> Result<Command, str> needs { std.os.Libc } {
+priv fn qv2_resolve_build_entry(mut disk: blood.drive_core.Disk, root: str, cmd: Command, launch_dir: str, verb: str = "build") -> Result<Command, str> needs { std.os.Libc } {
     let owned = cmd.clone()
     let Command.Build { entry, out, target, dev, symbols, strip_blame, no_fallback, kind, state_type, emit_header, emit_ir, rt_prefix, sanitizer, lto, pgo, opt, wasm_stack_size } = owned else {
         return Result<Command, str>.Ok { value: cmd.clone() }

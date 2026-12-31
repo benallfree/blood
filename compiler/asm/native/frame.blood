@@ -94,14 +94,13 @@ priv fn call_arg_may_escape(abi: Option<FnAbi>, i: u64) -> bool {
     !(i < a.escape.len() && a.escape[i] is PtrEscape.Cannot)
 }
 
-priv fn param_abi_may_pass_ptr(m: BirModule, mut memo: AbiMemo, pa: ParamAbi, formal_ty: u32, exported: bool) -> bool {
+priv fn param_abi_may_pass_ptr(m: BirModule, mut memo: AbiMemo, pa: ParamAbi, formal_ty: u32, exported: bool, rules: FrameRules) -> bool {
     match pa {
         ParamAbi.RefPtr | ParamAbi.UnpackedSlice => true
         ParamAbi.AggregateByMovePtr | ParamAbi.Scalar | ParamAbi.Coerced => {
             if exported && is_aggregate_ty(m, mut memo, formal_ty) {
-                // `arm_record`'s `CPass.Memory` decision is identical across Darwin and Linux ARM64;
-                // x86-64 rejects direct `@export` calls in `NativeCode.fn_sig`.
-                if (try arm_record(m, mut memo, formal_ty, .Aarch64MacOs)) is .Ok(s) { s.sret } else { true }
+                let by_address = rules.record_by_address
+                by_address(m, mut memo, formal_ty)
             } else {
                 pa is ParamAbi.AggregateByMovePtr
             }
@@ -118,16 +117,17 @@ priv fn call_val_may_pass_ptr(
     exported: bool,
     abi: Option<FnAbi>,
     i: u64,
+    rules: FrameRules,
 ) -> bool {
     if arg_conv is .Inout || actual_ty.to_u64() >= m.types.len() { return true }
     let .Some((formal_ty, formal_conv)) = formal else { return true }
     if formal_conv is .Inout || formal_ty.to_u64() >= m.types.len() { return true }
     if is_plain_scalar_ty(m, actual_ty) && is_plain_scalar_ty(m, formal_ty) { return false }
     if abi is .Some(a) && i < a.params.len() {
-        param_abi_may_pass_ptr(m, mut memo, a.params[i], formal_ty, exported)
+        param_abi_may_pass_ptr(m, mut memo, a.params[i], formal_ty, exported, rules)
     } else {
         let pa = param_abi(m, mut memo, formal_ty, formal_conv)
-        param_abi_may_pass_ptr(m, mut memo, pa, formal_ty, exported)
+        param_abi_may_pass_ptr(m, mut memo, pa, formal_ty, exported, rules)
     }
 }
 
@@ -157,12 +157,13 @@ priv fn pin_call_arg(
     arg: BirCallArg,
     abi: Option<FnAbi>,
     info: CallPinInfo,
+    rules: FrameRules,
     mut lives: Vec<SpillLife>,
 ) {
     match arg {
         .ByPlace { place, .. } => lives[n + place.root.to_u64()].pin = true
         .ByValue { reg, convention } => {
-            if call_val_may_pass_ptr(m, mut memo, f.reg_types[reg.to_u64()], convention, info.formal, info.exported, abi, info.index) {
+            if call_val_may_pass_ptr(m, mut memo, f.reg_types[reg.to_u64()], convention, info.formal, info.exported, abi, info.index, rules) {
                 lives[reg.to_u64()].pin = true
             }
         }
@@ -172,7 +173,7 @@ priv fn pin_call_arg(
 /// A place lender or the address kept in a stack closure cannot expire on its
 /// last syntactic use. A regular load copies bytes; a borrowed inline string,
 /// in contrast, can be rehomed to point back into the lender's cell.
-priv fn spill_lenders(m: BirModule, mut memo: AbiMemo, f: BirFunction, inst: BirInst, sites: Option<NativeProgram>, ids: LocalOperands, mut lives: Vec<SpillLife>) {
+priv fn spill_lenders(m: BirModule, mut memo: AbiMemo, f: BirFunction, inst: BirInst, sites: Option<NativeProgram>, ids: LocalOperands, rules: FrameRules, mut lives: Vec<SpillLife>) {
     let n = f.reg_types.len()
     match inst.op {
         .Call { dst, callee, args } => if args.len() > 0 {
@@ -200,7 +201,7 @@ priv fn spill_lenders(m: BirModule, mut memo: AbiMemo, f: BirFunction, inst: Bir
                 for i in 0..args.len() {
                     if lends || call_arg_may_escape(abi, i) {
                         let info = CallPinInfo { formal: fn_formal_at(m, callee_row, i), exported, index: i }
-                        pin_call_arg(m, mut memo, f, n, args[i], abi, info, mut lives)
+                        pin_call_arg(m, mut memo, f, n, args[i], abi, info, rules, mut lives)
                     }
                 }
             }
@@ -217,7 +218,7 @@ priv fn spill_lenders(m: BirModule, mut memo: AbiMemo, f: BirFunction, inst: Bir
                     }
                 } else { .None }
                 let info = CallPinInfo { formal, exported: false, index: i }
-                pin_call_arg(m, mut memo, f, n, args[i], Option<FnAbi>.None, info, mut lives)
+                pin_call_arg(m, mut memo, f, n, args[i], Option<FnAbi>.None, info, rules, mut lives)
             }
         }
         .MakeStackFn => {
@@ -263,7 +264,7 @@ priv fn array_store_source(m: BirModule, f: BirFunction, inst: BirInst, program:
     .None
 }
 
-priv fn spill_lives(m: BirModule, mut memo: AbiMemo, f: BirFunction, program: Option<NativeProgram>) -> Vec<SpillLife> fails { NativeGap } {
+priv fn spill_lives(m: BirModule, mut memo: AbiMemo, f: BirFunction, program: Option<NativeProgram>, rules: FrameRules) -> Vec<SpillLife> fails { NativeGap } {
     let n = f.reg_types.len()
     let lives = Vec.filled(n + f.slots.len(), SpillLife {})
     let cfg = Vec.filled(f.blocks.len(), SpillBlock {})
@@ -324,7 +325,7 @@ priv fn spill_lives(m: BirModule, mut memo: AbiMemo, f: BirFunction, program: Op
                 }
                 lives[n + i].touch(b, at, full && !replace)
             }
-            spill_lenders(m, mut memo, f, inst, program, ids, mut lives)
+            spill_lenders(m, mut memo, f, inst, program, ids, rules, mut lives)
             if f.counted is .Some(own) {
                 let info = own.blocks[b].insts[ii]
                 if info.unused_def is .Some(r) { lives[r.to_u64()].touch(b, at, false) }
@@ -416,10 +417,10 @@ priv fn native_prepare_home(m: BirModule, mut memo: AbiMemo, f: BirFunction, ind
 /// A solved body often retains type ids for values removed by earlier passes. An entirely absent id
 /// gets no bytes, not even prologue zeroing. Without the ownership
 /// solution keep the declared storage (including unreferenced locals).
-priv fn native_homes(m: BirModule, mut memo: AbiMemo, f: BirFunction, indirect: Vec<bool>, program: Option<NativeProgram>) -> NativeHomes fails { NativeGap } {
+priv fn native_homes(m: BirModule, mut memo: AbiMemo, f: BirFunction, indirect: Vec<bool>, program: Option<NativeProgram>, rules: FrameRules) -> NativeHomes fails { NativeGap } {
     let out = NativeHomes {}
     let n = f.reg_types.len()
-    let lives = spill_lives(m, mut memo, f, program)?
+    let lives = spill_lives(m, mut memo, f, program, rules)?
     let shared: Vec<(u64, u64)> = []
     let order: Vec<(u64, u64)> = []
     for i in 0..lives.len() {
@@ -492,22 +493,6 @@ priv fn color_homes(move order: Vec<(u64, u64)>, lives: Vec<SpillLife>, mut out:
         if depth > out.used { out.used = depth }
         out.cells[i].depth = depth
     }
-}
-
-/// Canonical callee-saved register bitsets shared across frame layout,
-/// prologue/epilogue emission, and `check_stack_slots`:
-/// - x86-64 SysV64: GP bits `0..=4` (`Rbx, R12, R13, R14, R15`), no FP regs.
-/// - ARM64 AAPCS64/Apple: GP bits `0..=9` (`X19..=X28`), FP bits `0..=7`
-///   (`D8..=D15`, low 64 bits).
-priv const CALLEE_GP_X64_MASK: u16 = 0x001fu16
-priv const CALLEE_FP_X64_MASK: u16 = 0u16
-priv const CALLEE_GP_ARM64_MASK: u16 = 0x03ffu16
-priv const CALLEE_FP_ARM64_MASK: u16 = 0x00ffu16
-
-/// Allowed `(gp, fp)` callee-saved bitsets for the active native target.
-priv fn native_callee_masks(x86: bool) -> (u16, u16) {
-    if x86 { (CALLEE_GP_X64_MASK, CALLEE_FP_X64_MASK) }
-    else { (CALLEE_GP_ARM64_MASK, CALLEE_FP_ARM64_MASK) }
 }
 
 /// Number of set bits (saved 8-byte slots) in a callee-saved register mask.
@@ -627,12 +612,13 @@ priv fn native_indirect_slots(f: BirFunction, sig: NativeSig) -> Vec<bool> fails
 }
 
 fn NativeCode.build_frame_with_callee(mut c: NativeCode, m: BirModule, f: BirFunction, sig: NativeSig, sites: Option<NativeProgram>, colored: bool, callee_gp: u16, callee_fp: u16) -> NativeFrame fails { NativeGap } {
-    let (gp_allowed, fp_allowed) = native_callee_masks(c.x86())
+    let gp_allowed = c.machine.frame.saved_integers
+    let fp_allowed = c.machine.frame.saved_floats
     if (callee_gp & (0xffffu16 ^ gp_allowed)) != 0u16 || (callee_fp & (0xffffu16 ^ fp_allowed)) != 0u16 {
         fail NativeGap.Frame(.InvalidFrame)
     }
     let indirect = native_indirect_slots(f, sig)?
-    let homes = if colored { native_homes(m, mut c.memo, f, indirect, sites)? } else { native_homes_bump(m, mut c.memo, f, indirect, sites)? }
+    let homes = if colored { native_homes(m, mut c.memo, f, indirect, sites, c.machine.frame)? } else { native_homes_bump(m, mut c.memo, f, indirect, sites)? }
     let frame = NativeFrame { bytes: homes.used, homes, indirect }
     for slot in f.slots {
         let off = if slot.guarded { frame.alloc(1, 1)? } else { 0i32 }
@@ -668,15 +654,15 @@ fn NativeCode.build_frame_with_callee(mut c: NativeCode, m: BirModule, f: BirFun
     }
     frame.bytes = native_align(frame.bytes, 16)
     if sites is .Some && frame.bytes > frame.homes.limit() { fail NativeGap.Extent(frame.bytes) }
-    if frame.bytes >= MAX_STACK_FRAME_BYTES || (c.x86() && frame.bytes > 1048576) { fail NativeGap.Extent(frame.bytes) }
+    if frame.bytes > c.machine.frame.largest { fail NativeGap.Extent(frame.bytes) }
     frame
 }
 
 fn NativeCode.frame_with_callee(mut c: NativeCode, m: BirModule, f: BirFunction, sig: NativeSig, sites: Option<NativeProgram>, callee_gp: u16, callee_fp: u16) -> NativeFrame fails { NativeGap } {
     let frame = c.build_frame_with_callee(m, f, sig, sites, true, callee_gp, callee_fp)?
-    if check_stack_slots(m, mut c.memo, f, sig, sites, frame, c.x86()) is .Some {
+    if check_stack_slots(m, mut c.memo, f, sig, sites, frame, c.machine.frame) is .Some {
         let bump = c.build_frame_with_callee(m, f, sig, sites, false, callee_gp, callee_fp)?
-        if check_stack_slots(m, mut c.memo, f, sig, sites, bump, c.x86()) is .Some {
+        if check_stack_slots(m, mut c.memo, f, sig, sites, bump, c.machine.frame) is .Some {
             fail NativeGap.Frame(.InvalidFrame)
         }
         return bump

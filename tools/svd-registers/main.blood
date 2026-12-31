@@ -1,0 +1,19 @@
+namespace svd_registers
+
+/// `svd_registers FILE.svd PACKAGE OUT_DIR` writes the package's generated files to OUT_DIR.
+pub fn main() -> u8 needs { std.sys.Host } {
+    let args = std.os.args()
+    if args.len() != 3 {
+        std.sys.Stdio.eprintln("usage: svd_registers FILE.svd PACKAGE OUT_DIR")
+        return 2
+    }
+    try {
+        let files = generate(std.sys.Fs.read(args[0])?, args[1])?
+        for f in files { std.sys.write_text(std.path.join(args[2], f.path), f.text)? }
+        std.sys.Stdio.eprintln("wrote ${files.len()} files")
+        0
+    } catch {
+        BadSvd { why } => { std.sys.Stdio.eprintln("${args[0]}: $why"); 1 },
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("could not read or write a file"); 1 },
+    }
+}

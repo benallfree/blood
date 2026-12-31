@@ -368,7 +368,7 @@ test "library callback firewall and recursive-trap guard execute live under clan
 
 priv fn ltf_blk_ir(m: BirModule, mut memo: EmitMemo, mut traps: TrapSiteTable, target: LlvmTarget, flags: HeadFlags, key: u32, kind: ObjcBlockKind, cb: CCallback, mode: RtMode) -> str fails { BodyGap } {
     let rows: Vec<EmitRow> = Vec.new()
-    let _ = emit_objc_block_helpers(mut rows, m, mut memo, mut traps, target, flags, key, kind, cb, mode, target_is_darwin(target))?
+    let _ = emit_objc_block_helpers(mut rows, m, mut memo, mut traps, target, flags, key, kind, cb, mode, target_system(target).objc_runtime)?
     let out: str = ""
     push_rows_text(mut out, rows)
     out
@@ -468,8 +468,8 @@ test "emit_objc_block_helpers saves, nulls, and restores @__blood_export_jmp in 
             assert view_inv.contains(alloca_seq)
             let vi_s = ltf_pos(view_inv, save_seq)
             let vi_push = ltf_pos(view_inv, "@objc_autoreleasePoolPush()")
-            let call_kw = if target_is_darwin(target) { "invoke fastcc " } else { "call fastcc " }
-            let pop_call = if target_is_darwin(target) { "@blood_objc_try_pool_pop(ptr %arp)" } else { "@objc_autoreleasePoolPop(ptr %arp)" }
+            let call_kw = if target_system(target).objc_runtime { "invoke fastcc " } else { "call fastcc " }
+            let pop_call = if target_system(target).objc_runtime { "@blood_objc_try_pool_pop(ptr %arp)" } else { "@objc_autoreleasePoolPop(ptr %arp)" }
             let vi_call = ltf_pos(view_inv, call_kw)
             let vi_pop = ltf_pos(view_inv, pop_call)
             let vi_r = ltf_pos(view_inv, restore_ret)

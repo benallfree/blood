@@ -19,7 +19,8 @@ priv fn vec_reduce_or_decl(w: u64, elem: str) -> EmitRow {
     decl_row(sym, "declare ${elem} ${sym}(<${w} x ${elem}>) nounwind readnone")
 }
 
-pub fn collect_op_decls_isa(m: BirModule, target: LlvmTarget, isa: SimdIsa, dotprod: bool, attrs: TargetCpuAttrs, op: BirOp, mut memo: EmitMemo, mut set: Vec<EmitRow>) fails { BodyGap } {
+pub fn collect_op_decls(m: BirModule, cpu: CpuBuild, op: BirOp, mut memo: EmitMemo, mut set: Vec<EmitRow>) fails { BodyGap } {
+    let target = cpu.target
     match op {
         .Binary { operand_ty, op: bin, .. } => if m.types[operand_ty.to_u64()] is BirTypeNode.Scalar { scalar } {
             if overflow_op(bin, is_signed_int(scalar)) is Option.Some(prefix) {
@@ -29,11 +30,11 @@ pub fn collect_op_decls_isa(m: BirModule, target: LlvmTarget, isa: SimdIsa, dotp
                 let t = llvm_scalar(scalar)
                 set.push(rotate_decl(bin, t, t))
             } else if bin is BirBinOp.Clmul {
-                push_clmul_u64_decls(target, isa, attrs, mut set)
+                push_clmul_u64_decls(cpu, mut set)
             } else if bin is .CompressBits | .ExpandBits {
-                push_bit_permute_decls(target, attrs, scalar, bin, mut set)
+                push_bit_permute_decls(cpu, scalar, bin, mut set)
             } else if bin is .Crc32cRawU64 {
-                push_crc32c_raw_u64_decls(target, attrs, mut set)
+                push_crc32c_raw_u64_decls(cpu, mut set)
             }
         } else if m.types[operand_ty.to_u64()] is BirTypeNode.Simd { .. } && (bin is BirBinOp.RotateLeft || bin is BirBinOp.RotateRight) {
             push_lane_decls(m, target, operand_ty, bin, mut set)
@@ -45,13 +46,13 @@ pub fn collect_op_decls_isa(m: BirModule, target: LlvmTarget, isa: SimdIsa, dotp
             _ => ()
         }
         .LaneBinary { ty, op: bin, .. } => push_lane_decls(m, target, ty, bin, mut set)
-        .LaneOp { ty, kind, .. } => push_lane_op_decls(m, target, isa, dotprod, attrs, ty, kind, mut set)
-        .CryptoSha256Blocks { .. } => push_sha256_decls(target, isa, attrs, mut set)
-        .Crc32Ieee { .. } => push_crc32_ieee_decls(target, isa, attrs, mut set)
-        .CryptoAesCtrXor { .. } => push_aes_gcm_decls(target, isa, attrs, .AesCtr, mut set)
-        .CryptoGhashBlocks { .. } => push_aes_gcm_decls(target, isa, attrs, .Ghash, mut set)
-        .CryptoSha512Blocks { .. } => push_sha512_decls(target, isa, attrs, mut set)
-        .CryptoSha1Blocks { .. } => push_sha1_decls(target, isa, attrs, mut set)
+        .LaneOp { ty, kind, .. } => push_lane_op_decls(m, cpu, ty, kind, mut set)
+        .CryptoSha256Blocks { .. } => push_sha256_decls(cpu, mut set)
+        .Crc32Ieee { .. } => push_crc32_ieee_decls(cpu, mut set)
+        .CryptoAesCtrXor { .. } => push_aes_gcm_decls(cpu, .AesCtr, mut set)
+        .CryptoGhashBlocks { .. } => push_aes_gcm_decls(cpu, .Ghash, mut set)
+        .CryptoSha512Blocks { .. } => push_sha512_decls(cpu, mut set)
+        .CryptoSha1Blocks { .. } => push_sha1_decls(cpu, mut set)
         .RtSliceFromParts { .. } | .RtBufFromParts { .. } | .RtStrFromParts { .. } => set.push(c_decl("llvm.trap", DECL_TRAP))
         // Narrowing a C pointer field can trap in a constructor or a projected store.
         .RtMemcmp { .. } | .StorePlace { .. } =>
@@ -64,7 +65,7 @@ pub fn collect_op_decls_isa(m: BirModule, target: LlvmTarget, isa: SimdIsa, dotp
                 set.push(c_decl("llvm.memset.p0.i64", DECL_MEMSET))
             }
         }
-        .TestCheck => if target_is_windows(target) { push_c_decls(mut set, ["snprintf"], target) }
+        .TestCheck => if !target_system(target).posix_c_library { push_c_decls(mut set, ["snprintf"], target) }
         .MakeStackFn { captures, .. } => if captures.len() > 0 { set.push(c_decl("llvm.trap", DECL_TRAP)) }
         .CarryArith { scalar, op: cop, .. } => {
             let ity = llvm_scalar(scalar)
@@ -177,7 +178,7 @@ pub fn push_lane_decls(
             let t = llvm_scalar(lane)
             let vt = "<$w x $t>"
             let suffix = "v$w$t"
-            if lane_avoid_overflow_intrinsic(target) {
+            if target_cpu(target).miscompiles_overflow_masks {
                 if op is .IntAddChecked | .IntSubChecked {
                     let name = "llvm.$prefix.sat.$suffix"
                     set.push(c_decl(name, "declare $vt @$name($vt, $vt) nounwind readnone"))

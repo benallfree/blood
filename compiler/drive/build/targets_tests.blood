@@ -618,7 +618,7 @@ test "K2 --emit-header refuses an alias only visible after linking without overw
             assert std.sys.Fs.stat(ok_hdr)?.file_id() == ok_hdr_id
 
             // StaticLib also refuses an aliased header on the first build without leaving an orphan archive.
-            if blood.drive_core.link_is_apple_arm64(host) || blood.drive_core.link_is_linux_elf(host) {
+            if blood.drive_core.link_is_apple_arm64(host) || (host.system().os is .Linux) {
                 let st_out = "$dir/st/$composed.a"
                 let st_hdr = "$dir/st/$decomposed.a"
                 let st_res = tgt_run(tgt_inv(db, Command.Build { entry: "app", out: st_out.clone(), kind: .StaticLib, emit_header: .Some(st_hdr.clone()) }), root)?
@@ -768,7 +768,7 @@ test "K2 --cdylib links ordered @export roots with a C header, warms through obj
         assert tgt_read(header)? == text
         assert tgt_count_receipts("$dir/db/k2-objects/object_receipt") == receipts
         let host = blood.drive_core.host_target()
-        if blood.drive_core.link_is_apple_arm64(host) || blood.drive_core.link_is_linux_elf(host) {
+        if blood.drive_core.link_is_apple_arm64(host) || (host.system().os is .Linux) {
             let archive = "$dir/libapp.a"
             let static_cmd = Command.Build { entry: "app", out: archive.clone(), kind: .StaticLib, emit_header: .Some("$dir/include/libapp-static.h") }
             let built = tgt_run(tgt_inv("$dir/db", static_cmd), root)?

@@ -229,11 +229,11 @@ In LLVM IR, internal Blood symbols follow `blood$$<qualified.name>$$<hash>` or `
 
 | Intrinsic | Declared in `std/crypto/` | LLVM lowering | Behavior and hardware dispatch |
 | --- | --- | --- | --- |
-| `try_crypto_aes_ctr_xor` | `std/crypto/aes_gcm.blood` | `compiler/llvm/crypto/aes_gcm.blood` | Returns `bool`. Uses AES-NI on x86-64 (`+aes`, cached CPUID leaf 1 ECX bit 25) or ARMv8 AES on AArch64 (`NeonCrypto`, Linux `getauxval`, or Windows `IsProcessorFeaturePresent(30)`). Returns `false` without writing `dst` when absent so the bitsliced pure-Blood AES path runs. |
-| `try_crypto_ghash_blocks` | `std/crypto/aes_gcm.blood` | `compiler/llvm/crypto/aes_gcm.blood` | Returns `bool`. Uses PCLMULQDQ on x86-64 (`+pclmul`) or ARMv8 PMULL64 on AArch64 over complete 16-byte blocks. Returns `false` when absent so the SIMD-swizzle software GHASH runs. |
-| `crypto_sha256_blocks` | `std/crypto/sha256.blood` | `compiler/llvm/crypto/sha256.blood`, `compiler/llvm/crypto/sha256_avx2.blood` | Processes complete 64-byte blocks. Dispatches SHA-NI, 8-lane AVX2 plus a `noinline` 4-lane tail for `4..=7` blocks (volatile-zeroes its three 2,048-byte (6,144-byte) double-buffered / 1,024-byte stack message schedules before return or tail-call), or scalar on x86-64; ARMv8 SHA-256 on AArch64; `v128` on Wasm SIMD128; or scalar. |
-| `try_crypto_sha512_blocks` | `std/crypto/sha512.blood` | `compiler/llvm/crypto/sha512.blood` | Returns `bool`. Uses ARMv8.2 SHA-512 instructions (gated under LLVM `+sha3` on AArch64 macOS `NeonCrypto` or Linux `getauxval` `HWCAP_SHA3 \| HWCAP_SHA512`) over complete 128-byte blocks. Returns `false` on x86-64 and other targets so pure-Blood SHA-512 runs. |
-| `try_crypto_sha1_blocks` | `std/crypto/sha1.blood` | `compiler/llvm/crypto/sha1.blood` | Returns `bool`. Uses x86-64 SHA-NI instructions (gated under LLVM `+sha,+ssse3,+sse4.1` on Linux, macOS, and Windows via cached CPUID probe `@__blood_cpuid_shani`, skipped under `monotonic_contracts` or disable flags) or ARMv8 `FEAT_SHA1` instructions (gated under LLVM `+sha2` on Apple ARM64 `NeonCrypto` or Linux `getauxval` `HWCAP_SHA1`, skipped under `SimdIsa.Generic`) over complete 64-byte blocks, keeping the schedule in vector registers (zero stack allocas). Returns `false` without writing `state` on Wasm32, Windows ARM64, CPUs without the feature, and other targets so pure-Blood SHA-1 runs. Not used by `pkg/tls`. |
+| `try_crypto_aes_ctr_xor` | `std/crypto/aes_gcm.blood` | `compiler/llvm/crypto/aes_gcm.blood`, `compiler/targets/cpu/{x64,arm64}/aes_gcm.blood` | Returns `bool`. Uses AES-NI on x86-64 (`+aes`, cached CPUID leaf 1 ECX bit 25) or ARMv8 AES on AArch64 (`NeonCrypto`, Linux `getauxval`, or Windows `IsProcessorFeaturePresent(30)`). Returns `false` without writing `dst` when absent so the bitsliced pure-Blood AES path runs. |
+| `try_crypto_ghash_blocks` | `std/crypto/aes_gcm.blood` | `compiler/llvm/crypto/aes_gcm.blood`, `compiler/targets/cpu/{x64,arm64}/aes_gcm.blood` | Returns `bool`. Uses PCLMULQDQ on x86-64 (`+pclmul`) or ARMv8 PMULL64 on AArch64 over complete 16-byte blocks. Returns `false` when absent so the SIMD-swizzle software GHASH runs. |
+| `crypto_sha256_blocks` | `std/crypto/sha256.blood` | `compiler/llvm/crypto/sha256.blood`, `compiler/targets/cpu/{x64,arm64,wasm32}/sha256.blood`, `compiler/targets/cpu/x64/sha256_avx2.blood` | Processes complete 64-byte blocks. Dispatches SHA-NI, 8-lane AVX2 plus a `noinline` 4-lane tail for `4..=7` blocks (volatile-zeroes its three 2,048-byte (6,144-byte) double-buffered / 1,024-byte stack message schedules before return or tail-call), or scalar on x86-64; ARMv8 SHA-256 on AArch64; `v128` on Wasm SIMD128; or scalar. |
+| `try_crypto_sha512_blocks` | `std/crypto/sha512.blood` | `compiler/llvm/crypto/sha512.blood`, `compiler/targets/cpu/arm64/sha512.blood` | Returns `bool`. Uses ARMv8.2 SHA-512 instructions (gated under LLVM `+sha3` on AArch64 macOS `NeonCrypto` or Linux `getauxval` `HWCAP_SHA3 \| HWCAP_SHA512`) over complete 128-byte blocks. Returns `false` on x86-64 and other targets so pure-Blood SHA-512 runs. |
+| `try_crypto_sha1_blocks` | `std/crypto/sha1.blood` | `compiler/llvm/crypto/sha1.blood`, `compiler/targets/cpu/{x64,arm64}/sha1.blood` | Returns `bool`. Uses x86-64 SHA-NI instructions (gated under LLVM `+sha,+ssse3,+sse4.1` on Linux, macOS, and Windows via cached CPUID probe `@__blood_cpuid_shani`, skipped under `monotonic_contracts` or disable flags) or ARMv8 `FEAT_SHA1` instructions (gated under LLVM `+sha2` on Apple ARM64 `NeonCrypto` or Linux `getauxval` `HWCAP_SHA1`, skipped under `SimdIsa.Generic`) over complete 64-byte blocks, keeping the schedule in vector registers (zero stack allocas). Returns `false` without writing `state` on Wasm32, Windows ARM64, CPUs without the feature, and other targets so pure-Blood SHA-1 runs. Not used by `pkg/tls`. |
 | `atomic_addr` | `std/crypto/secret.blood`, `std/crypto/siphash.blood` | `compiler/llvm/llvm_body.blood` | Returns the address of a slot as `u64`. Used by `std.rt.crypto_volatile_zero_vec_u8` to inspect the `data` pointer and `cap` field of a 24-byte `Vec<u8>` header in place without copying. |
 | `buf_grow_u8` | `std/crypto/secret.blood` | `compiler/llvm/buf.blood` | Exposes already-allocated spare tail bytes `used..cap` of a `buf<u8>` in place so `crypto_volatile_zero_vec_u8` wipes `[0..cap)` via `std.mem.volatile_zero` before truncating back to `0`. |
 
@@ -264,8 +264,8 @@ matches across `/`, so `pkg/tls/handshake/` and `pkg/tls/x509/` belong to the `t
 | `std/crypto/` — remaining files | 8 | 4,041 | 3,049 | `argon2`, `blake2b`, `blake2s`, `md5`, `redacted`, `sha1`, `sha3`, `siphash` (all 20 non-test: 12,031 raw / 9,572 code; 20 test files, 230 tests) |
 | `std/rand.blood` | 1 | 298 | 200 | `std.sys.Random` (`getentropy` / `BCryptGenRandom`) and non-crypto SplitMix64 `Rng` |
 | `std/sys/{tls_roots,darwin_tls_roots,pal/win/tls_roots}.blood` | 3 | 1,681 | 1,296 | `tls_roots`, `darwin_tls_roots`, `pal/win/tls_roots` |
-| `compiler/llvm/` TLS crypto IR files | 3 | 1,063 | 875 | `aes_gcm`, `sha256_avx2`, `sha512`; plus SHA-256 emitter in `compiler/llvm/crypto/sha256.blood` and shared probe helpers in `compiler/llvm/crypto/probes.blood` |
-| `compiler/llvm/crypto/sha1.blood` | 1 | 242 | 182 | Not used by `pkg/tls` |
+| TLS crypto IR files in `compiler/llvm/crypto/` and `compiler/targets/cpu/` | 14 | 1,772 | 1,420 | AES-GCM, SHA-256, SHA-512, carry-less multiply and CPU probes, without `crc32` and `sha1`; the arm64 probes are in `compiler/targets/cpu/arm64.blood` (counted on 2026-12-30) |
+| `sha1.blood` in the same folders | 3 | 216 | 167 | Not used by `pkg/tls` (counted on 2026-12-30) |
 | `pkg/http/tls` (optional adapter) | 4 | 1,965 | 1,764 | `http.Tls` provider `http.tls.Live` over `pkg/tls/io` + `pkg/tls`; plus 2 test files (4,987 raw / 4,538 code, 27 tests) |
 
 Cumulative non-test `.blood` totals for common engagement scopes:
@@ -305,9 +305,8 @@ Cumulative non-test `.blood` totals for common engagement scopes:
 
 - **In-scope compiler backend:** Blood's release LLVM backend (`blood build --release`, which is
   also the default for `blood build`) plus Clang 16+ and the host linker. The hand-authored LLVM IR
-  cryptographic files (`compiler/llvm/crypto/aes_gcm.blood`, `compiler/llvm/crypto/sha256_avx2.blood`,
-  `compiler/llvm/crypto/sha512.blood`, the SHA-256 emitter in `compiler/llvm/crypto/sha256.blood`, and
-  shared probe helpers in `compiler/llvm/crypto/probes.blood`) and their CPUID/HWCAP
+  cryptographic files (`compiler/llvm/crypto/` and the per-CPU files in `compiler/targets/cpu/x64/`,
+  `compiler/targets/cpu/arm64/` and `compiler/targets/cpu/wasm32/`) and their CPUID/HWCAP
   dispatch routines are part of the cryptographic TCB.
 - **Explicitly excluded backends:** Blood's direct native development backends (`compiler/dev_x64`,
   `compiler/dev_arm64`, selected via `--dev`) emit no optimizer, lower `black_box` as a plain copy,
@@ -489,11 +488,13 @@ kernels, or HTTP integration:
 | `std/sys/tls_roots.blood` | Platform-independent `std.sys.TlsRoots` service definition |
 | `std/sys/darwin_tls_roots.blood` | macOS system root loader (`extern service DarwinTlsSys`, `rt_slice_ptr`) |
 | `std/sys/pal/win/tls_roots.blood` | Windows system root loader (`crypt32.dll`, `extern service`, `rt_slice_ptr`) |
-| `compiler/llvm/crypto/aes_gcm.blood` | Raw LLVM IR emitters for AES-NI and PCLMULQDQ / ARMv8 AES and PMULL64 |
-| `compiler/llvm/crypto/sha256_avx2.blood` | 8-block AVX2 SHA-256 LLVM IR emitter (with 4-block tail) for x86-64 without SHA-NI |
-| `compiler/llvm/crypto/sha512.blood` | ARMv8.2 SHA-512 LLVM IR emitter (`+sha3`) |
-| `compiler/llvm/crypto/sha256.blood` | Contains `emit_crypto_sha256_blocks` and `clmul_u64` IR emitters |
-| `compiler/llvm/crypto/probes.blood` | Shared CPUID/AArch64 CPU-feature probe IR builders and feature-token predicates |
+| `compiler/llvm/crypto/aes_gcm.blood` | The parts of the AES-CTR and GHASH LLVM IR that all CPUs share |
+| `compiler/targets/cpu/{x64,arm64}/aes_gcm.blood` | Raw LLVM IR emitters for AES-NI and PCLMULQDQ / ARMv8 AES and PMULL64 |
+| `compiler/targets/cpu/x64/sha256_avx2.blood` | 8-block AVX2 SHA-256 LLVM IR emitter (with 4-block tail) for x86-64 without SHA-NI |
+| `compiler/targets/cpu/arm64/sha512.blood` | ARMv8.2 SHA-512 LLVM IR emitter (`+sha3`) |
+| `compiler/llvm/crypto/sha256.blood` | The software SHA-256 and carry-less multiply, and `emit_crypto_sha256_blocks` |
+| `compiler/targets/cpu/{x64,arm64,wasm32}/sha256.blood`, `compiler/targets/cpu/{x64,arm64}/clmul.blood` | SHA-256 and carry-less multiply with each CPU's instructions |
+| `compiler/llvm/crypto/probes.blood`, `compiler/targets/cpu/x64/cpuid.blood`, `compiler/targets/cpu/arm64.blood` | CPU-feature probe IR builders |
 | `pkg/http/tls/native_tls.blood` | Optional `http.Tls` adapter root (with `pkg/http/tls/native_tls/provider.blood`, `pkg/http/tls/native_tls/slots.blood`, `pkg/http/tls/native_tls/transport.blood`) |
 
 ---

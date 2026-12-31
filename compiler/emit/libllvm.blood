@@ -206,7 +206,7 @@ priv fn libllvm_check_level(level: i32) fails { LlvmFault } {
 priv fn libllvm_is_non_elf_triple(triple: str) -> bool {
     if triple.trim().len == 0u64 { return !std.os.linux() }
     match cc_parsed_target(triple) {
-        Option.Some(pt) => !pt.is_elf()
+        Option.Some(pt) => !pt.obj_format().files().symbol_sections
         Option.None => true
     }
 }
@@ -503,7 +503,7 @@ priv fn libllvm_compile_units_tiered(l: Llvm, units: [EmittedUnit], unit_indices
     for lv in levels { if lv != o.level { libllvm_check_level(lv)? } }
     libllvm_ensure_target(l, o.triple)?
     let resolved_elf = o.elf && match cc_target_resolved(o.triple) {
-        Option.Some(pt) => pt.is_elf()
+        Option.Some(pt) => pt.obj_format().files().symbol_sections
         Option.None => false
     }
     let worker_o = if resolved_elf == o.elf { o.clone() } else {
@@ -1002,10 +1002,8 @@ priv fn Llvm.make_machine(l: Llvm, o: ObjOptions) -> u64 needs { LlvmC } fails {
     // A target feature clang was given as a flag (`-msimd128`) and LLVM names (`+simd128`).
     if o.features != "" { LlvmC.vs(l.opts_features, opts, o.features) }
     LlvmC.vi(l.opts_level, opts, libllvm_codegen_level(o.level))
-    // PIC (2) everywhere but WebAssembly: a wasm module's addresses are relative already, so the
-    // default/static mode (0) is the one that emits no GOT and no relocation records for it.
-    let is_wasm = cc_parsed_target(o.triple) is Option.Some(pt) && pt.is_wasm()
-    LlvmC.vi(l.opts_reloc, opts, if is_wasm { 0 } else { 2 })
+    let pic = !(cc_parsed_target(o.triple) is Option.Some(pt)) || pt.obj_format().files().pic_code
+    LlvmC.vi(l.opts_reloc, opts, if pic { 2 } else { 0 })
     LlvmC.vi(l.opts_model, opts, 3)
     let tm = LlvmC.machine(l.machine, t, o.triple, opts)
     LlvmC.v1(l.opts_free, opts)

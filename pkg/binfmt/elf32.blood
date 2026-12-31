@@ -1,0 +1,55 @@
+/// The ELF32 little-endian program-header reader behind microcontroller images. It answers what
+/// flash holds: each `PT_LOAD` segment's file bytes at its physical (load) address. Every read is
+/// bounded; a malformed image answers `None`.
+namespace binfmt
+
+/// `ELFCLASS32`.
+pub const ELF_CLASS32: u8 = 1
+/// `EM_ARM`.
+pub const EM_ARM: u16 = 40
+
+priv const ELF32_EHDR_BYTES: u64 = 52
+priv const ELF32_PHDR_BYTES: u64 = 32
+
+/// One `PT_LOAD` segment's file-backed bytes.
+@derive(Copy, std.Eq, std.Show)
+pub struct Elf32Load {
+    /// Physical address the bytes load at (`p_paddr`).
+    pub address: u32
+    /// Offset of the first byte in the file.
+    pub offset: u64
+    /// Bytes stored in the file, which excludes zero-filled memory.
+    pub len: u64
+}
+
+/// The `PT_LOAD` segments of an ELF32 little-endian image that hold file bytes, in ascending
+/// physical address. Answers `None` for another format, a table or segment that does not fit
+/// `bytes`, an address range past 4 GiB, or segments that overlap.
+pub fn elf32_loads(bytes: [u8]) -> Option<Vec<Elf32Load>> {
+    if bytes.len() < ELF32_EHDR_BYTES || std.bytes.load_u32_le(bytes, 0) != ELF_MAGIC { return .None }
+    if bytes[4] != ELF_CLASS32 || bytes[5] != ELF_DATA_2LSB || bytes[6] != ELF_VERSION_CURRENT { return .None }
+    let phoff = std.bytes.load_u32_le(bytes, 28).to_u64()
+    let phentsize = std.bytes.load_u16_le(bytes, 42).to_u64()
+    let phnum = std.bytes.load_u16_le(bytes, 44).to_u64()
+    let loads: Vec<Elf32Load> = []
+    if phnum == 0 { return .Some(loads) }
+    if phentsize < ELF32_PHDR_BYTES { return .None }
+    for i in 0..phnum {
+        let at = phoff + i * phentsize
+        let .Some(ph) = span(bytes, at, ELF32_PHDR_BYTES) else { return .None }
+        if std.bytes.load_u32_le(ph, 0) != PT_LOAD { continue }
+        let len = std.bytes.load_u32_le(ph, 16).to_u64()
+        if len == 0 { continue }
+        let address = std.bytes.load_u32_le(ph, 12)
+        let offset = std.bytes.load_u32_le(ph, 4).to_u64()
+        if span(bytes, offset, len) is .None { return .None }
+        if address.to_u64() + len > 0x1_0000_0000 { return .None }
+        loads.push(Elf32Load { address, offset, len })
+    }
+    loads.sort_by { a, b => a.address.cmp(b.address) }
+    for i in 1..loads.len() {
+        let prev = loads[i - 1]
+        if prev.address.to_u64() + prev.len > loads[i].address.to_u64() { return .None }
+    }
+    .Some(loads)
+}

@@ -149,7 +149,8 @@ pub struct DevContract {
     selection: DevTarget
     fence: blood.Hash
     provider: blood.Hash
-    backend: DevBackend
+    /// The target whose own generator builds the image, which [[dev_images]] describes.
+    on: compiler.LlvmTarget
     target: str
     emitter: compiler.UnitEmitterId
     purpose: blood.drive_core.EmitPurpose
@@ -192,8 +193,19 @@ pub struct DevPackage {
     priv native_pin: Option<DevNativePin> = .None
 }
 
+/// The two kinds of saved program. `X64` is a folder of functions that a worker loads one at a time,
+/// for a target whose [[DevImages.resident]] is set. `Arm64` is one program that is patched in place.
 @derive(bind.Pack)
 pub enum DevImage { X64(blood.dev_x64.Image), Arm64(blood.dev_arm64.Image) }
+
+/// The target whose programs are saved this way.
+pub fn DevImage.target(image: DevImage) -> Option<compiler.LlvmTarget> {
+    let resident = image is .X64
+    for on in dev_image_targets() {
+        if dev_images(on) is .Some(images) && images.resident == resident { return .Some(on) }
+    }
+    .None
+}
 
 priv struct DevSnapshot {
     priv cc: CcIdentity

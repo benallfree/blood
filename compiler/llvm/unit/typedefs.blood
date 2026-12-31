@@ -147,7 +147,7 @@ priv fn push_used_typedef_rows(mut rows: Vec<EmitRow>, m: BirModule, mut memo: E
             if spill_u32_has(us.seen_ev, mut us.seen_ev_spill, at) {
                 move_rows_into(mut rows, enum_typedef_rows(m, mut memo, def, value))
             } else {
-                rows.push(enum_head_typedef_row(value))
+                rows.push(enum_head_typedef_row(value, memo.vec16))
             }
         }
     } else if us.enums.len() > 1 {
@@ -159,7 +159,7 @@ priv fn push_used_typedef_rows(mut rows: Vec<EmitRow>, m: BirModule, mut memo: E
                     let cand = enum_typedef_rows(m, mut memo, def, value)
                     for row in move cand { push_unique_typedef_row(mut rows, mut seen_e, move row, "enum")? }
                 } else {
-                    push_unique_typedef_row(mut rows, mut seen_e, enum_head_typedef_row(value), "enum")?
+                    push_unique_typedef_row(mut rows, mut seen_e, enum_head_typedef_row(value, memo.vec16), "enum")?
                 }
             }
         }

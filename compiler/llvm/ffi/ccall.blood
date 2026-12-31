@@ -463,7 +463,7 @@ pub fn objc_classref_sym(cls: str) -> str { "@\"OBJC_CLASSLIST_REFERENCES_$$_${c
 
 /// On x86_64 macOS, `@objc_msgSend_stret` / `@objc_msgSendSuper2_stret` is selected iff `c_in_memory(c_aggregate(...))` holds.
 pub fn objc_uses_stret(m: BirModule, mut memo: EmitMemo, target: LlvmTarget, sig: CSignature) -> bool fails { BodyGap } {
-    if !(target is LlvmTarget.X86_64MacOs) || objc_any_sel_of(sig) is Option.None { return false }
+    if !target_definition(target).objc_stret || objc_any_sel_of(sig) is Option.None { return false }
     match sig.ret { CRet.StructVal { def } => c_in_memory(c_aggregate(m, mut memo, target, def)?), _ => false }
 }
 
@@ -477,7 +477,7 @@ pub fn objc_uses_stret(m: BirModule, mut memo: EmitMemo, target: LlvmTarget, sig
 /// Clang, only selector references carry `externally_initialized`; class references stay
 /// `internal global ptr`.
 pub fn push_objc_globals(mut rows: Vec<EmitRow>, target: LlvmTarget, sels: Vec<str>, classes: Vec<str>) {
-    let darwin = target_is_darwin(target)
+    let darwin = target_system(target).objc_runtime
     for sel in sorted_text(sels) {
         let nm = objc_selname_sym(sel); let rf = objc_selref_sym(sel)
         if darwin {
@@ -805,7 +805,7 @@ priv fn c_build_callee(mut out: str, mut fe: FnEmitter, mut memo: EmitMemo, mut 
     if fn_ptr.len() == 0 && is_setjmp_sym(callee_sym) { callee.push(" returns_twice") }
     // Allow re-entry across user host imports and linked C calls; built-in runtime C primitives
     // in C_RT_SIG_SPECS never call back into Blood, so they stay inside the active latch.
-    let wasm_gate: WasmHostGate = if target_is_wasm(c.target)
+    let wasm_gate: WasmHostGate = if target_system(c.target).refuses_calls_after_trap
         && !c.f.signal_safe
         && (fn_ptr.len() > 0 || sig.callbacks.len() > 0 || c_rt_sig_index(callee_sym) is .None)
     {
@@ -1030,11 +1030,11 @@ pub fn c_call(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut memo:
     } else {
         target_c_symbol_alias(c.target, sig.symbol) ?? ""
     }
-    let missing_sym: view str = if sig.kind is FfiKind.Indirect { "" }
+    let missing_sym: str = if sig.kind is FfiKind.Indirect { "" }
         else if objc_super_sel is Option.Some { "objc_msgSendSuper2" }
         else if objc_sel is Option.Some { "objc_msgSend" }
-        else if alias_ov.len() > 0 { alias_ov }
-        else { sig.symbol }
+        else if alias_ov.len() > 0 { alias_ov.clone() }
+        else { sig.symbol.clone() }
     if missing_sym.len() > 0 && target_lacks_c_symbol(c.target, missing_sym) {
         c_emit_missing_sym(mut out, mut fe, c, m, mut memo, dst, errno, sig.ret, missing_sym); return
     }

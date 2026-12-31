@@ -43,9 +43,9 @@ priv fn sha1_probe_wire(target: str, with_sha256: bool) -> BirWire {
     BirWire { target: target.clone(), entry_abi: EntryAbi.Program, arena_capacity_bytes: 65536, unchecked_bounds: false, module: m, library: Option<AbiPlan>.None }
 }
 
-priv fn sha1_ir_for(target: str, isa: SimdIsa, move attrs: TargetCpuAttrs) -> str fails { Malformed, BodyGap } {
+priv fn sha1_ir_for(target: str, isa: CpuLevel, move attrs: TargetCpuAttrs) -> str fails { Malformed, BodyGap } {
     let u = ir_probe_unit(sha1_probe_wire(target, false), [])?
-    u.simd_isa = isa
+    u.cpu_level = isa
     u.target_attrs = attrs
     emit_fn_unit(u)?
 }
@@ -58,7 +58,7 @@ priv fn sha1_has_helpers(ir: str) -> bool {
 /// Verifies `asm` emits a real `cpuid` instruction and a call/jump into `__blood_sha1_shani`,
 /// keeps `sha1*` (and on `.Generic`, post-SSE2 ops) inside that helper, and forbids wide vectors
 /// (plus all VEX/EVEX `v*` instructions on `.Generic`, since the probe does not test AVX).
-priv fn assert_x86_sha1_isolated(asm: str, isa: SimdIsa) {
+priv fn assert_x86_sha1_isolated(asm: str, isa: CpuLevel) {
     let post_sse2 = [
         "pshufb", "pextrb", "pextrd", "pextrq", "pinsrb", "pinsrd", "pinsrq", "palignr",
         "pblend", "blendp", "blendv", "insertps", "extractps", "haddp", "hsubp", "addsubp",
@@ -91,7 +91,7 @@ priv fn assert_x86_sha1_isolated(asm: str, isa: SimdIsa) {
         {
             continue
         }
-        if isa is .Generic { assert !code.starts_with("v") }
+        if isa == BASELINE_LEVEL { assert !code.starts_with("v") }
         if in_hw {
             assert !code.contains("%ymm")
             assert !code.contains("%zmm")
@@ -105,7 +105,7 @@ priv fn assert_x86_sha1_isolated(asm: str, isa: SimdIsa) {
             {
                 saw_hw_call = true
             }
-            if isa is .Generic {
+            if isa == BASELINE_LEVEL {
                 for pfx in post_sse2 { assert !code.starts_with(pfx) }
             }
         }
@@ -122,7 +122,7 @@ test "clang lowers CryptoSha1Blocks directly on Apple Silicon and returns false 
         assert cc != ""
 
         // macOS arm64 (NeonCrypto): direct call, #2 = +sha2, no runtime probe.
-        let ir_mac = sha1_ir_for("aarch64-apple-darwin", SimdIsa.NeonCrypto, TargetCpuAttrs {})?
+        let ir_mac = sha1_ir_for("aarch64-apple-darwin", Arm64Level.NeonCrypto.level(), TargetCpuAttrs {})?
         assert ir_mac.contains("attributes #2 = { nounwind \"target-features\"=\"+sha2\" }")
         assert ir_mac.contains("@__blood_sha1_arm") && ir_mac.contains("icmp ult i64") && ir_mac.contains(", 5\n")
         assert !ir_mac.contains("getauxval") && !ir_mac.contains("@__blood_hwcap_sha1")
@@ -134,7 +134,7 @@ test "clang lowers CryptoSha1Blocks directly on Apple Silicon and returns false 
         // Co-emitting repeated CryptoSha1Blocks with CryptoSha256Blocks and CryptoSha512Blocks
         // deduplicates helper defs, attributes #2/#5, and bswap decls.
         let u_both = ir_probe_unit(sha1_probe_wire("aarch64-apple-darwin", true), [])?
-        u_both.simd_isa = SimdIsa.NeonCrypto
+        u_both.cpu_level = Arm64Level.NeonCrypto.level()
         let ir_both = emit_fn_unit(u_both)?
         assert std.text.count(ir_both, "define internal fastcc void @__blood_sha1_arm(") == 1
         assert std.text.count(ir_both, "attributes #2 =") == 1
@@ -145,28 +145,28 @@ test "clang lowers CryptoSha1Blocks directly on Apple Silicon and returns false 
         // Explicit negative SHA/crypto features: false with zero helpers.
         let off: Vec<str> = ["-sha1", "+nosha1", "-sha2", "+nosha2", "-crypto", "+nocrypto"]
         for f in off {
-            let ir_off = sha1_ir_for("aarch64-apple-darwin", SimdIsa.NeonCrypto, TargetCpuAttrs { cpu: "", features: f.clone() })?
+            let ir_off = sha1_ir_for("aarch64-apple-darwin", Arm64Level.NeonCrypto.level(), TargetCpuAttrs { cpu: "", features: f.clone() })?
             assert !sha1_has_helpers(ir_off)
             let _ = simd_compile_asm(cc, "sha1_mac_off", "aarch64-apple-darwin", ["-O3"], ir_off)?
         }
 
         // Without NeonCrypto the macOS path answers false too.
-        let ir_neon = sha1_ir_for("aarch64-apple-darwin", SimdIsa.Neon, TargetCpuAttrs {})?
+        let ir_neon = sha1_ir_for("aarch64-apple-darwin", Arm64Level.Neon.level(), TargetCpuAttrs {})?
         assert !sha1_has_helpers(ir_neon)
 
         // Non-macOS Apple ARM64 slices emit direct SHA-1 on NeonCrypto; masked-off Neon answers false.
-        let ir_ios = sha1_ir_for("arm64-apple-ios17.4", SimdIsa.NeonCrypto, TargetCpuAttrs {})?
+        let ir_ios = sha1_ir_for("arm64-apple-ios17.4", Arm64Level.NeonCrypto.level(), TargetCpuAttrs {})?
         assert ir_ios.contains("@__blood_sha1_arm") && !ir_ios.contains("getauxval")
         let asm_ios = simd_compile_asm(cc, "sha1_ios", "arm64-apple-ios17.4", ["-O3"], ir_ios)?
         assert asm_ios.contains("sha1c")
-        let ir_ios_neon = sha1_ir_for("arm64-apple-ios17.4", SimdIsa.Neon, TargetCpuAttrs {})?
+        let ir_ios_neon = sha1_ir_for("arm64-apple-ios17.4", Arm64Level.Neon.level(), TargetCpuAttrs {})?
         assert !sha1_has_helpers(ir_ios_neon)
 
         // LocateMode.Profile on the direct dispatch must not emit `:, !dbg` on labels.
         let wp = sha1_probe_wire("aarch64-apple-darwin", false)
         wp.module.functions[0].function.blocks[0].insts[1].origin = Option.Some(0u32)
         let up = ir_probe_unit(wp, [])?
-        up.simd_isa = SimdIsa.NeonCrypto
+        up.cpu_level = Arm64Level.NeonCrypto.level()
         up.locate = LocateMode.Profile
         up.source = Option.Some(UnitSource { file: "std/crypto/sha1.blood", name: "crypto.sha1_probe", line: 10u32, expr_locs: [SourceLineCol { line: 14u32, col: 5u32 }] })
         let ir_prof = emit_fn_unit(up)?
@@ -182,7 +182,7 @@ test "clang lowers CryptoSha1Blocks on AArch64 Linux through a cached HWCAP_SHA1
         assert cc != ""
 
         // Both Neon and NeonCrypto probe HWCAP_SHA1 (32) at run time (FEAT_SHA1 is optional on ARMv9).
-        let isas: Vec<SimdIsa> = [SimdIsa.Neon, SimdIsa.NeonCrypto]
+        let isas: Vec<CpuLevel> = [Arm64Level.Neon.level(), Arm64Level.NeonCrypto.level()]
         for isa in isas {
             let ir = sha1_ir_for("aarch64-unknown-linux-gnu", isa, TargetCpuAttrs {})?
             assert ir.contains("attributes #2 = { nounwind \"target-features\"=\"+sha2\" }")
@@ -196,7 +196,7 @@ test "clang lowers CryptoSha1Blocks on AArch64 Linux through a cached HWCAP_SHA1
         // Co-emitting repeated CryptoSha1Blocks with CryptoSha256Blocks and CryptoSha512Blocks
         // deduplicates helper defs, attributes #2/#5, and getauxval.
         let u_both = ir_probe_unit(sha1_probe_wire("aarch64-unknown-linux-gnu", true), [])?
-        u_both.simd_isa = SimdIsa.Neon
+        u_both.cpu_level = Arm64Level.Neon.level()
         let ir_both = emit_fn_unit(u_both)?
         assert std.text.count(ir_both, "define internal fastcc void @__blood_sha1_arm(") == 1
         assert std.text.count(ir_both, "define internal fastcc i1 @__blood_try_sha1(") == 1
@@ -205,14 +205,14 @@ test "clang lowers CryptoSha1Blocks on AArch64 Linux through a cached HWCAP_SHA1
         assert std.text.count(ir_both, "declare i64 @getauxval") == 1
         let _ = simd_compile_asm(cc, "sha1_linux_both", "aarch64-unknown-linux-gnu", ["-O3"], ir_both)?
 
-        // Explicit -sha2 or SimdIsa.Generic answers false with zero helpers.
-        let ir_off = sha1_ir_for("aarch64-unknown-linux-gnu", SimdIsa.NeonCrypto, TargetCpuAttrs { cpu: "", features: "+sha2,-sha2" })?
+        // Explicit -sha2 or BASELINE_LEVEL answers false with zero helpers.
+        let ir_off = sha1_ir_for("aarch64-unknown-linux-gnu", Arm64Level.NeonCrypto.level(), TargetCpuAttrs { cpu: "", features: "+sha2,-sha2" })?
         assert !sha1_has_helpers(ir_off) && !ir_off.contains("getauxval")
-        let ir_gen = sha1_ir_for("aarch64-unknown-linux-gnu", SimdIsa.Generic, TargetCpuAttrs {})?
+        let ir_gen = sha1_ir_for("aarch64-unknown-linux-gnu", BASELINE_LEVEL, TargetCpuAttrs {})?
         assert !sha1_has_helpers(ir_gen) && !ir_gen.contains("getauxval")
 
         // Masked target_attrs keep the CPU and negative overrides on #2.
-        let ir_masked = sha1_ir_for("aarch64-unknown-linux-gnu", SimdIsa.Neon, TargetCpuAttrs { cpu: "neoverse-v1", features: "-sve" })?
+        let ir_masked = sha1_ir_for("aarch64-unknown-linux-gnu", Arm64Level.Neon.level(), TargetCpuAttrs { cpu: "neoverse-v1", features: "-sve" })?
         assert ir_masked.contains("attributes #2 = { nounwind \"target-cpu\"=\"neoverse-v1\" \"target-features\"=\"-sve,+sha2\" }")
         let asm_masked = simd_compile_asm(cc, "sha1_linux_masked", "aarch64-unknown-linux-gnu", ["-O3", "-mcpu=neoverse-v1"], ir_masked)?
         assert asm_masked.contains("sha1h")
@@ -226,11 +226,11 @@ test "clang lowers CryptoSha1Blocks on x86-64 through a cached SHA-NI CPUID prob
 
         // Linux x86-64 across generic (SSE2), v2, v3, and v4: cached CPUID probe,
         // #2 = +sha,+ssse3,+sse4.1, zero stack allocas, SHA-NI isolated in __blood_sha1_shani.
-        let tiers: Vec<(SimdIsa, str)> = [
-            (.Generic, "-march=x86-64"),
-            (.X86Ssse3, "-march=x86-64-v2"),
-            (.X86Avx2, "-march=x86-64-v3"),
-            (.X86Avx512Bw, "-march=x86-64-v4"),
+        let tiers: Vec<(CpuLevel, str)> = [
+            (BASELINE_LEVEL, "-march=x86-64"),
+            (X64Level.Ssse3.level(), "-march=x86-64-v2"),
+            (X64Level.Avx2.level(), "-march=x86-64-v3"),
+            (X64Level.Avx512Bw.level(), "-march=x86-64-v4"),
         ]
         for (isa, march) in tiers {
             let ir = sha1_ir_for("x86_64-unknown-linux-gnu", isa, TargetCpuAttrs {})?
@@ -246,7 +246,7 @@ test "clang lowers CryptoSha1Blocks on x86-64 through a cached SHA-NI CPUID prob
 
         // Baseline -O0 and explicit `cpu = "x86-64"` keep SHA-NI/post-SSE2/VEX isolated.
         let gen_attrs = TargetCpuAttrs { cpu: "x86-64", features: "" }
-        let ir_gen = sha1_ir_for("x86_64-unknown-linux-gnu", .Generic, gen_attrs)?
+        let ir_gen = sha1_ir_for("x86_64-unknown-linux-gnu", BASELINE_LEVEL, gen_attrs)?
         let want_gen = "attributes #2 = { nounwind \"target-cpu\"=\"x86-64\""
         assert ir_gen.contains("${want_gen} \"target-features\"=\"+sha,+ssse3,+sse4.1\" }")
         let shani_part = ir_gen.split("define internal fastcc void @__blood_sha1_shani(")
@@ -255,11 +255,11 @@ test "clang lowers CryptoSha1Blocks on x86-64 through a cached SHA-NI CPUID prob
         let asm_gen_o0 = simd_compile_asm(
             cc, "sha1_x64_gen_o0", "x86_64-unknown-linux-gnu", ["-O0", "-march=x86-64"], ir_gen,
         )?
-        assert_x86_sha1_isolated(asm_gen_o0, .Generic)
+        assert_x86_sha1_isolated(asm_gen_o0, BASELINE_LEVEL)
 
-        let both_tiers: Vec<(SimdIsa, str)> = [
-            (.Generic, "-march=x86-64"),
-            (.X86Avx2, "-march=x86-64-v3"),
+        let both_tiers: Vec<(CpuLevel, str)> = [
+            (BASELINE_LEVEL, "-march=x86-64"),
+            (X64Level.Avx2.level(), "-march=x86-64-v3"),
         ]
         // macOS and Windows x86-64 also lower through the same cached CPUID probe.
         for triple in ["x86_64-apple-darwin", "x86_64-pc-windows-msvc"] {
@@ -279,7 +279,7 @@ test "clang lowers CryptoSha1Blocks on x86-64 through a cached SHA-NI CPUID prob
         // deduplicates helper defs, @__blood_cpuid_shani, attributes #2, and bswap decls.
         for (isa, march) in both_tiers {
             let u_both = ir_probe_unit(sha1_probe_wire("x86_64-unknown-linux-gnu", true), [])?
-            u_both.simd_isa = isa
+            u_both.cpu_level = isa
             let ir_both = emit_fn_unit(u_both)?
             assert std.text.count(ir_both, "define internal fastcc void @__blood_sha1_shani(") == 1
             let disp_def = "define internal fastcc i1 @__blood_sha1_x86_dispatch("
@@ -297,24 +297,24 @@ test "clang lowers CryptoSha1Blocks on x86-64 through a cached SHA-NI CPUID prob
         }
 
         // Masked target_attrs keep the CPU and negative overrides on #2.
-        let ir_masked = sha1_ir_for("x86_64-unknown-linux-gnu", SimdIsa.X86Avx2, TargetCpuAttrs { cpu: "x86-64-v3", features: "-avx512f" })?
+        let ir_masked = sha1_ir_for("x86_64-unknown-linux-gnu", X64Level.Avx2.level(), TargetCpuAttrs { cpu: "x86-64-v3", features: "-avx512f" })?
         assert ir_masked.contains("attributes #2 = { nounwind \"target-cpu\"=\"x86-64-v3\" \"target-features\"=\"-avx512f,+sha,+ssse3,+sse4.1\" }")
         let asm_masked = simd_compile_asm(cc, "sha1_x64_masked", "x86_64-unknown-linux-gnu", ["-O3", "-march=x86-64-v3"], ir_masked)?
         assert asm_masked.contains("sha1rnds4")
 
         // Unrelated prefix-sharing flags (-sha3, -sha512, -sse4.2) do not disable SHA-1.
         for keep_f in ["-sha3", "-sha512", "-sse4.2", "-sse-unaligned-mem"] {
-            let ir_keep = sha1_ir_for("x86_64-unknown-linux-gnu", SimdIsa.X86Avx2, TargetCpuAttrs { cpu: "", features: keep_f.clone() })?
+            let ir_keep = sha1_ir_for("x86_64-unknown-linux-gnu", X64Level.Avx2.level(), TargetCpuAttrs { cpu: "", features: keep_f.clone() })?
             assert ir_keep.contains("@__blood_sha1_shani")
         }
-        let ir_arm_keep = sha1_ir_for("aarch64-apple-darwin", SimdIsa.NeonCrypto, TargetCpuAttrs { cpu: "", features: "-sha3,-sha512" })?
+        let ir_arm_keep = sha1_ir_for("aarch64-apple-darwin", Arm64Level.NeonCrypto.level(), TargetCpuAttrs { cpu: "", features: "-sha3,-sha512" })?
         assert ir_arm_keep.contains("@__blood_sha1_arm")
 
         // monotonic_contracts disables x86-64 SHA-NI (including generic) and emits zero helpers.
         for (isa, march) in both_tiers {
             let wire = sha1_probe_wire("x86_64-unknown-linux-gnu", false)
             let u_mc = fixture_unit_input(wire, 0, StepCount.Shared, false)?
-            u_mc.simd_isa = isa
+            u_mc.cpu_level = isa
             u_mc.monotonic_contracts = true
             let ir_mc = emit_fn_unit(u_mc)?
             assert !sha1_has_helpers(ir_mc)
@@ -335,43 +335,43 @@ test "clang lowers CryptoSha1Blocks to false without helpers on Windows ARM64, w
 
         let off_x64: Vec<str> = ["-sha", "+nosha", "+sha,-sha", "-sha1", "+nosha1", "-sha2", "+nosha2", "-crypto", "+nocrypto", "-sse3", "-ssse3", "-sse4.1", "-sse2", "-sse"]
         for f in off_x64 {
-            let ir_off = sha1_ir_for("x86_64-unknown-linux-gnu", SimdIsa.X86Avx2, TargetCpuAttrs { cpu: "", features: f.clone() })?
+            let ir_off = sha1_ir_for("x86_64-unknown-linux-gnu", X64Level.Avx2.level(), TargetCpuAttrs { cpu: "", features: f.clone() })?
             assert !sha1_has_helpers(ir_off)
             let attrs_g = TargetCpuAttrs { cpu: "", features: f.clone() }
-            assert !sha1_has_helpers(sha1_ir_for("x86_64-unknown-linux-gnu", .Generic, attrs_g)?)
+            assert !sha1_has_helpers(sha1_ir_for("x86_64-unknown-linux-gnu", BASELINE_LEVEL, attrs_g)?)
         }
         let gen_cpu_off = TargetCpuAttrs { cpu: "x86-64+nosha", features: "" }
-        assert !sha1_has_helpers(sha1_ir_for("x86_64-unknown-linux-gnu", .Generic, gen_cpu_off)?)
+        assert !sha1_has_helpers(sha1_ir_for("x86_64-unknown-linux-gnu", BASELINE_LEVEL, gen_cpu_off)?)
         for triple in ["aarch64-linux-android", "aarch64-apple-darwin", "aarch64-pc-windows-msvc"] {
-            let ir_ng = sha1_ir_for(triple, .Generic, TargetCpuAttrs {})?
+            let ir_ng = sha1_ir_for(triple, BASELINE_LEVEL, TargetCpuAttrs {})?
             assert !sha1_has_helpers(ir_ng)
             assert !ir_ng.contains("getauxval")
         }
-        let ir_nosha = sha1_ir_for("x86_64-unknown-linux-gnu", SimdIsa.X86Avx2, TargetCpuAttrs { cpu: "", features: "-sha" })?
+        let ir_nosha = sha1_ir_for("x86_64-unknown-linux-gnu", X64Level.Avx2.level(), TargetCpuAttrs { cpu: "", features: "-sha" })?
         let _ = simd_compile_asm(cc, "sha1_x64_off", "x86_64-unknown-linux-gnu", ["-O3", "-march=x86-64-v3"], ir_nosha)?
-        let ir_cpu_off = sha1_ir_for("x86_64-unknown-linux-gnu", SimdIsa.X86Avx2, TargetCpuAttrs { cpu: "x86-64-v3+nosha", features: "" })?
+        let ir_cpu_off = sha1_ir_for("x86_64-unknown-linux-gnu", X64Level.Avx2.level(), TargetCpuAttrs { cpu: "x86-64-v3+nosha", features: "" })?
         assert !sha1_has_helpers(ir_cpu_off)
-        assert !sha1_has_helpers(sha1_ir_for("x86_64-unknown-linux-gnu", .X86Avx2, TargetCpuAttrs { cpu: "x86-64-v3+sha+nosha", features: "" })?)
-        assert sha1_has_helpers(sha1_ir_for("x86_64-unknown-linux-gnu", .X86Avx2, TargetCpuAttrs { cpu: "x86-64-v3+nosha+sha", features: "" })?)
-        assert sha1_has_helpers(sha1_ir_for("x86_64-unknown-linux-gnu", .X86Avx2, TargetCpuAttrs { cpu: "", features: "-sha,+sha" })?)
-        assert sha1_has_helpers(sha1_ir_for("x86_64-unknown-linux-gnu", .X86Avx2, TargetCpuAttrs { cpu: "", features: "-sse4.1,+sse4.1" })?)
-        assert sha1_has_helpers(sha1_ir_for("x86_64-unknown-linux-gnu", .X86Avx2, TargetCpuAttrs { cpu: "", features: "-sse2,+sse4.1,+sha" })?)
+        assert !sha1_has_helpers(sha1_ir_for("x86_64-unknown-linux-gnu", X64Level.Avx2.level(), TargetCpuAttrs { cpu: "x86-64-v3+sha+nosha", features: "" })?)
+        assert sha1_has_helpers(sha1_ir_for("x86_64-unknown-linux-gnu", X64Level.Avx2.level(), TargetCpuAttrs { cpu: "x86-64-v3+nosha+sha", features: "" })?)
+        assert sha1_has_helpers(sha1_ir_for("x86_64-unknown-linux-gnu", X64Level.Avx2.level(), TargetCpuAttrs { cpu: "", features: "-sha,+sha" })?)
+        assert sha1_has_helpers(sha1_ir_for("x86_64-unknown-linux-gnu", X64Level.Avx2.level(), TargetCpuAttrs { cpu: "", features: "-sse4.1,+sse4.1" })?)
+        assert sha1_has_helpers(sha1_ir_for("x86_64-unknown-linux-gnu", X64Level.Avx2.level(), TargetCpuAttrs { cpu: "", features: "-sse2,+sse4.1,+sha" })?)
         for f in ["-sse2,+sse4.1", "-sse,+sse4.1", "+general-regs-only,+sse4.1"] {
-            assert !sha1_has_helpers(sha1_ir_for("x86_64-unknown-linux-gnu", .X86Avx2, TargetCpuAttrs { cpu: "", features: f.clone() })?)
+            assert !sha1_has_helpers(sha1_ir_for("x86_64-unknown-linux-gnu", X64Level.Avx2.level(), TargetCpuAttrs { cpu: "", features: f.clone() })?)
         }
-        assert sha1_has_helpers(sha1_ir_for("aarch64-unknown-linux-gnu", .NeonCrypto, TargetCpuAttrs { cpu: "cortex-a72+nocrypto+crypto", features: "" })?)
-        assert !sha1_has_helpers(sha1_ir_for("aarch64-unknown-linux-gnu", .NeonCrypto, TargetCpuAttrs { cpu: "cortex-a72+crypto+nocrypto", features: "" })?)
-        assert sha1_has_helpers(sha1_ir_for("aarch64-unknown-linux-gnu", .NeonCrypto, TargetCpuAttrs { cpu: "", features: "-crypto,-aes,-sha2,-sha3,-sm4,+crypto" })?)
+        assert sha1_has_helpers(sha1_ir_for("aarch64-unknown-linux-gnu", Arm64Level.NeonCrypto.level(), TargetCpuAttrs { cpu: "cortex-a72+nocrypto+crypto", features: "" })?)
+        assert !sha1_has_helpers(sha1_ir_for("aarch64-unknown-linux-gnu", Arm64Level.NeonCrypto.level(), TargetCpuAttrs { cpu: "cortex-a72+crypto+nocrypto", features: "" })?)
+        assert sha1_has_helpers(sha1_ir_for("aarch64-unknown-linux-gnu", Arm64Level.NeonCrypto.level(), TargetCpuAttrs { cpu: "", features: "-crypto,-aes,-sha2,-sha3,-sm4,+crypto" })?)
         for f in ["-neon", "-neon,+neon", "+nosimd", "-fp-armv8", "+nofp"] {
-            assert !sha1_has_helpers(sha1_ir_for("aarch64-apple-darwin", .NeonCrypto, TargetCpuAttrs { cpu: "", features: f.clone() })?)
-            assert !sha1_has_helpers(sha1_ir_for("aarch64-unknown-linux-gnu", .NeonCrypto, TargetCpuAttrs { cpu: "", features: f.clone() })?)
+            assert !sha1_has_helpers(sha1_ir_for("aarch64-apple-darwin", Arm64Level.NeonCrypto.level(), TargetCpuAttrs { cpu: "", features: f.clone() })?)
+            assert !sha1_has_helpers(sha1_ir_for("aarch64-unknown-linux-gnu", Arm64Level.NeonCrypto.level(), TargetCpuAttrs { cpu: "", features: f.clone() })?)
         }
 
-        let ir_win = sha1_ir_for("aarch64-pc-windows-msvc", SimdIsa.NeonCrypto, TargetCpuAttrs {})?
+        let ir_win = sha1_ir_for("aarch64-pc-windows-msvc", Arm64Level.NeonCrypto.level(), TargetCpuAttrs {})?
         assert !sha1_has_helpers(ir_win) && !ir_win.contains("IsProcessorFeaturePresent")
         let _ = simd_compile_asm(cc, "sha1_win", "aarch64-pc-windows-msvc", ["-O3"], ir_win)?
 
-        let ir_wasm = sha1_ir_for("wasm32-unknown-unknown", SimdIsa.Generic, TargetCpuAttrs {})?
+        let ir_wasm = sha1_ir_for("wasm32-unknown-unknown", BASELINE_LEVEL, TargetCpuAttrs {})?
         assert !sha1_has_helpers(ir_wasm)
         let _ = simd_compile_asm(cc, "sha1_wasm", "wasm32-unknown-unknown", ["-O3"], ir_wasm)?
     }
@@ -406,7 +406,7 @@ test "comptime LLVM bills Sha256 per block and returns false for Sha1 and Sha512
         let w = BirWire { target: "aarch64-apple-darwin", entry_abi: EntryAbi.Program, arena_capacity_bytes: 0, unchecked_bounds: false, module: m, library: Option<AbiPlan>.None }
 
         let u = fixture_unit_input(w.clone(), 0, StepCount.Shared, false)?
-        u.simd_isa = SimdIsa.NeonCrypto
+        u.cpu_level = Arm64Level.NeonCrypto.level()
         u.monotonic_contracts = true
         let ir = emit_fn_unit(u)?
         assert !ir.contains("@__blood_sha1_arm") && !ir.contains("@__blood_sha512_arm")
@@ -423,13 +423,13 @@ test "comptime LLVM bills Sha256 per block and returns false for Sha1 and Sha512
         let _ = simd_compile_asm(cc, "sha_comptime_step_off", "aarch64-apple-darwin", ["-O0"], ir)?
 
         let u_off = fixture_unit_input(w, 0, StepCount.Off, false)?
-        u_off.simd_isa = SimdIsa.NeonCrypto
+        u_off.cpu_level = Arm64Level.NeonCrypto.level()
         u_off.monotonic_contracts = true
         assert !emit_fn_unit(u_off)?.contains("@__blood_step_n")
 
         // Also confirm Apple ARM SHA-1-only unit omits SHA-1 helpers and #2 under monotonic_contracts.
         let u_s1 = fixture_unit_input(sha1_probe_wire("aarch64-apple-darwin", false), 0, StepCount.Shared, false)?
-        u_s1.simd_isa = SimdIsa.NeonCrypto
+        u_s1.cpu_level = Arm64Level.NeonCrypto.level()
         u_s1.monotonic_contracts = true
         let ir_s1 = emit_fn_unit(u_s1)?
         assert !ir_s1.contains("@__blood_sha1_arm") && !ir_s1.contains("attributes #2")
@@ -439,11 +439,11 @@ test "comptime LLVM bills Sha256 per block and returns false for Sha1 and Sha512
         // AArch64 Linux with Neon probes via getauxval normally, and omits probe helpers under monotonic_contracts.
         let w_lin = sha1_probe_wire("aarch64-unknown-linux-gnu", false)
         let u_lin_nm = fixture_unit_input(w_lin.clone(), 0, StepCount.Shared, false)?
-        u_lin_nm.simd_isa = SimdIsa.Neon
+        u_lin_nm.cpu_level = Arm64Level.Neon.level()
         let ir_lin_nm = emit_fn_unit(u_lin_nm)?
         assert ir_lin_nm.contains("getauxval") && ir_lin_nm.contains("@__blood_hwcap_sha1")
         let u_lin = fixture_unit_input(w_lin, 0, StepCount.Shared, false)?
-        u_lin.simd_isa = SimdIsa.Neon
+        u_lin.cpu_level = Arm64Level.Neon.level()
         u_lin.monotonic_contracts = true
         let ir_lin = emit_fn_unit(u_lin)?
         assert !ir_lin.contains("getauxval") && !ir_lin.contains("@__blood_hwcap_sha1") && !ir_lin.contains("@__blood_sha1_arm")

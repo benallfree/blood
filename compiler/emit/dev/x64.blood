@@ -2,13 +2,6 @@
 /// The supervisor sees only content addresses and DevUnits.
 namespace blood.emit;
 
-pub fn dev_x64_candidate(purpose: blood.drive_core.EmitPurpose, target: str, opts: ConductBuildOptions) -> bool needs { std.os.Libc } {
-    // Line tables need the LLVM object path, even with BLOOD_DEV_BACKEND=x64.
-    !opts.symbols && dev_backend_for(opts) is .X64 && (purpose is .Dev || purpose is .Test)
-        && compiler.target_from_triple(target) is .Some(.X86_64Linux) && blood.dev_x64.supported()
-        && opts.locate is .Off && opts.kind is .Executable && opts.state_abi is .None && opts.emit_header is .None
-}
-
 /// Which replay of one accepted plan a stats line describes. `Leaf` reuses the sealed directory
 /// for a leaf edit, `Extend` added provider metadata, `Graph` re-closed and re-proved the graph,
 /// and `Cold` built without a prior index. The tag is the one word `dev_stats` prints.
@@ -69,7 +62,7 @@ priv fn x64_const_unit_blobs(row: ConstShardRow) -> Result<Vec<blood.dev_x64.Sta
     let .Some(target) = compiler.target_from_triple(input.target) else {
         return .Err("unknown const target ${input.target}")
     }
-    if !(target is .X86_64Linux) { return .Err("non-x64 const target ${input.target}") }
+    if !dev_shares_runtime(input.target) { return .Err("non-x64 const target ${input.target}") }
     let names = Map.new<str, str>()
     if input.strings.len() > 0u64 || input.side.len() > 0u64 {
         let scope = compiler.derive_hex64("blood.x64.const.private.v1", row.name)
@@ -2034,7 +2027,7 @@ priv fn x64_provision(move req: DevCold, entries: Map<str, blood.dev.Entry>, glu
     let boundary = blood.dev_x64.boundary_ir(names, compiler.sorted_text(exports.items_view()))?
     let runtime = try { compiler.dev_program_rt_ir(req.source.rt)? }
         catch { compiler.BodyGap { reason } => fail blood.dev.Fallback { reason } }
-    let bridges = try { blood.dev.dev_helper_ir(req.source.bridges)? }
+    let bridges = try { blood.dev.dev_helper_ir(req.source.bridges, .X86_64Linux)? }
         catch { e => fail blood.dev.Fallback { reason: blood.dev.fault_text(e) } }
     let modules = req.source.helpers
     modules.push(runtime)

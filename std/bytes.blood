@@ -1980,6 +1980,7 @@ priv fn is_ascii_short(bytes: [u8]) -> bool {
             let w: u64 = std.bytes.load_u64_le(bytes, 0u64) | std.bytes.load_u64_le(bytes, n - 8u64);
             return (w & 0x8080_8080_8080_8080u64) == 0u64
         };
+        if !std.cpu.has_vectors() { return std.bytes.find_non_ascii(bytes, 0u64, n) == n };
         if n <= 32u64 {
             let v: simd<u8, 16> = std.simd.u8x16.load(bytes, 0u64) | std.simd.u8x16.load(bytes, n - 16u64);
             return (v >= 128u8).bitmask() == 0u32
@@ -1997,11 +1998,13 @@ priv fn is_ascii_short(bytes: [u8]) -> bool {
 }
 
 /// Leaf ASCII prefix scanner for `bytes.len >= 64`, returning `bytes.len` when every byte is
-/// ASCII or an offset `at <= first_non_ascii` (with `at == 0` or `at >= 64`).
+/// ASCII or an offset `at <= first_non_ascii` (with `at == 0` or `at >= 64` on a target with
+/// vector registers, and the first non-ASCII byte itself on one without).
 @overflow(wrap)
 priv fn skip_ascii_ge64(bytes: [u8]) -> u64 {
     let n: u64 = bytes.len;
     if n < 64u64 { return 0u64 };
+    if !std.cpu.has_vectors() { return std.bytes.find_non_ascii(bytes, 0u64, n) };
     if n <= 128u64 {
         let a: simd<u8, 32> = std.simd.u8x32.load(bytes, 0u64) | std.simd.u8x32.load(bytes, 32u64);
         let b: simd<u8, 32> = std.simd.u8x32.load(bytes, n - 64u64) | std.simd.u8x32.load(bytes, n - 32u64);
@@ -2133,7 +2136,7 @@ priv fn kl_is_valid(pairs: simd<u8, 32>, conts: simd<u8, 32>) -> bool {
 priv fn find_non_ascii_near(bytes: [u8], at0: u64) -> u64 {
     let n: u64 = bytes.len;
     let at: u64 = at0;
-    if n >= 32u64 && at <= n - 32u64 {
+    if std.cpu.has_vectors() && n >= 32u64 && at <= n - 32u64 {
         let m: u32 = (std.simd.u8x32.load(bytes, at) >= 128u8).bitmask();
         if m != 0u32 { return at + m.trailing_zeros().to_u64() };
         at += 32u64;
@@ -2156,7 +2159,8 @@ priv fn find_non_ascii_near(bytes: [u8], at0: u64) -> u64 {
 /// pure-ASCII prefix `bytes[0..at0]`. Pinpoints and validates the first non-ASCII scalar inline
 /// (catching single-error inputs and trailing multi-byte strings without vector setup), then
 /// covers remaining `35..=66`-byte inputs with two overlapping 32-byte blocks and `>= 67`-byte
-/// inputs with doubling 64-byte runs (up to [[UTF8_RUN_MAX]]).
+/// inputs with doubling 64-byte runs (up to [[UTF8_RUN_MAX]]). A target without vector registers
+/// checks the rest one scalar at a time.
 @overflow(wrap)
 priv fn validate_utf8_nonascii(bytes: [u8], at0: u64) fails { std.Malformed } {
     let n: u64 = bytes.len;
@@ -2168,7 +2172,7 @@ priv fn validate_utf8_nonascii(bytes: [u8], at0: u64) fails { std.Malformed } {
     if at >= n { return };
     at += utf8_step_non_ascii(bytes, at, bytes[at])?;
     if at == n { return };
-    if n >= 35u64 && n - at >= 16u64 {
+    if std.cpu.has_vectors() && n >= 35u64 && n - at >= 16u64 {
         while at < 3u64 {
             let b: u8 = bytes[at];
             if b < 128u8 { at += 1u64; } else { at += utf8_step_non_ascii(bytes, at, b)?; };
@@ -2282,7 +2286,7 @@ pub fn std.bytes.is_valid_utf8_range(bytes: [u8], from: u64, to: u64) -> bool
     requires from <= to && to <= bytes.len
 {
     let n: u64 = bytes.len;
-    if from >= 3u64 && from < to && n >= 32u64 && to <= n - 32u64 && bytes[to] < 128u8
+    if std.cpu.has_vectors() && from >= 3u64 && from < to && n >= 32u64 && to <= n - 32u64 && bytes[to] < 128u8
         && (std.bytes.load_u32_le(bytes, from - 3u64) & 0x0080_8080u32) == 0u32
     {
         let prev_hi: simd<u8, 32> = std.simd.u8x32.from_array(UTF8_PREV_HI);

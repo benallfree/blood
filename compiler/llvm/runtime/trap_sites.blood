@@ -156,7 +156,7 @@ pub const DEFINE_STAGE_IDS_PTR: str = "define weak hidden ptr @__b2_stage_ids_pt
 /// for unsectioned records so symbol resolution deduplicates them across shards and LLD's safe ICF
 /// does not compare their PC-relative relocations quadratically.
 priv fn site_row_linkage(target: LlvmTarget, sec_suf: str) -> (str, bool) {
-    let local = sec_suf.len() == 0 && !(target_profile(target).obj_format is .Elf)
+    let local = sec_suf.len() == 0 && !target_system(target).obj_format.files().shares_plain_records
     let link = if local { "private unnamed_addr" } else { "linkonce hidden" }
     (link, local)
 }
@@ -168,13 +168,9 @@ priv fn site_row_linkage(target: LlvmTarget, sec_suf: str) -> (str, bool) {
 /// x86-64 Mach-O ([[site_uses_abs_owner]]), where ThinLTO dropping a non-prevailing `linkonce_odr`
 /// `@.loc_*` to an undefined symbol breaks `loc - site` subtraction relocations.
 priv fn loc_section_name(target: LlvmTarget) -> Option<str> {
-    let p = target_profile(target)
-    if p.blame_section is .Omitted || site_uses_abs_owner(target) { return Option.None }
-    match p.obj_format {
-        .MachO => Option.Some("__TEXT,__blood_loc,cstring_literals"),
-        .Elf => Option.Some(".blood_loc"),
-        .Coff | .Wasm => Option.None,
-    }
+    let system = target_system(target)
+    if system.blame_section is .Omitted || site_uses_abs_owner(target) { return Option.None }
+    system.obj_format.files().location_section.clone()
 }
 
 /// Content-addressed `@.loc_*` C-string row placed in [[loc_section_name]], shared by located trap
@@ -201,13 +197,13 @@ priv fn site_section_parts(sym: str, target: LlvmTarget) -> (str, str) {
     let p = target_profile(target)
     let sec = p.blame_section_name()
     if sec.len() == 0 { return ("", "") }
-    match p.obj_format {
-        .Elf => {
+    match p.obj_format.files().site_section {
+        .BlameComdat => {
             let raw = sym[1..sym.len()]
             ("$$${raw} = comdat any\n", ", section \"$sec\", comdat")
         }
-        .MachO => ("", ", section \"$sec\""),
-        .Coff | .Wasm => ("", ""),
+        .Blame => ("", ", section \"$sec\"")
+        .Default => ("", "")
     }
 }
 
@@ -215,10 +211,7 @@ priv fn site_section_parts(sym: str, target: LlvmTarget) -> (str, str) {
 /// `owner - site` subtraction. x86-64 Mach-O rejects `A - B` when `A` is undefined in the object,
 /// and function shards declare `@.fn_*` blame strings as `external hidden` (defined in the entry
 /// or metadata unit so body objects stay independent of function labels).
-priv fn site_uses_abs_owner(target: LlvmTarget) -> bool {
-    let p = target_profile(target)
-    p.obj_format is .MachO && p.arch is .X86_64
-}
+priv fn site_uses_abs_owner(target: LlvmTarget) -> bool { target_definition(target).trap_sites_point_to_owner }
 
 /// Shared anonymous trap-site symbol emitted under `LocateMode.Strip`.
 pub const ANON_SITE_SYM: str = "@.site_anon"

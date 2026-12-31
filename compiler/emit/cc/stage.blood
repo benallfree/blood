@@ -271,25 +271,6 @@ priv fn emit_rename_remarks(
     }
 }
 
-/// libLLVM options read from `cc`'s flags, so key and object agree: the target's triple or the
-/// `--target=` flag's (Darwin's deployment pin), `-march=`/`-mcpu=`'s CPU or clang's default for
-/// the target, `-msimd128`'s `+simd128` target feature (a wasm32 object without it silently
-/// scalarizes every 128-bit vector), `-O3` or `-O0`, and a section per definition on ELF (never
-/// on Mach-O, COFF or WebAssembly, whose backends place sections themselves).
-priv fn emit_wasm_feature_attr(flag: str) -> Option<str> {
-    if flag == "-msimd128" { return Option.Some { value: "+simd128" } }
-    if flag == "-mno-simd128" { return Option.Some { value: "-simd128" } }
-    if flag == "-mbulk-memory" { return Option.Some { value: "+bulk-memory" } }
-    if flag == "-mmutable-globals" { return Option.Some { value: "+mutable-globals" } }
-    if flag == "-msign-ext" { return Option.Some { value: "+sign-ext" } }
-    if flag == "-mnontrapping-fptoint" { return Option.Some { value: "+nontrapping-fptoint" } }
-    Option.None
-}
-
-priv fn emit_armv_feature_attrs(flag: str) -> Option<str> {
-    compiler.arm_march_feature_attrs(flag)
-}
-
 priv fn emit_push_feature(mut out: str, feat: str) {
     if feat == "" { return }
     if out != "" { out.push(",") }
@@ -326,6 +307,11 @@ priv fn emit_flags_opt_level(flags: [str]) -> i32 {
     level
 }
 
+/// libLLVM options read from `cc`'s flags, so key and object agree: the target's triple or the
+/// `--target=` flag's (Darwin's deployment pin), `-march=`/`-mcpu=`'s CPU or clang's default for
+/// the target, `-msimd128`'s `+simd128` target feature (a wasm32 object without it silently
+/// scalarizes every 128-bit vector), `-O3` or `-O0`, and a section per definition on ELF (never
+/// on Mach-O, COFF or WebAssembly, whose backends place sections themselves).
 priv fn emit_llvm_options(cc: CcIdentity) -> ObjOptions {
     emit_llvm_options_at(cc, Option<i32>.None)
 }
@@ -361,20 +347,12 @@ priv fn emit_llvm_options_at(cc: CcIdentity, forced: Option<i32>) -> ObjOptions 
         .Some(pt) => .Some(compiler.TargetSpec.from_llvm(pt.llvm_target())),
         .None => cc_emit_target_spec(triple),
     }
-    let is_x86_64 = spec_opt is .Some(s) && s.arch() is .X86_64
-    let is_arm64 = spec_opt is .Some(s) && s.arch() is .Aarch64
-    let is_wasm = spec_opt is .Some(s) && s.arch() is .Wasm32
-    // Every Apple arm64 device ships at least the A7 (ARMv8-A + AES/PMULL/SHA-2) floor, matching
-    // Clang's default and `simd_isa_for` (`NeonCrypto`) so LTO keeps crypto features after
-    // inlining; simulators, Mac Catalyst and macOS run on the Mac's Apple Silicon floor.
-    let default_cpu: str = match spec_opt {
-        .Some(s) if s.arch() is .X86_64 => "x86-64",
-        .Some(s) if compiler.apple_os_runs_on_mac(s.profile().os) => "apple-m1",
-        .Some(s) if s.profile().is_apple_arm64() => "apple-a7",
-        _ => "generic",
-    }
+    let hooks = match spec_opt { .Some(s) => s.hooks(), .None => compiler.single_thread_hooks() }
+    let default_of = hooks.cpu.flags.default_cpu
+    let named_cpu = hooks.cpu.flags.named_cpu
+    let driver_features_of = hooks.cpu.flags.features
+    let default_cpu: str = match spec_opt { .Some(s) => default_of(s.llvm_target()).clone(), .None => "generic" }
     let cpu: str = default_cpu.clone()
-    let driver_features: str = ""
     let xclang_features: str = ""
     let level: i32 = emit_flags_opt_level(flags_view)
     let i: u64 = 0u64
@@ -394,36 +372,13 @@ priv fn emit_llvm_options_at(cc: CcIdentity, forced: Option<i32>) -> ObjOptions 
                 flag
             }
         }
-        if f.starts_with("--target=") {
-            continue
-        }
-        else if f.starts_with("-march=") && !std.text.contains(f, "+") && !compiler.arm_is_armv_march(f) {
-            let val = std.text.trim(f[7u64..f.len()])
-            cpu = if val == "" || std.text.eq_ignore_ascii_case(val, "native") { default_cpu.clone() } else { val }
-        }
-        else if f.starts_with("-mcpu=") {
-            if is_arm64 {
-                cpu = compiler.arm_parse_mcpu(f, default_cpu).0
-            } else {
-                let val = std.text.trim(f[6u64..f.len()])
-                cpu = if val == "" || std.text.eq_ignore_ascii_case(val, "native") { default_cpu.clone() } else { val }
-            }
-        }
-        else if is_wasm && emit_wasm_feature_attr(f) is Option.Some { value: feat } {
-            emit_push_feature(mut driver_features, feat)
-        }
+        if named_cpu(f, default_cpu) is .Some(name) { cpu = name.clone() }
     }
-    if is_x86_64 {
-        emit_push_feature(mut driver_features, compiler.x86_driver_feature_attrs(flags_view))
-    }
-    if is_arm64 {
-        emit_push_feature(mut driver_features, compiler.arm_driver_feature_attrs(flags_view))
-    }
-    let features = driver_features
+    let features = driver_features_of(flags_view).clone()
     emit_push_feature(mut features, xclang_features)
     if forced is Option.Some { value: f } { level = f }
     let elf = match pt_opt {
-        Option.Some { value: pt } => pt.is_elf()
+        Option.Some { value: pt } => pt.obj_format().files().symbol_sections
         Option.None => false
     }
     // LibLLVM trusts IR the front end already checked across all optimization levels (including
@@ -573,7 +528,7 @@ priv fn compile_objects_backed(
         .Some(pt) => blood.drive_core.cc_resolve_for_target(cfg.cc_path, pt)
         .None => cfg.cc_path.clone()
     }
-    if !in_process && cc_target is .Some(pt) && pt.is_wasm() {
+    if !in_process && cc_target is .Some(pt) {
         if blood.drive_core.check_cc_supports_target(emit_toolchain_cache_dir(), eff_cc, pt) is .Some(diag) {
             fail .BodyGap { item: pt.triple(), reason: diag }
         }

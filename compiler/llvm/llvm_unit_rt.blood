@@ -11,11 +11,21 @@ pub enum LlvmEmitMode {
     Unit
 }
 
+/// What the target's LLVM data layout aligns a 16-byte vector to. 32-bit Arm's `v128:64:128` says 8;
+/// every other target says 16.
+@derive(Eq, Copy)
+pub enum Vec16Align {
+    Sixteen
+    Eight
+}
+
 /// LLVM-only state wraps the shared layout and call cache. Direct backends
 /// neither construct a symbol table nor allocate a type-spelling cache.
 pub struct EmitMemo {
     abi: AbiMemo
     mode: LlvmEmitMode = LlvmEmitMode.Module
+    /// The target's [[compiler.Vec16Align]]; `.Eight` spells storage Blood aligns to 16 with `fp128`.
+    vec16: Vec16Align = Vec16Align.Sixteen
     /// The unit's TLS and shared-definition ledger, inline so every write lands on this memo's own
     /// list; `begin_tracking` turns it on, and `target` is read only while `on` holds.
     tracking: EmitTrackState = EmitTrackState { on: false, target: LlvmTarget.Aarch64MacOs, meta: EmitMeta { tls: Vec.new(), shared: Vec.new() } }
@@ -85,7 +95,9 @@ pub fn unit_emit_memo_at(m: BirModule, ptr: PtrWidth, move syms: EmitSyms) -> Em
 }
 
 pub fn unit_emit_memo_for(m: BirModule, target: LlvmTarget, move syms: EmitSyms) -> EmitMemo {
-    unit_emit_memo_at(m, target_ptr_width(target), move syms)
+    let memo = unit_emit_memo_at(m, target_ptr_width(target), move syms)
+    memo.vec16 = target_cpu(target).vec16
+    memo
 }
 
 pub struct EmitSyms {
@@ -286,59 +298,13 @@ pub fn unit_rt_ir(rt: RtInput) -> str fails { BodyGap } { write_unit_runtime(rt,
 /// (which turns a process trap into an export-boundary transfer).
 pub fn dev_program_rt_ir(rt: RtInput) -> str fails { BodyGap } {
     let target = rt_input_target(rt)?
-    if !(rt.mode is .Program && target is .Aarch64MacOs || rt.mode is .Resident && target is .X86_64Linux) {
-        fail BodyGap { reason: "unsupported development Program target" }
-    }
-    let image: CrashImage = if target is .X86_64Linux { .Resident } else { .Executable }
+    let images = TargetSpec.from_llvm(target).dev_images()
+    let .Some(facts) = images else { fail BodyGap { reason: "unsupported development Program target" } }
+    if !facts.takes(rt.mode) { fail BodyGap { reason: "unsupported development Program target" } }
+    let image: CrashImage = if facts.resident { .Resident } else { .Executable }
     let out = write_unit_runtime(rt, image)?
     push_dev_check(mut out, target)
     out
-}
-
-/// One Preview 1 iovec is a wasm32 pointer followed by a 32-bit byte count.
-/// Return the actual transfer count: std.os.write_raw_all handles short writes,
-/// and the std.os read/write loops retry EINTR. A linked libc can override both.
-priv fn push_wasi_stdio(mut out: str) {
-    for op in ["read", "write"] {
-        out.push("declare i32 @__wasi_fd_${op}(i32, ptr, i32, ptr) nounwind \"wasm-import-module\"=\"wasi_snapshot_preview1\" \"wasm-import-name\"=\"fd_${op}\"\n")
-        push_ir_fn(mut out, "define weak i32 @${op}(i32 %fd, ptr %buf, i32 %n) #0", [
-            ("entry", [
-                "%iov = alloca { ptr, i32 }, align 4",
-                "%count = alloca i32, align 4",
-                "%len = getelementptr inbounds { ptr, i32 }, ptr %iov, i32 0, i32 1",
-                "store ptr %buf, ptr %iov, align 4",
-                "store i32 %n, ptr %len, align 4",
-                "%err = call i32 @__wasi_fd_${op}(i32 %fd, ptr %iov, i32 1, ptr %count)",
-                "%ok = icmp eq i32 %err, 0",
-                "br i1 %ok, label %success, label %failure",
-            ]),
-            ("success", ["%done = load i32, ptr %count, align 4", "ret i32 %done"]),
-            ("failure", [
-                "%code = call i32 @__blood_wasi_io_errno(i32 %err)",
-                "%slot = call ptr @__errno_location()",
-                "store i32 %code, ptr %slot, align 4",
-                "ret i32 -1",
-            ]),
-        ])
-    }
-    // std/os/errno_gen.blood uses the Darwin column for .Wasm. Never pass
-    // through an unrelated Preview 1 number (e.g. 4 would spuriously retry).
-    push_ir_fn(mut out, "define private i32 @__blood_wasi_io_errno(i32 %err) #0", [
-        ("entry", [
-            "switch i32 %err, label %io [",
-            "  i32 2, label %access   i32 6, label %again   i32 8, label %badf",
-            "  i32 22, label %fbig    i32 27, label %intr   i32 28, label %inval",
-            "  i32 31, label %isdir   i32 48, label %nomem  i32 51, label %nospc",
-            "  i32 58, label %notsup  i32 63, label %perm   i32 64, label %pipe",
-            "  i32 73, label %timeout i32 76, label %badf",
-            "]",
-        ]),
-        ("access", ["ret i32 13"]), ("again", ["ret i32 35"]), ("badf", ["ret i32 9"]),
-        ("fbig", ["ret i32 27"]), ("intr", ["ret i32 4"]), ("inval", ["ret i32 22"]),
-        ("isdir", ["ret i32 21"]), ("nomem", ["ret i32 12"]), ("nospc", ["ret i32 28"]),
-        ("notsup", ["ret i32 45"]), ("perm", ["ret i32 1"]), ("pipe", ["ret i32 32"]),
-        ("timeout", ["ret i32 60"]), ("io", ["ret i32 5"]),
-    ])
 }
 
 /// Exported TLS address accessors emitted into a Darwin `RtMode.HostExport` runtime so Mach-O
@@ -357,10 +323,12 @@ priv fn write_unit_runtime(rt: RtInput, image: CrashImage) -> str fails { BodyGa
     let mode = rt.mode
     if mode is RtMode.Shared { fail BodyGap { reason: "shared runtime is supplied by the host" } }
     let target = rt_input_target(rt)?
-    if target_is_freestanding(target) {
-        return match target {
-            LlvmTarget.Wasm32Unknown => rt.emit_wasm_rt_ir()?
-            _ => fail BodyGap { reason: "no freestanding page source for target ${rt.target}" }
+    let hooks = target_hooks(target)
+    if hooks.freestanding_runtime is .Some(emit) {
+        // The result of a stored function counts as borrowed, so its text is copied out.
+        return match emit(rt) {
+            .Ok(ir) => ir.clone(),
+            .Err(why) => fail why.clone(),
         }
     }
     let exports = mode is RtMode.Library || mode is RtMode.HostExport
@@ -368,37 +336,8 @@ priv fn write_unit_runtime(rt: RtInput, image: CrashImage) -> str fails { BodyGa
     let out: str = str_cap_seed(75000u64, "source_filename = \"blood\"\n; Shared per-unit runtime\n")
     push_target_header(mut out, target, rt.target)
     let decls: Vec<EmitRow> = Vec.new()
-    if target_is_windows(target) {
-        push_c_decls(mut decls, [
-            "printf", "fflush", "_exit", "malloc", "free", "_dup2", "snprintf", "longjmp", "getenv",
-            "__p__environ", "WriteFile", "GetStdHandle", "SetStdHandle", "SetErrorMode",
-            "SetThreadStackGuarantee", "_setmode", "_aligned_malloc", "_aligned_free",
-            "SetUnhandledExceptionFilter", "RtlCaptureStackBackTrace", "TerminateProcess",
-            "GetCurrentProcess",
-        ], target)
-    } else if target is LlvmTarget.Wasm32Wasi {
-        // Define write before the stderr helper would declare it as an external.
-        push_wasi_stdio(mut out)
-    } else {
-        push_c_decls(
-            mut decls,
-            [
-                "printf", "dprintf", "fflush", "_exit", "malloc", "posix_memalign", "free",
-                "dup2", "snprintf", "_longjmp", "getenv", "write", "sigaltstack", "sigaction",
-                "sigprocmask", "raise", target_errno_fn(target),
-            ],
-            target,
-        )
-        if target_is_darwin(target) {
-            push_c_decls(mut decls, ["_NSGetEnviron", "mmap"], target)
-            decls.push(external_global_row("@__dso_handle", "@__dso_handle = external hidden constant i8"))
-        } else {
-            push_c_decls(
-                mut decls, ["open", "fstat", "mmap", "munmap", "close", "getauxval"], target,
-            )
-            decls.push(external_global_row("@environ", "@environ = external global ptr"))
-        }
-    }
+    let declare = hooks.runtime_c_functions
+    declare(mut out, mut decls, target)
     decls.push(c_decl("llvm.uadd.with.overflow.i64", DECL_UADD_OVF_I64))
     decls.push(c_decl("llvm.memset.p0.i64", DECL_MEMSET))
     decls.push(c_decl("llvm.frameaddress.p0", DECL_FRAMEADDRESS))
@@ -477,17 +416,14 @@ priv fn write_unit_runtime(rt: RtInput, image: CrashImage) -> str fails { BodyGa
         out.push("define ${link}void @blood_rt_run_job(i64 %code, i64 %env) #0 {\nentry:\n  %fp = inttoptr i64 %code to ptr\n  %ep = inttoptr i64 %env to ptr\n  %wmp = call ptr @llvm.threadlocal.address.p0(ptr @__blood_arena_wm)\n  %wm = load i64, ptr %wmp, align 8\n  %r = call fastcc i8 %fp(ptr %ep)\n  %dp = call ptr @llvm.threadlocal.address.p0(ptr @__blood_arena_drops)\n  %dh = load ptr, ptr %dp, align $pal\n  %has = icmp ne ptr %dh, null\n  br i1 %has, label %restore, label %fast\nrestore:\n  call void @__blood_arena_restore(i64 %wm)\n  ret void\nfast:\n  store i64 %wm, ptr %wmp, align 8\n  ret void\n}\n\n")
     }
     push_crash_unwind_runtime(mut out, link, target, firewall, mode, image)
-    if target is LlvmTarget.Wasm32Wasi {
-        push_wasi_weak_libc_fallbacks(mut out)
+    if target_hooks(target).weak_c_library is .Some(write) {
+        write(mut out)
         // Match `wasm_rt_ir`: tag #0/#1 with `"no-builtins"` so weak libc/math fallbacks cannot lower into self-calls.
-        let suffix = target_cpu_attr_suffix(rt.target_attrs)
+        let suffix = target_cpu_attr_suffix(target, rt.target_attrs)
         out.push("\nattributes #0 = { nounwind \"no-builtins\" ${UNIT_ATTR_BODY}${suffix} }\nattributes #1 = { cold noreturn nounwind \"no-builtins\" }\n")
     } else {
-        if target_is_windows(target) {
-            push_windows_f16_libcalls(mut out)
-            push_windows_i128_div_libcalls(mut out, target)
-        }
-        if mode is .HostExport && target_is_darwin(target) {
+        if target_hooks(target).compiler_builtins is .Some(write) { write(mut out, target) }
+        if mode is .HostExport && target_system(target).tls_by_accessor {
             push_darwin_shared_tls_accessors(mut out)
         }
         push_objc_try_thunk(mut out, target, rt.apple_objc, mode)
@@ -691,8 +627,8 @@ pub fn begin_tracking(mut memo: EmitMemo, target: LlvmTarget) {
     memo.tracking.shared_seen_ready = false
 }
 
-/// Whether `memo` targets Windows while tracking is on; `tracking.target` is meaningful only while `tracking.on` holds.
-priv fn memo_is_windows(memo: EmitMemo) -> bool { memo.tracking.on && target_is_windows(memo.tracking.target) }
+/// The target `memo` writes for, known only while tracking is on.
+priv fn memo_target(memo: EmitMemo) -> Option<LlvmTarget> { if memo.tracking.on { .Some(memo.tracking.target) } else { .None } }
 
 /// Whether `rows` already holds this symbol's digest, so a repeated definition is recorded once.
 pub fn has_shared_row(rows: Vec<UnitSharedSym>, sym: str, body: str) -> bool {
@@ -826,7 +762,7 @@ pub fn tracked_meta(memo: EmitMemo) -> EmitMeta {
 }
 
 priv fn push_blame_cstr_linkage(mut out: str, bsym: str, text: str, target: LlvmTarget, linkage: str) {
-    if target is LlvmTarget.Wasm32Unknown {
+    if target_system(target).compact_traps {
         let fid = wasm_compact_fn_id(bsym)
         out.push("$bsym = $linkage unnamed_addr constant { i32, i32 } { i32 $WASM_COMPACT_BLAME_MAGIC, i32 $fid }, align 4\n")
         return

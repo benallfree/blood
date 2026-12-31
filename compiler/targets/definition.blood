@@ -1,0 +1,235 @@
+/// What the compiler knows about one build target, as data.
+///
+/// A [[TargetDefinition]] is put together from layers: a [[TargetCpu]], a [[TargetSystem]] and the
+/// facts that belong to the two together, such as the C calling convention. A target that differs
+/// from another in a few facts is a record update of it (`TargetDefinition { .., ..base }`), and
+/// may itself be the base of the next, so there is no fixed number of layers. The compiler reads
+/// only the finished record.
+///
+/// `cpu/`, `system/` and `chip/` hold the layers, which can't be built for on their own. `builtin/` holds the
+/// targets, each naming the layers it uses.
+///
+/// Definitions are constants and hold no functions. What a target does, rather than what it is,
+/// goes in `compiler/targets/hooks.blood`.
+namespace compiler;
+
+/// The instruction set layer: what is true of a CPU on every system.
+@derive(Eq, Copy)
+pub struct TargetCpu {
+    pub arch: TargetArch,
+    pub ptr_width: PtrWidth,
+    pub endian: Endian,
+    /// Whether `llvm.frameaddress` gives a function its own stack frame's address. A program reads 0
+    /// where it doesn't.
+    pub frame_address: bool,
+    /// The bytes a return address is moved back to land inside the call it returns from.
+    pub call_tail_bytes: u64,
+    /// Whether a volatile 64-bit access is one instruction that never repeats. `ldrd` on a Cortex-M
+    /// may be interrupted and restarted, which would repeat a device access.
+    pub volatile_u64: bool,
+    /// The alignment of a 16-byte vector in memory.
+    pub vec16: Vec16Align,
+    /// Whether `f16` arithmetic has to be widened to `f32` and rounded back explicitly.
+    pub widens_f16: bool,
+    /// Whether LLVM before 23.1.1 may read the sums instead of the overflow flags of a checked vector
+    /// `add`, `sub` or `mul` (llvm/llvm-project#218717, fixing #218668). It happens at `-O1` and above when
+    /// a `bitcast <W x i1>` reaches `replaceBoolVectorBitcast`, so these operations avoid the flags.
+    pub miscompiles_overflow_masks: bool,
+    /// Whether two divisions by one divisor in a loop share its reciprocal.
+    pub shares_loop_divisors: bool,
+    /// Whether code can jump to an address it reads from a table. WebAssembly names every jump's blocks.
+    pub jumps_to_addresses: bool,
+}
+
+/// The system layer: an operating system with its C library, or a WebAssembly host. It holds what
+/// is true of the system on every CPU it runs on.
+@derive(Eq, Copy)
+pub struct TargetSystem {
+    pub os: TargetOsKind,
+    pub env: ParsedEnv,
+    pub obj_format: ObjFormat,
+    pub weak_strategy: WeakStrategy,
+    pub blame_section: BlameSection,
+    /// Whether C functions are declared `nonlazybind`, which calls them without a PLT stub.
+    ///
+    /// 64-bit Linux ELF images link with `-Wl,-z,relro,-z,now` (immediate binding), so PLT stubs
+    /// only add an indirect jump. x86-64 linkers relax `R_X86_64_GOTPCRELX` back to direct calls
+    /// for non-preemptible same-image symbols, while AArch64 keeps `adrp`/`ldr`/`blr` for
+    /// default-visibility same-image calls and emits a direct `bl` only when the declaration itself
+    /// is `hidden` (or LTO sees the `hidden` definition), matching `clang -fno-plt`.
+    /// `RtLibUseGOT` is intentionally omitted because `tools/binsec` stubs LLVM-synthesized
+    /// `memcpy`, `memset`, and `memmove` via `.plt`, so synthesized libcalls remain on `.plt`.
+    pub nonlazy_c_calls: bool,
+    /// Whether an image shares its process with a host that a trap can return to, and threads the
+    /// host started.
+    pub has_host_process: bool,
+    /// Whether the host can still call into an image that trapped, so the runtime refuses those calls.
+    pub refuses_calls_after_trap: bool,
+    /// Whether the system has Objective-C's runtime, whose exceptions unwind through Blood's frames.
+    pub objc_runtime: bool,
+    /// Whether every function carries unwind tables, which the system's stack walk reads.
+    pub unwind_tables: bool,
+    /// Whether the C library has POSIX's `dprintf`, `dup2` and `posix_memalign`. Without `dprintf` a
+    /// diagnostic is formatted on the stack first.
+    pub posix_c_library: bool,
+    /// Whether the C library frees aligned blocks with a function of its own, `_aligned_free`.
+    pub aligned_free: bool,
+    /// Whether the environment reaches the runtime only as the third argument of `main`.
+    pub environ_from_main: bool,
+    /// Whether the host starts a program at `_start` instead of `main`.
+    pub starts_at_start: bool,
+    /// Whether a release build's trap reports numbers, which the host looks up, in place of text.
+    pub compact_traps: bool,
+    /// Whether C's `long` is as wide as a pointer. It has 32 bits where it isn't.
+    pub long_is_pointer_wide: bool,
+    /// The bits of `nfds_t`.
+    pub nfds_bits: u64,
+    /// The bits of `off_t`.
+    pub off_bits: u64,
+    /// Whether a thread's arena blocks come from `mmap`, whose pages arrive zeroed.
+    pub mmap_arenas: bool,
+    /// Whether data another image defines can be declared `dso_local`.
+    pub dso_local_data: bool,
+    /// Whether code has to stay small, without vectors or large tables on the stack. It answers
+    /// `std.cpu.has_vectors()` and `std.cpu.has_large_stack()` with no.
+    pub small_memory: bool,
+    /// Whether an image loaded after another reads its thread-locals through a function.
+    pub tls_by_accessor: bool,
+    /// Whether a thread-local of the main program can have a fixed place, found at start-up.
+    pub initial_exec_tls: bool,
+    /// How a symbol is marked for use from outside the image.
+    pub export_mark: ExportMark,
+    /// Whether the test runner starts a test image and reads its results from a file.
+    pub runs_test_batches: bool,
+    /// What `std.os.target()` answers, and the system `@target(os = ...)` compares with.
+    pub std_os: std.os.Os,
+    /// Whether an image brings a runtime of its own instead of a C library.
+    pub freestanding: bool,
+    /// The SDK an Apple system builds against.
+    pub apple_sdk: Option<AppleSdk>,
+    /// The number Mach-O files have for the system (`PLATFORM_*` in `<mach-o/loader.h>`), or 0.
+    pub macho_platform: u32,
+    /// Whether an Apple system runs on an Apple Silicon Mac, so its code may need that CPU.
+    pub runs_on_mac: bool,
+    /// Whether an image takes a package's C code only when the program reaches the package.
+    pub links_reached_c_only: bool,
+    /// Whether a release build removes branches that constants decide before it writes the objects.
+    pub prunes_dead_branches: bool,
+    /// Which section of a package's `ffi` applies besides `common`.
+    pub ffi_section: FfiSection,
+}
+
+/// How an exported symbol is marked: not at all, as COFF's `dllexport`, or with a WebAssembly export
+/// name.
+@derive(std.Eq, Copy)
+pub enum ExportMark { None, DllExport, WasmName }
+
+/// A microcontroller core that Blood has. `compiler/targets/cpu/` has a file for each.
+@derive(std.Eq, std.Ord, std.Hash, std.Show, bind.Pack, Copy)
+pub enum ChipCore { CortexM4, CortexM4F, CortexM0Plus }
+
+/// The chip layer: the memory and interrupts of a microcontroller, and what its files need. The
+/// linker script, the vector table and the UF2 file are made from it.
+@derive(std.Eq, std.Show, bind.Pack, Copy)
+pub struct TargetChip {
+    /// First flash address; the vector table goes here and the core reads it at reset.
+    pub flash_origin: u32,
+    pub flash_bytes: u32,
+    pub ram_origin: u32,
+    pub ram_bytes: u32,
+    /// Peripheral interrupt lines after the 16 core exceptions.
+    pub irq_count: u32,
+    pub core: ChipCore,
+    /// The id that marks UF2 files for this chip, on the chips with USB.
+    pub uf2_family: Option<u32>,
+}
+
+/// A section of a package's `ffi` settings that applies on some systems only.
+@derive(std.Eq, Copy)
+pub enum FfiSection { None, Linux, MacOs, Windows, BareMetal }
+
+/// One build target. Every field is required, so a new target states each fact or takes it from the
+/// definition it is based on.
+pub struct TargetDefinition {
+    /// The key that caches and the rest of the compiler hold. Two definitions share one when they
+    /// have the same machine layout, as glibc and musl Linux do.
+    pub target: LlvmTarget,
+    /// The short name `--target` takes, or `None` for a target selected by its triple only.
+    pub name: Option<str>,
+    /// The canonical LLVM triple.
+    pub triple: str,
+    pub cpu: TargetCpu,
+    pub system: TargetSystem,
+    /// The microcontroller the image is for. `None` when an operating system or WebAssembly host
+    /// loads it, and for the targets whose chip comes from a package
+    /// ([[ChipDescription]]).
+    pub chip: Option<TargetChip>,
+    pub c_abi: CAbi,
+    pub c_narrow_int_ext: CNarrowIntExt,
+    pub c_bool_ext: CBoolExt,
+    /// Whether a C caller widens narrow integer and `_Bool` arguments as `c_narrow_int_ext` and
+    /// `c_bool_ext` say. Where it may not, the function narrows them itself.
+    pub c_callers_extend: bool,
+    /// The triple clang takes, where it differs from `triple`: macOS names its oldest version there.
+    pub clang_triple: Option<str>,
+    /// Whether a build can link `std` from an archive made once.
+    pub std_archive: bool,
+    /// Whether a variadic C call passes records of floats in integer registers.
+    pub variadic_floats_in_gprs: bool,
+    /// Whether a C call ignores the `@align` on a record itself when it picks the record's registers.
+    pub c_ignores_record_align: bool,
+    /// Whether C arguments on the stack take only the bytes they need.
+    pub c_packs_stack_args: bool,
+    /// Whether a trap site holds a pointer to its function's name. Elsewhere it holds the distance, which
+    /// x86-64 Mach-O can't express when the name is defined in another object.
+    pub trap_sites_point_to_owner: bool,
+    /// Whether Objective-C returns a record in memory through `objc_msgSend_stret`.
+    pub objc_stret: bool,
+    /// The attributes that make functions touch each stack page they claim, or `""`.
+    pub stack_probe_attrs: str,
+    /// The LLVM `target datalayout` string in every module header.
+    pub data_layout: str,
+    /// The default Clang CPU or baseline-feature flag, or `None` when the toolchain's generic
+    /// baseline applies.
+    pub cpu_flag: Option<str>,
+    /// How the crash handler reads a signal frame, or `None` for a system without POSIX signals.
+    pub crash_layout: Option<CrashTargetLayout>,
+    pub setjmp: TargetSetjmpAbi,
+    /// `O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC` for `open(2)`, or `None` for a system
+    /// without it. Stated per target because `std.os.O_CREAT` is the compiler host's value.
+    pub create_new_open_flags: Option<i32>,
+}
+
+/// The CPU layer of `t`.
+@budget(max_heap_allocs: 0)
+pub fn compiler.target_cpu(t: LlvmTarget) -> TargetCpu { target_definition(t).cpu }
+
+/// The system layer of `t`.
+@budget(max_heap_allocs: 0)
+pub fn compiler.target_system(t: LlvmTarget) -> TargetSystem { target_definition(t).system }
+
+/// The allocation-free facts of `d` that the rest of the compiler compares, hashes and stores.
+@budget(max_heap_allocs: 0)
+pub fn TargetDefinition.profile(d: TargetDefinition) -> TargetProfile {
+    TargetProfile {
+        target: d.target, arch: d.cpu.arch, os: d.system.os, ptr_width: d.cpu.ptr_width,
+        c_abi: d.c_abi, c_narrow_int_ext: d.c_narrow_int_ext, c_bool_ext: d.c_bool_ext,
+        obj_format: d.system.obj_format, weak_strategy: d.system.weak_strategy,
+        blame_section: d.system.blame_section, endian: d.cpu.endian,
+    }
+}
+
+/// `setjmp` on a Unix C library or WebAssembly: one argument, restored with `_longjmp`. 256 bytes
+/// cover Bionic arm64 (256), glibc x86-64 (200), Darwin arm64 (192) and x86-64 (148), and
+/// wasi-libc (164).
+pub const SETJMP_UNIX: TargetSetjmpAbi = TargetSetjmpAbi {
+    setjmp_sym: "_setjmp",
+    longjmp_sym: "_longjmp",
+    setjmp_decl: DECL_UNIX_SETJMP,
+    longjmp_decl: DECL_UNIX_LONGJMP,
+    frame_intrinsic_sym: .None,
+    frame_intrinsic_decl: .None,
+    frame_call_ir: .None,
+    jmp_buf_bytes: 256,
+    jmp_buf_align: 16,
+}

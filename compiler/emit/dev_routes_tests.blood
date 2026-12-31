@@ -208,7 +208,7 @@ priv fn dr_op_gap(g: compiler.NativeGap) -> bool {
 priv fn dr_lowers_x64(move op: compiler.BirOp) -> bool {
     let m = dr_module(move op)
     let sites = compiler.NativeProgram { owner: "routes" }
-    try { let _ = compiler.lower_dev_x64(move m, 0, [], move sites, .X86_64Linux)?; true }
+    try { let _ = compiler.lower_dev(m, 0, [], move sites, .X86_64Linux)?; true }
     catch { gap => !dr_op_gap(gap) }
 }
 
@@ -217,7 +217,7 @@ priv fn dr_lowers_x64(move op: compiler.BirOp) -> bool {
 priv fn dr_lowers_arm64(move op: compiler.BirOp) -> bool {
     let m = dr_module(move op)
     let sites = compiler.NativeProgram { owner: "routes" }
-    try { let _ = compiler.lower_dev_arm64(m, 0, [], move sites)?; true }
+    try { let _ = compiler.lower_dev(m, 0, [], move sites, .Aarch64MacOs)?; true }
     catch { gap => !dr_op_gap(gap) }
 }
 
@@ -225,7 +225,7 @@ test "an op-level gap is distinguishable from every other kind" {
     assert dr_op_gap(compiler.NativeGap.Op(compiler.NativeOpGap.HostIo))
     assert !dr_op_gap(compiler.NativeGap.Layout(0))
     assert !dr_op_gap(compiler.NativeGap.Extent(1))
-    assert !dr_op_gap(compiler.NativeGap.Target(compiler.NativeTargetGap.LinuxX64Only))
+    assert !dr_op_gap(compiler.NativeGap.Target(compiler.NativeTargetGap.NoMachine))
     // The fixture itself must reach the dispatch: a frame-level refusal would read as "has an arm".
     let host = compiler.BirOp.HostIo { dst: 0, op: .FsStat, args: [], io_err_variant: 0, malformed_variant: .None }
     assert !dr_lowers_x64(host.clone())

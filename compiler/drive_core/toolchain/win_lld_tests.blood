@@ -110,13 +110,9 @@ test "drive test_runner: Windows HostExport, Dylib, and CDylib flags and final-b
     }
 }
 
-/// No shipped target is COFF without being Windows, so the test builds that profile.
-test "Blood manages a sibling .pdb only for Windows and only when ld_flags name none" {
-    let win = compiler.target_profile(.X86_64Windows)
-    assert WinPdbMode.for_profile(win, []) is .Managed
-    assert WinPdbMode.for_profile(win, ["-Wl,/PDB:custom.pdb"]) is .External
-    let coff_only = compiler.TargetProfile { os: .Unknown, ..win }
-    assert coff_only.is_coff() && WinPdbMode.for_profile(coff_only, []) is .External
+test "Blood manages a sibling .pdb only when ld_flags name none" {
+    assert WinPdbMode.for_flags([]) is .Managed
+    assert WinPdbMode.for_flags(["-Wl,/PDB:custom.pdb"]) is .External
 }
 
 test "drive test_runner: parse_win_clang_dry_run extracts lld-link and deduplicated /LIBPATH: entries" {
@@ -394,11 +390,9 @@ test "drive test_runner: Windows ARM64 32-bit WOW64 detection, cross-arch LIB st
     let custom_mach = link_win_lld_argv(arm_plan, LinkInputs { ld_flags: ["-Wl,/MACHINE:ARM64EC"] }, "dist/app.rsp", "dist/app.tmp", sys_arm) ?? []
     assert custom_mach.contains("/MACHINE:ARM64EC") && !custom_mach.contains("/MACHINE:ARM64")
 
-    // 4. Parameterized link_win_bootstrap_args (explicit + host target resolution) and ARM64 VS LLVM bin directory ordering.
-    let (arm_bflags, arm_blibs) = link_win_bootstrap_args(WINDOWS_ARM64)
-    assert arm_bflags.contains("-fms-runtime-lib=dll") && arm_bflags.contains("-Wl,/Brepro") && arm_blibs.contains("-lkernel32")
-    let (def_bflags, def_blibs) = link_win_bootstrap_args(host_target())
-    assert def_bflags.contains("-fms-runtime-lib=dll") && def_bflags.contains("-Wl,/Brepro") && def_blibs.contains("-lkernel32")
+    // 4. link_win_bootstrap_args and ARM64 VS LLVM bin directory ordering.
+    let (bflags, blibs) = link_win_bootstrap_args()
+    assert bflags.contains("-fms-runtime-lib=dll") && bflags.contains("-Wl,/Brepro") && blibs.contains("-lkernel32")
     let arm_dirs = windows_llvm_dirs_for("ARM64")
     let x64_dirs = windows_llvm_dirs_for("AMD64")
     assert arm_dirs.contains("C:\\Program Files\\Microsoft Visual Studio\\18\\BuildTools\\VC\\Tools\\Llvm\\ARM64\\bin")

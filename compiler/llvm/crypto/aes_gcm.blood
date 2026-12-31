@@ -1,15 +1,12 @@
 /// LLVM lowering for `BirOp.CryptoAesCtrXor` (`@intrinsic("try_crypto_aes_ctr_xor")`)
 /// and `BirOp.CryptoGhashBlocks` (`@intrinsic("try_crypto_ghash_blocks")`).
 ///
-/// Both are hardware-only, constant-time primitives returning `bool`:
-/// - `true` when executed in hardware (AES-NI / PCLMULQDQ on x86-64, ARMv8
-///   AES / PMULL64 on AArch64), after writing `dst` / updating `tag`.
-/// - `false` without writing `dst` / `tag` when hardware support is absent
-///   (including Wasm32 and non-crypto CPUs) or when target attributes disable
-///   the required AES, PCLMUL/PMULL, crypto, or SIMD features on any target
-///   (including x86-64), emitting zero helpers or probes, so callers such as `pkg/tls`
-///   fall back to their existing constant-time bitsliced/SIMD software code
-///   with zero S-box lookup tables or extra `.text` bloat in emitted IR.
+/// Both are hardware-only, constant-time primitives returning `bool`. The target's CPU supplies them
+/// ([[CpuHooks.aes_ctr]], [[CpuHooks.ghash]]):
+/// - `true` when executed in hardware, after writing `dst` / updating `tag`.
+/// - `false` without writing `dst` / `tag` when hardware support is absent or the build's CPU
+///   settings disable it, emitting zero helpers or probes, so callers such as `pkg/tls` fall back to
+///   their existing constant-time bitsliced/SIMD software code with zero S-box lookup tables.
 ///
 /// Contracts:
 /// - `try_crypto_aes_ctr_xor`: `rk` and `iv_ctr` must be disjoint from `dst` (both carry
@@ -23,29 +20,9 @@
 ///   `CryptoSha256Blocks`). When `h.len == 272`, `h` carries a precomputed table laid out as
 ///   raw SP 800-38D big-endian `H` in `h[0..16]` followed by the 16 Gueron-Kounavis reflected
 ///   powers `H^1..H^16` (`mulX_GHASH(bswap16(H^k))` as little-endian `<2 x i64>` lanes) in
-///   `h[16..272]`, and lowering dispatches to `@__blood_ghash_pows_{arm,x86}` to load powers
+///   `h[16..272]`, and lowering dispatches to [[GhashRoutine.powers]] to load powers
 ///   directly instead of recomputing them. Any other `h.len >= 16` reads only raw `h[0..16]`.
-///
-/// Attribute groups and deduplication:
-/// - x86-64 AES-NI appends `+aes` to inherited `TargetCpuAttrs` in `attributes #4` (via `target_feature_attr_row`)
-///   and a cached `@__blood_has_aesni` probe (CPUID leaf 1 ECX bit 25).
-/// - x86-64 GHASH reuses `attributes #3` with `+pclmul` appended to inherited `TargetCpuAttrs`
-///   and `@__blood_has_pclmul` from `probes.blood` / `crc32.blood`.
-/// - AArch64 AES-CTR and GHASH both reuse `attributes #3` with `+aes` appended to inherited `TargetCpuAttrs`
-///   (direct on `SimdIsa.NeonCrypto`; cached `getauxval(16)` `HWCAP_AES=8` /
-///   `HWCAP_PMULL=16` on Linux; `IsProcessorFeaturePresent(30)` on Windows).
-/// - All `#3`/`#4`/intrinsic/internal-helper rows go through `fe.traps`
-///   (matching `push_clmul_u64_helper` and `crc32.blood`), while shared C/LLVM
-///   decls (`llvm.bswap.i32`, `getauxval`, `IsProcessorFeaturePresent`) go
-///   through `push_aes_gcm_decls` (called from `ir/preamble.blood`) so standalone units
-///   using SHA-256 + CLMUL + CRC-32 + AES-GCM deduplicate cleanly.
 namespace compiler;
-
-priv fn x86_has_aesni_ir() -> str {
-    let probe = x86_cpuid_leaf1_probe_ir("@__blood_cpuid_aesni", "%has1", 1u64)
-    let tail = x86_cpuid_cache_tail_ir("@__blood_cpuid_aesni", "%has_aes", "%probe1")
-    "define internal fastcc i1 @__blood_has_aesni() #0 {\nentry:\n${probe}  %aes = and i32 %ecx1, 33554432\n  %has_aes = icmp ne i32 %aes, 0\n${tail}  %ok = icmp eq i8 %cur, 2\n  ret i1 %ok\n}\n"
-}
 
 priv fn aes_make_ctr_ir(fn_sym: str, attr_grp: str) -> str {
     let out: str = ""
@@ -55,13 +32,30 @@ priv fn aes_make_ctr_ir(fn_sym: str, attr_grp: str) -> str {
     out
 }
 
+/// What a CPU's AES instructions change in [[push_aes_ctr_unroll4]]. `tag` starts the name of every
+/// value, and lanes are 0..3.
+priv struct AesCtrCode {
+    /// The LLVM type of a block.
+    priv vty: str
+    /// The value with the first counter block.
+    priv base_var: str
+    /// The function from [[aes_make_ctr_ir]].
+    priv mk_sym: str
+    /// Takes the tag and a lane: turns the counter block `%{tag}_sb_{lane}` into the rounds' input.
+    priv start: fn(mut str, str, u64) -> ()
+    /// Takes the tag and the number of rounds: runs them on all lanes, and leaves `%{tag}_f_{lane}`.
+    priv rounds: fn(mut str, str, u64) -> ()
+    /// Takes the tag, the number of rounds and a lane: combines `%{tag}_f_{lane}` with the source block
+    /// `%{tag}_p_{lane}` into `%{tag}_o_{lane}`.
+    priv finish: fn(mut str, str, u64, u64) -> ()
+}
+
 /// Emits a 4-way (64 B/iter) AES-CTR loop with all `rounds + 1` round keys hoisted into SSA
-/// registers once before the loop and all rounds fully unrolled (keeping `aese` + `aesmc` paired
-/// back-to-back per lane on AArch64 for micro-op fusion). Caller ensures `%len >= 64`.
+/// registers once before the loop and all rounds fully unrolled ([[AesCtrCode]]). Caller ensures `%len >= 64`.
 /// Exits to `loop1_chk` with `%off_u{rounds}` and `%ctr_u{rounds}` from `u{rounds}_loop`.
-priv fn push_aes_ctr_unroll4(mut out: str, is_arm: bool, rounds: u64, base_var: str, mk_sym: str) {
+priv fn push_aes_ctr_unroll4(mut out: str, code: AesCtrCode, rounds: u64) {
     let tag = "u$rounds"
-    let vty = if is_arm { "<16 x i8>" } else { "<2 x i64>" }
+    let AesCtrCode { vty, base_var, mk_sym, start, rounds: run_rounds, finish } = code
     out.push("${tag}_prep:\n")
     for r in 0u64..(rounds + 1) {
         out.push("  %${tag}_kp_$r = getelementptr inbounds $vty, ptr %rk, i64 $r\n")
@@ -74,35 +68,9 @@ priv fn push_aes_ctr_unroll4(mut out: str, is_arm: bool, rounds: u64, base_var: 
         let cv = if i == 0 { "%${tag}_ctr" } else { "%${tag}_c_$i" }
         if i > 0 { out.push("  $cv = add i32 %${tag}_ctr, $i\n") }
         out.push("  %${tag}_sb_$i = call fastcc <16 x i8> ${mk_sym}(<16 x i8> $base_var, i32 $cv)\n")
-        if !is_arm {
-            out.push("  %${tag}_sv_$i = bitcast <16 x i8> %${tag}_sb_$i to <2 x i64>\n")
-            out.push("  %${tag}_s_${i}_1 = xor <2 x i64> %${tag}_sv_$i, %${tag}_k_0\n")
-        }
+        start(mut out, tag, i)
     }
-    if is_arm {
-        for r in 0u64..(rounds - 1) {
-            let rn = r + 1
-            for i in 0u64..4 {
-                let cur = if r == 0 { "%${tag}_sb_$i" } else { "%${tag}_s_${i}_$r" }
-                out.push("  %${tag}_e_${i}_$r = call <16 x i8> @llvm.aarch64.crypto.aese(<16 x i8> $cur, <16 x i8> %${tag}_k_$r)\n")
-                out.push("  %${tag}_s_${i}_$rn = call <16 x i8> @llvm.aarch64.crypto.aesmc(<16 x i8> %${tag}_e_${i}_$r)\n")
-            }
-        }
-        let rlast = rounds - 1
-        for i in 0u64..4 {
-            out.push("  %${tag}_f_$i = call <16 x i8> @llvm.aarch64.crypto.aese(<16 x i8> %${tag}_s_${i}_$rlast, <16 x i8> %${tag}_k_$rlast)\n")
-        }
-    } else {
-        for r in 1u64..rounds {
-            let rn = r + 1
-            for i in 0u64..4 {
-                out.push("  %${tag}_s_${i}_$rn = call <2 x i64> @llvm.x86.aesni.aesenc(<2 x i64> %${tag}_s_${i}_$r, <2 x i64> %${tag}_k_$r)\n")
-            }
-        }
-        for i in 0u64..4 {
-            out.push("  %${tag}_f_$i = call <2 x i64> @llvm.x86.aesni.aesenclast(<2 x i64> %${tag}_s_${i}_$rounds, <2 x i64> %${tag}_k_$rounds)\n")
-        }
-    }
+    run_rounds(mut out, tag, rounds)
     // Load all 4 source blocks before storing any output so exact in-place `dst == src` is safe.
     out.push("  %${tag}_sp0 = getelementptr inbounds i8, ptr %src, i64 %${tag}_off\n  %${tag}_dp0 = getelementptr inbounds i8, ptr %dst, i64 %${tag}_off\n")
     for i in 0u64..4 {
@@ -111,23 +79,19 @@ priv fn push_aes_ctr_unroll4(mut out: str, is_arm: bool, rounds: u64, base_var: 
     }
     for i in 0u64..4 {
         let boff = i * 16
-        if is_arm {
-            out.push("  %${tag}_x_$i = xor <16 x i8> %${tag}_p_$i, %${tag}_k_$rounds\n  %${tag}_o_$i = xor <16 x i8> %${tag}_f_$i, %${tag}_x_$i\n")
-        } else {
-            out.push("  %${tag}_o_$i = xor <2 x i64> %${tag}_f_$i, %${tag}_p_$i\n")
-        }
+        finish(mut out, tag, rounds, i)
         out.push("  %${tag}_dp_$i = getelementptr inbounds i8, ptr %${tag}_dp0, i64 $boff\n  store $vty %${tag}_o_$i, ptr %${tag}_dp_$i, align 1\n")
     }
     out.push("  %off_${tag} = add i64 %${tag}_off, 64\n  %ctr_${tag} = add i32 %${tag}_ctr, 4\n")
     out.push("  %${tag}_rem = sub i64 %len, %off_${tag}\n  %${tag}_more = icmp uge i64 %${tag}_rem, 64\n  br i1 %${tag}_more, label %${tag}_loop, label %loop1_chk\n")
 }
 
-priv fn push_aes_ctr_disp(mut out: str, is_arm: bool, base_var: str, mk_sym: str) {
+priv fn push_aes_ctr_disp(mut out: str, code: AesCtrCode) {
     out.push("  %ge64_0 = icmp uge i64 %len, 64\n  br i1 %ge64_0, label %disp, label %loop1_chk\n")
     out.push("disp:\n  %is10 = icmp eq i64 %rounds, 10\n  br i1 %is10, label %u10_prep, label %disp14\n")
     out.push("disp14:\n  %is14 = icmp eq i64 %rounds, 14\n  br i1 %is14, label %u14_prep, label %loop4_chk\n")
-    push_aes_ctr_unroll4(mut out, is_arm, 10, base_var, mk_sym)
-    push_aes_ctr_unroll4(mut out, is_arm, 14, base_var, mk_sym)
+    push_aes_ctr_unroll4(mut out, code, 10)
+    push_aes_ctr_unroll4(mut out, code, 14)
 }
 priv fn push_aes_ctr_store4(mut out: str, vt: str) {
     out.push("  %sp0 = getelementptr inbounds i8, ptr %src, i64 %off\n  %dp0 = getelementptr inbounds i8, ptr %dst, i64 %off\n")
@@ -142,92 +106,18 @@ priv fn push_aes_ctr_store4(mut out: str, vt: str) {
     out.push("  %more = icmp ult i64 %o, %len\n  br i1 %more, label %loop1, label %ret_blk\n")
 }
 
-priv fn push_aes_ctr_store_tail(mut out: str, is_arm: bool) {
-    let vt = if is_arm { "<16 x i8>" } else { "<2 x i64>" }
-    let ksb = if is_arm { "%ks" } else { "%ksb" }
+/// Stores the last blocks from the key stream `%ks`, a `vt`. `ksb` names the same 16 bytes as an
+/// `<16 x i8>`, and `to_bytes` is the instruction that makes it, if any.
+priv fn push_aes_ctr_store_tail(mut out: str, vt: str, ksb: str, to_bytes: str) {
     out.push("  %rleft = sub i64 %len, %o\n  %full = icmp uge i64 %rleft, 16\n  br i1 %full, label %store16, label %store_tail\n")
     out.push("store16:\n  %sp = getelementptr inbounds i8, ptr %src, i64 %o\n  %dp = getelementptr inbounds i8, ptr %dst, i64 %o\n")
     out.push("  %pv = load $vt, ptr %sp, align 1\n  %ov = xor $vt %ks, %pv\n  store $vt %ov, ptr %dp, align 1\n  br label %loop1_done\n")
-    out.push(if is_arm { "store_tail:\n  br label %tloop\n" } else { "store_tail:\n  %ksb = bitcast <2 x i64> %ks to <16 x i8>\n  br label %tloop\n" })
+    out.push("store_tail:\n${to_bytes}  br label %tloop\n")
     out.push("tloop:\n  %ti = phi i64 [ 0, %store_tail ], [ %ti1, %tloop ]\n  %ti32 = trunc i64 %ti to i32\n  %kb = extractelement <16 x i8> $ksb, i32 %ti32\n")
     out.push("  %oi = add i64 %o, %ti\n  %spt = getelementptr inbounds i8, ptr %src, i64 %oi\n  %dpt = getelementptr inbounds i8, ptr %dst, i64 %oi\n")
     out.push("  %pb = load i8, ptr %spt, align 1\n  %xb = xor i8 %kb, %pb\n  store i8 %xb, ptr %dpt, align 1\n  %ti1 = add i64 %ti, 1\n  %tmore = icmp ult i64 %ti1, %rleft\n  br i1 %tmore, label %tloop, label %ret_blk\n")
     out.push("loop1_done:\n  %on = add i64 %o, 16\n  %tcn = add i32 %tc, 1\n  br label %loop1_chk\n")
     out.push("ret_blk:\n  ret void\n}\n")
-}
-
-priv fn aes_ctr_x86_ir() -> str {
-    let out: str = ""
-    out.push("define internal fastcc void @__blood_aes_ctr_x86(ptr %dst, ptr noalias readonly %rk, i64 %rounds, ptr noalias readonly %iv_ctr, ptr readonly %src, i64 %len) nofree nosync #4 {\n")
-    out.push("entry:\n  %base16 = load <16 x i8>, ptr %iv_ctr, align 1\n  %b4 = bitcast <16 x i8> %base16 to <4 x i32>\n")
-    out.push("  %c_be0 = extractelement <4 x i32> %b4, i32 3\n  %c0 = call i32 @llvm.bswap.i32(i32 %c_be0)\n")
-    out.push("  %k0 = load <2 x i64>, ptr %rk, align 1\n")
-    push_aes_ctr_disp(mut out, false, "%base16", "@__blood_aes_ctr_mk_x86")
-    out.push("loop4_chk:\n  %off = phi i64 [ 0, %disp14 ], [ %off4, %loop4_done ]\n  %ctr = phi i32 [ %c0, %disp14 ], [ %ctr4, %loop4_done ]\n")
-    out.push("  %rem = sub i64 %len, %off\n  %ge64 = icmp uge i64 %rem, 64\n  br i1 %ge64, label %loop4, label %loop1_chk\n")
-    out.push("loop4:\n  %c_1 = add i32 %ctr, 1\n  %c_2 = add i32 %ctr, 2\n  %c_3 = add i32 %ctr, 3\n")
-    out.push("  %s0b = call fastcc <16 x i8> @__blood_aes_ctr_mk_x86(<16 x i8> %base16, i32 %ctr)\n  %s1b = call fastcc <16 x i8> @__blood_aes_ctr_mk_x86(<16 x i8> %base16, i32 %c_1)\n")
-    out.push("  %s2b = call fastcc <16 x i8> @__blood_aes_ctr_mk_x86(<16 x i8> %base16, i32 %c_2)\n  %s3b = call fastcc <16 x i8> @__blood_aes_ctr_mk_x86(<16 x i8> %base16, i32 %c_3)\n")
-    out.push("  %s0 = bitcast <16 x i8> %s0b to <2 x i64>\n  %s1 = bitcast <16 x i8> %s1b to <2 x i64>\n  %s2 = bitcast <16 x i8> %s2b to <2 x i64>\n  %s3 = bitcast <16 x i8> %s3b to <2 x i64>\n")
-    out.push("  %a0 = xor <2 x i64> %s0, %k0\n  %a1 = xor <2 x i64> %s1, %k0\n  %a2 = xor <2 x i64> %s2, %k0\n  %a3 = xor <2 x i64> %s3, %k0\n  br label %r4\n")
-    out.push("r4:\n  %ri = phi i64 [ 1, %loop4 ], [ %ri1, %r4 ]\n")
-    out.push("  %x0 = phi <2 x i64> [ %a0, %loop4 ], [ %nx0, %r4 ]\n  %x1 = phi <2 x i64> [ %a1, %loop4 ], [ %nx1, %r4 ]\n")
-    out.push("  %x2 = phi <2 x i64> [ %a2, %loop4 ], [ %nx2, %r4 ]\n  %x3 = phi <2 x i64> [ %a3, %loop4 ], [ %nx3, %r4 ]\n")
-    out.push("  %kp = getelementptr inbounds <2 x i64>, ptr %rk, i64 %ri\n  %kr = load <2 x i64>, ptr %kp, align 1\n")
-    out.push("  %nx0 = call <2 x i64> @llvm.x86.aesni.aesenc(<2 x i64> %x0, <2 x i64> %kr)\n  %nx1 = call <2 x i64> @llvm.x86.aesni.aesenc(<2 x i64> %x1, <2 x i64> %kr)\n")
-    out.push("  %nx2 = call <2 x i64> @llvm.x86.aesni.aesenc(<2 x i64> %x2, <2 x i64> %kr)\n  %nx3 = call <2 x i64> @llvm.x86.aesni.aesenc(<2 x i64> %x3, <2 x i64> %kr)\n")
-    out.push("  %ri1 = add i64 %ri, 1\n  %rmore = icmp ult i64 %ri1, %rounds\n  br i1 %rmore, label %r4, label %loop4_done\n")
-    out.push("loop4_done:\n  %klp = getelementptr inbounds <2 x i64>, ptr %rk, i64 %rounds\n  %kl = load <2 x i64>, ptr %klp, align 1\n")
-    out.push("  %e0 = call <2 x i64> @llvm.x86.aesni.aesenclast(<2 x i64> %nx0, <2 x i64> %kl)\n  %e1 = call <2 x i64> @llvm.x86.aesni.aesenclast(<2 x i64> %nx1, <2 x i64> %kl)\n")
-    out.push("  %e2 = call <2 x i64> @llvm.x86.aesni.aesenclast(<2 x i64> %nx2, <2 x i64> %kl)\n  %e3 = call <2 x i64> @llvm.x86.aesni.aesenclast(<2 x i64> %nx3, <2 x i64> %kl)\n")
-    push_aes_ctr_store4(mut out, "<2 x i64>")
-    out.push("loop1:\n  %sbb = call fastcc <16 x i8> @__blood_aes_ctr_mk_x86(<16 x i8> %base16, i32 %tc)\n  %sb = bitcast <16 x i8> %sbb to <2 x i64>\n  %sa = xor <2 x i64> %sb, %k0\n  br label %r1\n")
-    out.push("r1:\n  %rj = phi i64 [ 1, %loop1 ], [ %rj1, %r1 ]\n  %y = phi <2 x i64> [ %sa, %loop1 ], [ %ny, %r1 ]\n")
-    out.push("  %kjp = getelementptr inbounds <2 x i64>, ptr %rk, i64 %rj\n  %kjr = load <2 x i64>, ptr %kjp, align 1\n")
-    out.push("  %ny = call <2 x i64> @llvm.x86.aesni.aesenc(<2 x i64> %y, <2 x i64> %kjr)\n  %rj1 = add i64 %rj, 1\n  %rm1 = icmp ult i64 %rj1, %rounds\n  br i1 %rm1, label %r1, label %r1_end\n")
-    out.push("r1_end:\n  %klp1 = getelementptr inbounds <2 x i64>, ptr %rk, i64 %rounds\n  %kl1 = load <2 x i64>, ptr %klp1, align 1\n")
-    out.push("  %ks = call <2 x i64> @llvm.x86.aesni.aesenclast(<2 x i64> %ny, <2 x i64> %kl1)\n")
-    push_aes_ctr_store_tail(mut out, false)
-    out
-}
-
-priv fn aes_ctr_arm_ir() -> str {
-    let out: str = ""
-    out.push("define internal fastcc void @__blood_aes_ctr_arm(ptr %dst, ptr noalias readonly %rk, i64 %rounds, ptr noalias readonly %iv_ctr, ptr readonly %src, i64 %len) nofree nosync #3 {\n")
-    out.push("entry:\n  %base = load <16 x i8>, ptr %iv_ctr, align 1\n  %b4 = bitcast <16 x i8> %base to <4 x i32>\n")
-    out.push("  %c_be0 = extractelement <4 x i32> %b4, i32 3\n  %c0 = call i32 @llvm.bswap.i32(i32 %c_be0)\n")
-    out.push("  %nr1 = sub i64 %rounds, 1\n")
-    push_aes_ctr_disp(mut out, true, "%base", "@__blood_aes_ctr_mk_arm")
-    out.push("loop4_chk:\n  %off = phi i64 [ 0, %disp14 ], [ %off4, %loop4_done ]\n  %ctr = phi i32 [ %c0, %disp14 ], [ %ctr4, %loop4_done ]\n")
-    out.push("  %rem = sub i64 %len, %off\n  %ge64 = icmp uge i64 %rem, 64\n  br i1 %ge64, label %loop4, label %loop1_chk\n")
-    out.push("loop4:\n  %c_1 = add i32 %ctr, 1\n  %c_2 = add i32 %ctr, 2\n  %c_3 = add i32 %ctr, 3\n")
-    out.push("  %s0 = call fastcc <16 x i8> @__blood_aes_ctr_mk_arm(<16 x i8> %base, i32 %ctr)\n  %s1 = call fastcc <16 x i8> @__blood_aes_ctr_mk_arm(<16 x i8> %base, i32 %c_1)\n")
-    out.push("  %s2 = call fastcc <16 x i8> @__blood_aes_ctr_mk_arm(<16 x i8> %base, i32 %c_2)\n  %s3 = call fastcc <16 x i8> @__blood_aes_ctr_mk_arm(<16 x i8> %base, i32 %c_3)\n  br label %r4\n")
-    out.push("r4:\n  %ri = phi i64 [ 0, %loop4 ], [ %ri1, %r4 ]\n")
-    out.push("  %x0 = phi <16 x i8> [ %s0, %loop4 ], [ %nx0, %r4 ]\n  %x1 = phi <16 x i8> [ %s1, %loop4 ], [ %nx1, %r4 ]\n")
-    out.push("  %x2 = phi <16 x i8> [ %s2, %loop4 ], [ %nx2, %r4 ]\n  %x3 = phi <16 x i8> [ %s3, %loop4 ], [ %nx3, %r4 ]\n")
-    out.push("  %kp = getelementptr inbounds <16 x i8>, ptr %rk, i64 %ri\n  %kr = load <16 x i8>, ptr %kp, align 1\n")
-    out.push("  %e0a = call <16 x i8> @llvm.aarch64.crypto.aese(<16 x i8> %x0, <16 x i8> %kr)\n  %nx0 = call <16 x i8> @llvm.aarch64.crypto.aesmc(<16 x i8> %e0a)\n")
-    out.push("  %e1a = call <16 x i8> @llvm.aarch64.crypto.aese(<16 x i8> %x1, <16 x i8> %kr)\n  %nx1 = call <16 x i8> @llvm.aarch64.crypto.aesmc(<16 x i8> %e1a)\n")
-    out.push("  %e2a = call <16 x i8> @llvm.aarch64.crypto.aese(<16 x i8> %x2, <16 x i8> %kr)\n  %nx2 = call <16 x i8> @llvm.aarch64.crypto.aesmc(<16 x i8> %e2a)\n")
-    out.push("  %e3a = call <16 x i8> @llvm.aarch64.crypto.aese(<16 x i8> %x3, <16 x i8> %kr)\n  %nx3 = call <16 x i8> @llvm.aarch64.crypto.aesmc(<16 x i8> %e3a)\n")
-    out.push("  %ri1 = add i64 %ri, 1\n  %rmore = icmp ult i64 %ri1, %nr1\n  br i1 %rmore, label %r4, label %loop4_done\n")
-    out.push("loop4_done:\n  %knp = getelementptr inbounds <16 x i8>, ptr %rk, i64 %nr1\n  %kn = load <16 x i8>, ptr %knp, align 1\n")
-    out.push("  %klp = getelementptr inbounds <16 x i8>, ptr %rk, i64 %rounds\n  %kl = load <16 x i8>, ptr %klp, align 1\n")
-    out.push("  %f0 = call <16 x i8> @llvm.aarch64.crypto.aese(<16 x i8> %nx0, <16 x i8> %kn)\n  %f1 = call <16 x i8> @llvm.aarch64.crypto.aese(<16 x i8> %nx1, <16 x i8> %kn)\n")
-    out.push("  %f2 = call <16 x i8> @llvm.aarch64.crypto.aese(<16 x i8> %nx2, <16 x i8> %kn)\n  %f3 = call <16 x i8> @llvm.aarch64.crypto.aese(<16 x i8> %nx3, <16 x i8> %kn)\n")
-    out.push("  %e0 = xor <16 x i8> %f0, %kl\n  %e1 = xor <16 x i8> %f1, %kl\n  %e2 = xor <16 x i8> %f2, %kl\n  %e3 = xor <16 x i8> %f3, %kl\n")
-    push_aes_ctr_store4(mut out, "<16 x i8>")
-    out.push("loop1:\n  %sb = call fastcc <16 x i8> @__blood_aes_ctr_mk_arm(<16 x i8> %base, i32 %tc)\n  br label %r1\n")
-    out.push("r1:\n  %rj = phi i64 [ 0, %loop1 ], [ %rj1, %r1 ]\n  %y = phi <16 x i8> [ %sb, %loop1 ], [ %ny, %r1 ]\n")
-    out.push("  %kjp = getelementptr inbounds <16 x i8>, ptr %rk, i64 %rj\n  %kjr = load <16 x i8>, ptr %kjp, align 1\n")
-    out.push("  %ya = call <16 x i8> @llvm.aarch64.crypto.aese(<16 x i8> %y, <16 x i8> %kjr)\n  %ny = call <16 x i8> @llvm.aarch64.crypto.aesmc(<16 x i8> %ya)\n")
-    out.push("  %rj1 = add i64 %rj, 1\n  %rm1 = icmp ult i64 %rj1, %nr1\n  br i1 %rm1, label %r1, label %r1_end\n")
-    out.push("r1_end:\n  %knp1 = getelementptr inbounds <16 x i8>, ptr %rk, i64 %nr1\n  %kn1 = load <16 x i8>, ptr %knp1, align 1\n")
-    out.push("  %klp1 = getelementptr inbounds <16 x i8>, ptr %rk, i64 %rounds\n  %kl1 = load <16 x i8>, ptr %klp1, align 1\n")
-    out.push("  %yf = call <16 x i8> @llvm.aarch64.crypto.aese(<16 x i8> %ny, <16 x i8> %kn1)\n  %ks = xor <16 x i8> %yf, %kl1\n")
-    push_aes_ctr_store_tail(mut out, true)
-    out
 }
 
 priv fn ghash_bswap_ir() -> str {
@@ -291,7 +181,7 @@ priv struct GhashLoopSpec { priv phi_i_in: view str, priv phi_y_in: view str, pr
 /// reducing them via a balanced XOR tree first, then folding `(y ^ b0) * H^w` at the root so the
 /// loop-carried accumulator skips the XOR tree latency. Karatsuba keeps the middle-term XOR in
 /// `<2 x i64>` vector registers (avoiding SIMD/GPR `fmov`/`mov.d` transfers); `school` uses 4
-/// carry-less multiplies per block (faster at `w = 16` on AArch64, whose 32 SIMD registers hold
+/// carry-less multiplies per block (faster at `w = 16` with 32 SIMD registers, which hold
 /// `H^1..H^16` without `H_x` pressure).
 priv fn push_ghash_loop(mut out: str, w: u64, spec: GhashLoopSpec, school: bool) {
     let tag = "w$w"
@@ -453,14 +343,6 @@ priv fn ghash_dispatch_ir(fn_sym: str, probe_sym: str, hw_sym: str) -> str {
     crypto_dispatch_ir(CryptoDispatch { fn_sym, params: "ptr %tag, ptr %h, ptr %blocks, i64 %nblocks", entry_br, count_var: "%nblocks", hw_sym })
 }
 
-priv fn push_aes_arm_helpers(attrs: TargetCpuAttrs, mut traps: TrapSiteTable) {
-    traps.sites.push(c_decl("llvm.aarch64.crypto.aese", "declare <16 x i8> @llvm.aarch64.crypto.aese(<16 x i8>, <16 x i8>) nounwind readnone"))
-    traps.sites.push(c_decl("llvm.aarch64.crypto.aesmc", "declare <16 x i8> @llvm.aarch64.crypto.aesmc(<16 x i8>) nounwind readnone"))
-    traps.sites.push(target_feature_attr_row("#3", "+aes", attrs))
-    traps.allocs.push(text_def_row("@__blood_aes_ctr_mk_arm", aes_make_ctr_ir("@__blood_aes_ctr_mk_arm", "#3"), true))
-    traps.allocs.push(text_def_row("@__blood_aes_ctr_arm", aes_ctr_arm_ir(), true))
-}
-
 priv fn push_ghash_common_helpers(fn_sym: str, pows_sym: str, pm_sym: str, use_w16_school: bool, mut traps: TrapSiteTable) {
     traps.allocs.push(text_def_row("@__blood_ghash_bswap16", ghash_bswap_ir(), true))
     traps.allocs.push(text_def_row("@__blood_ghash_gred", ghash_gred_ir(pm_sym), true))
@@ -474,37 +356,31 @@ priv fn push_ghash_dispatch_pair(probe_sym: str, raw_sym: str, pows_sym: str, mu
     traps.allocs.push(text_def_row("@__blood_try_ghash_pows", ghash_dispatch_ir("@__blood_try_ghash_pows", probe_sym, pows_sym), true))
 }
 
-priv fn push_ghash_arm_helpers(attrs: TargetCpuAttrs, mut traps: TrapSiteTable) {
-    traps.sites.push(c_decl("llvm.aarch64.neon.pmull64", "declare <16 x i8> @llvm.aarch64.neon.pmull64(i64, i64) nounwind readnone"))
-    traps.sites.push(target_feature_attr_row("#3", "+aes", attrs))
-    traps.allocs.push(text_def_row("@__blood_crc32_arm_clmul", crc32_arm_clmul_ir(), true))
-    push_ghash_common_helpers("@__blood_ghash_arm", "@__blood_ghash_pows_arm", "@__blood_crc32_arm_clmul", true, mut traps)
+/// The AES instructions `target` has under the build's CPU settings.
+priv fn target_aes_ctr(cpu: CpuBuild) -> Option<CpuRoutine> {
+    let aes_ctr = target_hooks(cpu.target).cpu.aes_ctr
+    aes_ctr(cpu).clone()
+}
+
+/// The GHASH instructions `target` has under the build's CPU settings.
+priv fn target_ghash(cpu: CpuBuild) -> Option<GhashRoutine> {
+    let ghash = target_hooks(cpu.target).cpu.ghash
+    ghash(cpu).clone()
 }
 
 /// Which AES-GCM hardware intrinsic is requesting shared preamble declarations.
 @derive(Copy, Eq)
 pub enum AesGcmOp { AesCtr, Ghash }
 
-/// Emits shared `c_decls` for `CryptoAesCtrXor` / `CryptoGhashBlocks` (`llvm.bswap.i32`,
-/// `getauxval`, `IsProcessorFeaturePresent`) so they deduplicate with `push_sha256_decls`.
-pub fn push_aes_gcm_decls(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs, op: AesGcmOp, mut set: Vec<EmitRow>) {
-    let disabled = match op {
-        .AesCtr => aes_hw_disabled(target, attrs)
-        .Ghash => clmul_hw_disabled(target, attrs)
+/// Adds the declarations that the hardware version of `op` shares with other operations to `set`.
+pub fn push_aes_gcm_decls(cpu: CpuBuild, op: AesGcmOp, mut set: Vec<EmitRow>) {
+    let hardware: Option<CpuRoutine> = match op {
+        .AesCtr => target_aes_ctr(cpu)
+        .Ghash => match target_ghash(cpu) { .Some(g) => .Some(g.key.clone()), .None => .None }
     }
-    if disabled { return }
-    let is_arm = target_is_apple_arm64(target) || target is LlvmTarget.Aarch64Linux || target is LlvmTarget.Aarch64Android || target is LlvmTarget.Aarch64Windows
-    let apple_off = target_is_apple_arm64(target) && !(isa is SimdIsa.NeonCrypto)
-    if (op is .AesCtr) && (is_x86_64_target(target) || (is_arm && !apple_off)) {
-        set.push(c_decl("llvm.bswap.i32", DECL_BSWAP_I32))
-    }
-    if !(isa is SimdIsa.NeonCrypto) {
-        match target {
-            .Aarch64Linux | .Aarch64Android => push_c_decls(mut set, ["getauxval"], target)
-            .Aarch64Windows => push_c_decls(mut set, ["IsProcessorFeaturePresent"], target)
-            _ => ()
-        }
-    }
+    let .Some(h) = hardware else { return }
+    let declare = h.declare
+    declare(cpu, mut set)
 }
 
 /// Emits `BirOp.CryptoAesCtrXor`.
@@ -521,48 +397,16 @@ pub fn emit_crypto_aes_ctr_xor(mut out: str, mut fe: FnEmitter, c: FnCtx, m: Bir
         trap_guard(mut out, mut fe, TrapGuard { cond: "%ac_rb_$n", bad: "ac_trap_$n", ok: "ac_ok_$n" }, "bounds_check")
     }
     let rr = reg_ssa(fe, dst_ok)
-    let mode_sym: str = if fe.monotonic_contracts || aes_hw_disabled(c.target, c.target_attrs) {
-        "none"
-    } else if target_is_apple_arm64(c.target) {
-        if c.simd_isa is SimdIsa.NeonCrypto { push_aes_arm_helpers(c.target_attrs, mut fe.traps); "direct:@__blood_aes_ctr_arm" } else { "none" }
-    } else if is_x86_64_target(c.target) {
-        fe.traps.sites.push(c_decl("llvm.x86.aesni.aesenc", "declare <2 x i64> @llvm.x86.aesni.aesenc(<2 x i64>, <2 x i64>) nounwind readnone"))
-        fe.traps.sites.push(c_decl("llvm.x86.aesni.aesenclast", "declare <2 x i64> @llvm.x86.aesni.aesenclast(<2 x i64>, <2 x i64>) nounwind readnone"))
-        fe.traps.sites.push(target_feature_attr_row("#4", "+aes", c.target_attrs))
-        fe.traps.sites.push(global_row("@__blood_cpuid_aesni", "@__blood_cpuid_aesni = internal global i8 0, align 1\n", true))
-        fe.traps.allocs.push(text_def_row("@__blood_has_aesni", x86_has_aesni_ir(), true))
-        fe.traps.allocs.push(text_def_row("@__blood_aes_ctr_mk_x86", aes_make_ctr_ir("@__blood_aes_ctr_mk_x86", "#4"), true))
-        fe.traps.allocs.push(text_def_row("@__blood_aes_ctr_x86", aes_ctr_x86_ir(), true))
-        fe.traps.allocs.push(text_def_row("@__blood_try_aes_ctr", aes_ctr_dispatch_ir("@__blood_has_aesni", "@__blood_aes_ctr_x86"), true))
-        "@__blood_try_aes_ctr"
-    } else if c.target is LlvmTarget.Aarch64Linux | LlvmTarget.Aarch64Android {
-        push_aes_arm_helpers(c.target_attrs, mut fe.traps)
-        if c.simd_isa is SimdIsa.NeonCrypto { "direct:@__blood_aes_ctr_arm" } else {
-            fe.traps.sites.push(global_row("@__blood_hwcap_aes", "@__blood_hwcap_aes = internal global i8 0, align 1\n", true))
-            fe.traps.allocs.push(text_def_row("@__blood_has_hwcap_aes", arm_hwcap_probe_ir("@__blood_has_hwcap_aes", "@__blood_hwcap_aes", 8u64), true))
-            fe.traps.allocs.push(text_def_row("@__blood_try_aes_ctr", aes_ctr_dispatch_ir("@__blood_has_hwcap_aes", "@__blood_aes_ctr_arm"), true))
-            "@__blood_try_aes_ctr"
-        }
-    } else if c.target is LlvmTarget.Aarch64Windows {
-        push_aes_arm_helpers(c.target_attrs, mut fe.traps)
-        if c.simd_isa is SimdIsa.NeonCrypto { "direct:@__blood_aes_ctr_arm" } else {
-            fe.traps.sites.push(global_row("@__blood_win_pmull", "@__blood_win_pmull = internal global i8 0, align 1\n", true))
-            fe.traps.allocs.push(text_def_row("@__blood_has_win_arm_crypto", arm_win_crypto_probe_ir(), true))
-            fe.traps.allocs.push(text_def_row("@__blood_try_aes_ctr", aes_ctr_dispatch_ir("@__blood_has_win_arm_crypto", "@__blood_aes_ctr_arm"), true))
-            "@__blood_try_aes_ctr"
-        }
-    } else { "none" }
-    if mode_sym == "none" {
-        emit_ir1(mut out, fe, "  ~0 = or i1 false, false\n", n, rr)
-        return
-    }
+    let hardware: Option<CpuRoutine> = if fe.monotonic_contracts { .None } else { target_aes_ctr(c.build_cpu()) }
+    let .Some(h) = hardware else { emit_ir1(mut out, fe, "  ~0 = or i1 false, false\n", n, rr); return }
+    let define = h.define
+    define(c.build_cpu(), mut fe.traps)
     emit_ir0(mut out, fe, "  %ac_rkq_~n = lshr i64 %ac_rkl_~n, 4\n  %ac_nr_~n = sub i64 %ac_rkq_~n, 1\n", n)
-    if mode_sym.starts_with("direct:") {
-        let hw = mode_sym[7..mode_sym.len()]
-        emit_ir2(mut out, fe, "  %ac_z_~n = icmp eq i64 %ac_sl_~n, 0\n  br i1 %ac_z_~n, label %ac_done_~n, label %ac_go_~n\nac_go_~:  call fastcc void ~1(ptr ~0, ptr %ac_rkp_~n, i64 %ac_nr_~n, ptr %ac_ivp_~n, ptr %ac_sp_~n, i64 %ac_sl_~n)\n  br label %ac_done_~n\nac_done_~:", n, dp, hw)
+    if !h.asks_cpu {
+        emit_ir2(mut out, fe, "  %ac_z_~n = icmp eq i64 %ac_sl_~n, 0\n  br i1 %ac_z_~n, label %ac_done_~n, label %ac_go_~n\nac_go_~:  call fastcc void ~1(ptr ~0, ptr %ac_rkp_~n, i64 %ac_nr_~n, ptr %ac_ivp_~n, ptr %ac_sp_~n, i64 %ac_sl_~n)\n  br label %ac_done_~n\nac_done_~:", n, dp, h.function)
         emit_ir1(mut out, fe, "  ~0 = or i1 true, false\n", n, rr)
     } else {
-        emit_ir3(mut out, fe, "  ~0 = call fastcc i1 ~2(ptr ~1, ptr %ac_rkp_~n, i64 %ac_nr_~n, ptr %ac_ivp_~n, ptr %ac_sp_~n, i64 %ac_sl_~n)\n", n, rr, dp, mode_sym)
+        emit_ir3(mut out, fe, "  ~0 = call fastcc i1 ~2(ptr ~1, ptr %ac_rkp_~n, i64 %ac_nr_~n, ptr %ac_ivp_~n, ptr %ac_sp_~n, i64 %ac_sl_~n)\n", n, rr, dp, h.function)
     }
 }
 
@@ -577,38 +421,12 @@ pub fn emit_crypto_ghash_blocks(mut out: str, mut fe: FnEmitter, c: FnCtx, m: Bi
         trap_guard(mut out, mut fe, TrapGuard { cond: "%gh_bad_$n", bad: "gh_trap_$n", ok: "gh_ok_$n" }, "bounds_check")
     }
     let rr = reg_ssa(fe, dst_ok)
-    let (raw_sym, pows_sym, is_direct): (str, str, bool) = if fe.monotonic_contracts || clmul_hw_disabled(c.target, c.target_attrs) {
-        ("", "", false)
-    } else if target_is_apple_arm64(c.target) {
-        if c.simd_isa is SimdIsa.NeonCrypto { push_ghash_arm_helpers(c.target_attrs, mut fe.traps); ("@__blood_ghash_arm", "@__blood_ghash_pows_arm", true) } else { ("", "", false) }
-    } else if is_x86_64_target(c.target) {
-        push_x86_pclmul_decl(mut fe.traps)
-        fe.traps.sites.push(target_feature_attr_row("#3", "+pclmul", c.target_attrs))
-        push_x86_has_pclmul(mut fe.traps)
-        fe.traps.allocs.push(text_def_row("@__blood_crc32_x86_clmul", crc32_x86_clmul_ir(), true))
-        push_ghash_common_helpers("@__blood_ghash_x86", "@__blood_ghash_pows_x86", "@__blood_crc32_x86_clmul", false, mut fe.traps)
-        push_ghash_dispatch_pair("@__blood_has_pclmul", "@__blood_ghash_x86", "@__blood_ghash_pows_x86", mut fe.traps)
-        ("@__blood_try_ghash", "@__blood_try_ghash_pows", false)
-    } else if c.target is LlvmTarget.Aarch64Linux | LlvmTarget.Aarch64Android {
-        push_ghash_arm_helpers(c.target_attrs, mut fe.traps)
-        if c.simd_isa is SimdIsa.NeonCrypto { ("@__blood_ghash_arm", "@__blood_ghash_pows_arm", true) } else {
-            fe.traps.sites.push(global_row("@__blood_hwcap_pmull", "@__blood_hwcap_pmull = internal global i8 0, align 1\n", true))
-            fe.traps.allocs.push(text_def_row("@__blood_has_hwcap_pmull", arm_hwcap_probe_ir("@__blood_has_hwcap_pmull", "@__blood_hwcap_pmull", 16u64), true))
-            push_ghash_dispatch_pair("@__blood_has_hwcap_pmull", "@__blood_ghash_arm", "@__blood_ghash_pows_arm", mut fe.traps)
-            ("@__blood_try_ghash", "@__blood_try_ghash_pows", false)
-        }
-    } else if c.target is LlvmTarget.Aarch64Windows {
-        push_ghash_arm_helpers(c.target_attrs, mut fe.traps)
-        if c.simd_isa is SimdIsa.NeonCrypto { ("@__blood_ghash_arm", "@__blood_ghash_pows_arm", true) } else {
-            fe.traps.sites.push(global_row("@__blood_win_pmull", "@__blood_win_pmull = internal global i8 0, align 1\n", true))
-            fe.traps.allocs.push(text_def_row("@__blood_has_win_arm_crypto", arm_win_crypto_probe_ir(), true))
-            push_ghash_dispatch_pair("@__blood_has_win_arm_crypto", "@__blood_ghash_arm", "@__blood_ghash_pows_arm", mut fe.traps)
-            ("@__blood_try_ghash", "@__blood_try_ghash_pows", false)
-        }
-    } else { ("", "", false) }
-    if raw_sym == "" {
-        emit_ir1(mut out, fe, "  ~0 = or i1 false, false\n", n, rr)
-    } else if is_direct {
+    let hardware: Option<GhashRoutine> = if fe.monotonic_contracts { .None } else { target_ghash(c.build_cpu()) }
+    let .Some(GhashRoutine { key: routine, powers: pows_sym }) = hardware else { emit_ir1(mut out, fe, "  ~0 = or i1 false, false\n", n, rr); return }
+    let raw_sym = routine.function.clone()
+    let define = routine.define
+    define(c.build_cpu(), mut fe.traps)
+    if !routine.asks_cpu {
         emit_ir3(mut out, fe, "  %gh_z_~n = icmp eq i64 %gh_nb_~n, 0\n  br i1 %gh_z_~n, label %gh_done_~n, label %gh_go_~n\ngh_go_~:  %gh_p_~n = icmp eq i64 %gh_hl_~n, ${GHASH_PRECOMPUTED_LEN}\n  br i1 %gh_p_~n, label %gh_pow_~n, label %gh_raw_~n\ngh_pow_~:  call fastcc void ~2(ptr ~0, ptr %gh_hp_~n, ptr %gh_bp_~n, i64 %gh_nb_~n)\n  br label %gh_done_~n\ngh_raw_~:  call fastcc void ~1(ptr ~0, ptr %gh_hp_~n, ptr %gh_bp_~n, i64 %gh_nb_~n)\n  br label %gh_done_~n\ngh_done_~:", n, tp, raw_sym, pows_sym)
         emit_ir1(mut out, fe, "  ~0 = or i1 true, false\n", n, rr)
     } else {

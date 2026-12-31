@@ -205,7 +205,7 @@ pub fn x64_stack_callback() -> ObjImage fails { NativeGap } {
     m.functions.push(BirFunctionEntry { def: 1, function: code })
     let sites = NativeProgram { owner: "stack" }
     sites.thunks.insert(1, .Adapter("stack_thunk"))
-    lower_dev_x64(move m, 0, [], move sites, .X86_64Linux)?
+    lower_dev(m, 0, [], move sites, .X86_64Linux)?
 }
 
 /// Count calls with a separate provider. The second copy *moves*, hence
@@ -228,7 +228,7 @@ pub fn x64_drop_balance() -> ObjImage fails { NativeGap } {
     m.functions.push(BirFunctionEntry { def: 0, function: f })
     let sites = NativeProgram { owner: "balance" }
     sites.glue.insert(3, "probe")
-    lower_dev_x64(move m, 0, [], move sites, .X86_64Linux)?
+    lower_dev(m, 0, [], move sites, .X86_64Linux)?
 }
 
 pub fn x64_utf8_view() -> ObjImage fails { NativeGap } {
@@ -523,7 +523,7 @@ test "solved string reads already borrow their lender and copies retain the expa
         let sites = NativeProgram { owner: "view" }
         sites.glue.insert(3, "text")
         sites.inline_strings.insert(3)
-        let img = lower_dev_x64(move m, 0, [], move sites, .X86_64Linux)?
+        let img = lower_dev(m, 0, [], move sites, .X86_64Linux)?
         assert xt_has_code(img.text, b"\x49\xba\x00\x00\x00\x00\x00\x00\x00\xb0")
         if copy_value { assert img.relocs.len() == 1 && img.relocs[0].symbol == "__blood_retain_text" }
         else { assert img.relocs.len() == 0 }
@@ -549,7 +549,7 @@ test "x64 NativeCode.math lowers floor, ceil, and trunc through SSE2-safe libm c
         m.functions.push(BirFunctionEntry { def: 0, function: f })
         let obj = lower_x64_image(m.clone(), [0], [])?
         assert obj.relocs.len() == 1 && obj.relocs[0].symbol == sym
-        let dev = lower_dev_x64(move m, 0, [], NativeProgram { owner: "round" }, .X86_64Linux)?
+        let dev = lower_dev(m, 0, [], NativeProgram { owner: "round" }, .X86_64Linux)?
         assert dev.relocs.len() == 1 && dev.relocs[0].symbol == "$X64_C_IMPORT$sym"
     }
 }
@@ -587,7 +587,7 @@ test "x64 NativeCode.carry_arith lowers add and sub for unsigned widths with no 
             m.functions.push(BirFunctionEntry { def: 0, function: f })
             let obj = lower_x64_image(m.clone(), [0], [])?
             assert obj.relocs.len() == 0
-            let dev = lower_dev_x64(move m, 0, [], NativeProgram { owner: "carry" }, .X86_64Linux)?
+            let dev = lower_dev(m, 0, [], NativeProgram { owner: "carry" }, .X86_64Linux)?
             assert dev.relocs.len() == 0
         }
     }
@@ -619,7 +619,7 @@ test "FloatPair spills to 16-byte aligned 16-byte slots on x64 fastcc and 8-byte
     let memo = abi_memo(m)
     let abi = for_signature(m, mut memo, params, f64_ty, false)
 
-    let cx = NativeCode { on: .X86_64Linux, memo: abi_memo(m) }
+    let cx = NativeCode { on: .X86_64Linux, machine: linux_x64_machine(), memo: abi_memo(m) }
     let sx = cx.signature(m, abi, tys, f64_ty, .Blood)?
     assert sx.args[8].lanes[0] is .Stack(0)
     assert sx.args[9].lanes[0] is .Stack(16)
@@ -627,7 +627,7 @@ test "FloatPair spills to 16-byte aligned 16-byte slots on x64 fastcc and 8-byte
     assert sx.args[11].lanes[0] is .Stack(64)
 
     for on in [LlvmTarget.Aarch64MacOs, .Aarch64Linux] {
-        let ca = NativeCode { on, memo: abi_memo(m) }
+        let ca = NativeCode { on, machine: machine_for_test(on), memo: abi_memo(m) }
         let sa = ca.signature(m, abi, tys, f64_ty, .Blood)?
         assert sa.args[8].lanes[0] is .Stack(0)
         assert sa.args[9].lanes[0] is .Stack(8)

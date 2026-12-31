@@ -146,7 +146,7 @@ priv fn std_archive_check_pack_host(target: compiler.LlvmTarget, triple: str) fa
     if std.os.windows() || !std_archive_supported_target(target) {
         fail .InvalidTarget(triple.clone())
     }
-    if target is .Aarch64MacOs && !std.os.macos() {
+    if compiler.target_definition(target).system.apple_sdk is .Some && !std.os.macos() {
         fail .BodyGap { item: "std-archive", reason: "packing $triple requires a macOS host (Apple libtool)" }
     }
 }
@@ -182,32 +182,10 @@ priv fn std_archive_pack_a(
         std.os.Errno { code } => fail EmitFault.StoreIo { path: rsp_path.clone(), code }
     }
     std.os.unlink_quiet(tmp_a_path)
-    let cmd = match target {
-        compiler.LlvmTarget.X86_64Linux | compiler.LlvmTarget.Aarch64Linux => {
-            let ar_prog = blood.drive_core.find_host_tool_for_cc("llvm-ar", blood.drive_core.ToolKind.Llvm, cc_path)
-                ?? (blood.drive_core.find_host_tool("ar", blood.drive_core.ToolKind.Plain) ?? "ar")
-            let c = std.sys.command(ar_prog)
-            c.cwd = members_dir
-            std.sys.arg(mut c, "rcsD")
-            std.sys.arg(mut c, "../$tmp_a_name")
-            std.sys.arg(mut c, "@../$rsp_name")
-            c
-        }
-        compiler.LlvmTarget.Aarch64MacOs => {
-            let libtool_prog = blood.drive_core.apple_xcrun_find("libtool", "/usr/bin/libtool")
-            let c = std.sys.command(libtool_prog)
-            c.cwd = members_dir
-            std.sys.arg(mut c, "-static")
-            std.sys.arg(mut c, "-D")
-            std.sys.arg(mut c, "-no_warning_for_no_symbols")
-            std.sys.arg(mut c, "-filelist")
-            std.sys.arg(mut c, "../$rsp_name")
-            std.sys.arg(mut c, "-o")
-            std.sys.arg(mut c, "../$tmp_a_name")
-            c
-        }
-        _ => fail EmitFault.InvalidTarget { target: triple.clone() }
-    }
+    let .Some(writer) = cc_target_or_host(triple).toolchain().archive else { fail EmitFault.InvalidTarget { target: triple.clone() } }
+    let objects_command = writer.objects_command
+    let cmd = objects_command(cc_path, "../$rsp_name", "../$tmp_a_name")
+    cmd.cwd = members_dir
     let out: std.sys.Output = provide { std.sys.SystemProcess } {
         try { std.sys.Process.run_status(cmd)? } catch {
             std.sys.IoError { path, .. } => fail EmitFault.CcSpawn { at: "std-archive", path }

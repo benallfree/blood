@@ -1,6 +1,6 @@
-/// Tests for `target_profile.blood`: all 18 `TARGET_PROFILES` rows and their pinned answers, the
+/// Tests for `target_profile.blood`: all 25 `TARGET_PROFILES` rows and their pinned answers, the
 /// ten Apple arm64 destinations' SDK/triple/floor facts, unified triple parsing (versioned and unversioned Apple
-/// spellings), `CAbi`, `ObjFormat`, `BlameSection`, `ErrnoKind`, artifact extensions, and
+/// spellings), `CAbi`, `ObjFormat`, `BlameSection`, artifact extensions, and
 /// `bind.Pack` roundtrip.
 namespace compiler;
 
@@ -14,29 +14,26 @@ priv fn tp_pack_roundtrip(p: TargetProfile) -> TargetProfile fails { std.Malform
     out
 }
 
-test "all 18 TARGET_PROFILES rows agree on lookup, triple parsing, CAbi, ObjFormat, ErrnoKind, and artifact extensions" {
-    assert TARGET_PROFILES.len == 18
-    for i in 0..18 {
+test "all 25 TARGET_PROFILES rows agree on lookup, triple parsing, CAbi, ObjFormat, and artifact extensions" {
+    assert TARGET_PROFILES.len == 25
+    for i in 0..25 {
         let p = TARGET_PROFILES[i]
         assert target_profile(p.target) == p
         assert target_from_name_or_triple(p.spelling()) == .Some(TargetSpec.from_llvm(p.target))
         assert target_from_triple(p.triple()) == Option.Some(p.target)
-        assert target_is_darwin(p.target) == p.is_darwin()
-        assert target_is_windows(p.target) == (p.os is TargetOsKind.Windows)
-        assert target_is_wasm(p.target) == (p.obj_format is ObjFormat.Wasm)
-        assert target_is_freestanding(p.target) == p.is_freestanding()
-        assert p.is_freestanding() == (p.target is LlvmTarget.Wasm32Unknown)
+        assert target_system(p.target).objc_runtime == p.is_darwin()
+        assert p.is_windows() == (p.os is TargetOsKind.Windows)
+        assert target_system(p.target).freestanding == (p.target is .Wasm32Unknown || p.arch is .Thumbv7em)
         assert target_ptr_width(p.target) == p.ptr_width
         assert target_stores_le(p.target) == (p.endian is Endian.Little)
         assert target_blame_section(p.target) == p.blame_section_name()
-        assert target_errno_fn(p.target) == p.errno_fn_name()
         assert target_os_tag(p.target) == p.os_tag()
         assert c_abi(p.target) == p.c_abi
         assert shard_layout(p.target).len > 0u64
         assert p.spelling().len > 0u64
         assert p.triple().len > 0u64
         assert tp_pack_roundtrip(p)? == p
-        for j in (i + 1)..18 {
+        for j in (i + 1)..25 {
             let q = TARGET_PROFILES[j]
             assert p.target != q.target
             assert p.spelling() != q.spelling()
@@ -53,8 +50,8 @@ test "all 18 TARGET_PROFILES rows agree on lookup, triple parsing, CAbi, ObjForm
     assert ma.c_narrow_int_ext == CNarrowIntExt.SignZeroExt && ma.c_bool_ext == CBoolExt.ZeroExt
     assert mx.c_narrow_int_ext == CNarrowIntExt.SignZeroExt && mx.c_bool_ext == CBoolExt.ZeroExt
     assert ma.obj_format == ObjFormat.MachO && mx.obj_format == ObjFormat.MachO
-    assert ma.errno == ErrnoKind.DarwinError && ma.errno_fn_name() == "__error"
-    assert !ma.uses_comdat() && ma.exe_ext() == "" && ma.dylib_ext() == ".dylib" && ma.test_bin_ext() == ".bin"
+    assert target_errno_fn(ma.target) == "__error"
+    assert !ma.uses_comdat() && ma.exe_ext() == "" && ma.obj_format.files().library_ext == ".dylib" && ma.test_bin_ext() == ".bin"
     assert ma.os_tag() == 1u8 && ma.blame_section_name() == "__TEXT,__blood_blame"
 
     // Linux x64 & ARM64 (SysV64 uses signext/zeroext; standard Linux AAPCS64 uses neither)
@@ -64,8 +61,8 @@ test "all 18 TARGET_PROFILES rows agree on lookup, triple parsing, CAbi, ObjForm
     assert lx.c_narrow_int_ext == CNarrowIntExt.SignZeroExt && lx.c_bool_ext == CBoolExt.ZeroExt
     assert la.c_narrow_int_ext == CNarrowIntExt.None && la.c_bool_ext == CBoolExt.None
     assert lx.obj_format == ObjFormat.Elf && la.obj_format == ObjFormat.Elf
-    assert lx.errno == ErrnoKind.GlibcLocation && lx.errno_fn_name() == "__errno_location"
-    assert lx.uses_comdat() && lx.exe_ext() == "" && lx.dylib_ext() == ".so" && lx.test_bin_ext() == ".bin"
+    assert target_errno_fn(lx.target) == "__errno_location"
+    assert lx.uses_comdat() && lx.exe_ext() == "" && lx.obj_format.files().library_ext == ".so" && lx.test_bin_ext() == ".bin"
     assert lx.os_tag() == 0u8 && lx.blame_section_name() == ".blood_blame"
 
     // Windows x64 & ARM64 (Win64 uses zeroext only on _Bool; ARM64 Windows uses standard AAPCS64)
@@ -75,8 +72,8 @@ test "all 18 TARGET_PROFILES rows agree on lookup, triple parsing, CAbi, ObjForm
     assert wx.c_narrow_int_ext == CNarrowIntExt.None && wx.c_bool_ext == CBoolExt.ZeroExt
     assert wa.c_narrow_int_ext == CNarrowIntExt.None && wa.c_bool_ext == CBoolExt.None
     assert wx.obj_format == ObjFormat.Coff && wa.obj_format == ObjFormat.Coff
-    assert wx.errno == ErrnoKind.MsvcErrno && wx.errno_fn_name() == "_errno"
-    assert wx.uses_comdat() && wx.exe_ext() == ".exe" && wx.dylib_ext() == ".dll" && wx.test_bin_ext() == ".exe"
+    assert target_errno_fn(wx.target) == "_errno"
+    assert wx.uses_comdat() && wx.exe_ext() == ".exe" && wx.obj_format.files().library_ext == ".dll" && wx.test_bin_ext() == ".exe"
     assert wx.os_tag() == 2u8 && wa.os_tag() == 2u8
     assert wx.blame_section == BlameSection.Omitted && wx.blame_section_name() == ""
     assert wa.blame_section == BlameSection.Omitted && wa.blame_section_name() == ""
@@ -89,27 +86,25 @@ test "all 18 TARGET_PROFILES rows agree on lookup, triple parsing, CAbi, ObjForm
     assert ww.c_narrow_int_ext == CNarrowIntExt.SignZeroExt && ww.c_bool_ext == CBoolExt.ZeroExt
     assert wu.ptr_width == PtrWidth.B32 && ww.ptr_width == PtrWidth.B32
     assert wu.obj_format == ObjFormat.Wasm && ww.obj_format == ObjFormat.Wasm
-    assert wu.errno == .FreestandingStub
-    assert wu.errno_fn_name() == "__errno_location"
-    assert ww.errno == .WasiWeakLocation
-    assert ww.errno_fn_name() == "__errno_location"
+    assert target_errno_fn(wu.target) == "__errno_location"
+    assert target_errno_fn(ww.target) == "__errno_location"
     assert wu.blame_section == BlameSection.Omitted && wu.blame_section_name() == ""
     assert ww.blame_section == BlameSection.DotBloodBlame && ww.blame_section_name() == ".blood_blame"
-    assert wu.exe_ext() == ".wasm" && wu.dylib_ext() == ".wasm" && wu.test_bin_ext() == ".wasm"
+    assert wu.exe_ext() == ".wasm" && wu.obj_format.files().library_ext == ".wasm" && wu.test_bin_ext() == ".wasm"
     assert wu.os_tag() == 3u8 && ww.os_tag() == 3u8
-    assert wu.is_freestanding() && !ww.is_freestanding()
+    assert target_system(wu.target).freestanding && !target_system(ww.target).freestanding
 
     // Android ARM64 (API 28+, Bionic libc, standard AAPCS64, shares Linux os_tag 0)
     let an = target_profile(LlvmTarget.Aarch64Android)
     assert an.arch == TargetArch.Aarch64 && an.os == TargetOsKind.Android && an.ptr_width == PtrWidth.B64
     assert an.c_abi == CAbi.Aapcs64 && an.c_narrow_int_ext == CNarrowIntExt.None && an.c_bool_ext == CBoolExt.None
     assert an.obj_format == ObjFormat.Elf && an.uses_comdat() && an.endian == Endian.Little
-    assert an.errno == ErrnoKind.BionicErrno && an.errno_fn_name() == "__errno"
-    assert an.exe_ext() == "" && an.dylib_ext() == ".so" && an.test_bin_ext() == ".bin"
+    assert target_errno_fn(an.target) == "__errno"
+    assert an.exe_ext() == "" && an.obj_format.files().library_ext == ".so" && an.test_bin_ext() == ".bin"
     assert an.os_tag() == 0u8 && !an.is_darwin() && !an.is_apple_app() && !an.is_apple_arm64()
-    assert !an.is_windows() && !an.is_wasm() && target_is_arm64(LlvmTarget.Aarch64Android)
+    assert !an.is_windows() && !(an.obj_format is .Wasm) && target_is_arm64(LlvmTarget.Aarch64Android)
     assert an.blame_section == BlameSection.DotBloodBlame && an.blame_section_name() == ".blood_blame"
-    assert apple_sdk(TargetOsKind.Android) is Option.None && !apple_os_runs_on_mac(TargetOsKind.Android)
+    assert SYSTEM_ANDROID.apple_sdk is .None && !SYSTEM_ANDROID.runs_on_mac
     assert aapcs_align_for(LlvmTarget.Aarch64Android) is AapcsAlign.Unadjusted
     assert shard_layout(LlvmTarget.Aarch64Android) == shard_layout(LlvmTarget.Aarch64Linux)
     assert c_target_int_bits(LlvmTarget.Aarch64Android, CTargetIntKind.Long) == 64u64
@@ -120,11 +115,12 @@ test "all 18 TARGET_PROFILES rows agree on lookup, triple parsing, CAbi, ObjForm
 
 priv const LAYOUT_APPLE_ARM64: str = "e-m:o-i64:64-i128:128-n32:64-S128"
 priv const LAYOUT_ELF_ARM64: str = "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128"
+priv const LAYOUT_THUMB: str = "e-m:e-p:32:32-Fi8-i64:64-v128:64:128-a:0:32-n32-S64"
 priv const LAYOUT_WASM32: str = "e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-i128:128-n32:64-S128-ni:1:10:20"
 
-/// Every target's OS tag, default environment, `is_windows`, `is_coff`, C `long` and `off_t` bits,
+/// Every target's OS tag, its OS's default environment, `is_windows`, `is_coff`, C `long` and `off_t` bits,
 /// and data layout, spelled out so no derived rule can move one silently.
-priv const PINNED_TARGET_PROFILES: [(LlvmTarget, u8, ParsedEnv, bool, bool, u64, u64, str); 18] = [
+priv const PINNED_TARGET_PROFILES: [(LlvmTarget, u8, ParsedEnv, bool, bool, u64, u64, str); 25] = [
     (.Aarch64MacOs, 1, .Darwin, false, false, 64, 64, LAYOUT_APPLE_ARM64),
     (.X86_64MacOs, 1, .Darwin, false, false, 64, 64, "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128"),
     (.X86_64Linux, 0, .Gnu, false, false, 64, 64, "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128"),
@@ -143,13 +139,14 @@ priv const PINNED_TARGET_PROFILES: [(LlvmTarget, u8, ParsedEnv, bool, bool, u64,
     (.Aarch64Watchos, 1, .Darwin, false, false, 64, 64, LAYOUT_APPLE_ARM64),
     (.Aarch64WatchosSimulator, 1, .Darwin, false, false, 64, 64, LAYOUT_APPLE_ARM64),
     (.Aarch64Android, 0, .Android, false, false, 64, 64, LAYOUT_ELF_ARM64),
+    (.Nrf52805, 3, .Eabihf, false, false, 32, 64, LAYOUT_THUMB),
+    (.Nrf52810, 3, .Eabihf, false, false, 32, 64, LAYOUT_THUMB),
+    (.Nrf52811, 3, .Eabihf, false, false, 32, 64, LAYOUT_THUMB),
+    (.Nrf52820, 3, .Eabihf, false, false, 32, 64, LAYOUT_THUMB),
+    (.Nrf52832, 3, .Eabihf, false, false, 32, 64, LAYOUT_THUMB),
+    (.Nrf52833, 3, .Eabihf, false, false, 32, 64, LAYOUT_THUMB),
+    (.Nrf52840, 3, .Eabihf, false, false, 32, 64, LAYOUT_THUMB),
 ]
-
-@budget(max_heap_allocs: 0)
-priv fn profile_is_coff_no_alloc(p: TargetProfile) -> bool { p.is_coff() }
-
-@budget(max_heap_allocs: 0)
-priv fn target_is_coff_no_alloc(t: LlvmTarget) -> bool { target_is_coff(t) }
 
 test "every target keeps its pinned OS tag, environment, Windows and COFF answers, C integer widths and data layout" {
     assert PINNED_TARGET_PROFILES.len() == TARGET_PROFILES.len()
@@ -159,25 +156,25 @@ test "every target keeps its pinned OS tag, environment, Windows and COFF answer
         assert p.target == target
         assert p.os_tag() == tag
         assert triple_default_env(p.os) == env
-        assert p.is_windows() == windows && target_is_windows(target) == windows
-        assert profile_is_coff_no_alloc(p) == coff && target_is_coff_no_alloc(target) == coff
+        assert p.is_windows() == windows
+        assert (p.obj_format is .Coff) == coff
         assert c_target_int_bits(target, .Long) == long_bits
         assert c_target_int_bits(target, .Off) == off_bits
         assert shard_layout(target) == layout
     }
 }
 
-/// No shipped row separates the two questions, so the test builds rows that do.
-test "is_windows reads only the OS and is_coff only the object format" {
+/// Every shipped row has both or neither, so the test builds rows that differ.
+test "is_windows reads only the OS" {
     let win = target_profile(.X86_64Windows)
     let coff_only = TargetProfile { os: .Unknown, ..win }
-    assert coff_only.is_coff() && !coff_only.is_windows()
+    assert !coff_only.is_windows()
     let windows_only = TargetProfile { obj_format: .Elf, ..win }
-    assert windows_only.is_windows() && !windows_only.is_coff()
+    assert windows_only.is_windows()
 }
 
 test "each OS accepts its default C environment and no other, except musl on Linux" {
-    let envs: [ParsedEnv; 6] = [.Darwin, .Gnu, .Msvc, .Wasm, .Musl, .Android]
+    let envs: [ParsedEnv; 8] = [.Darwin, .Gnu, .Msvc, .Wasm, .Musl, .Android, .Eabi, .Eabihf]
     for p in TARGET_PROFILES {
         for env in envs {
             let musl_linux = p.os is .Linux && env is .Musl
@@ -207,53 +204,53 @@ test "the ten Apple arm64 rows share Darwin facts and state SDK, triple and floo
         let p = target_profile(targets[i])
         assert p.arch == TargetArch.Aarch64 && p.ptr_width == PtrWidth.B64
         assert p.c_abi == CAbi.Aapcs64 && p.obj_format == ObjFormat.MachO
-        assert p.errno == ErrnoKind.DarwinError && p.endian == Endian.Little
+        assert p.endian == Endian.Little
         assert p.os_tag() == 1u8 && p.is_darwin()
         assert p.is_apple_app() == (i != 0u64)
-        assert p.is_apple_arm64() && target_is_apple_arm64(targets[i]) && target_is_arm64(targets[i])
+        assert p.is_apple_arm64() && target_is_arm64(targets[i])
         assert p.spelling() == spellings[i]
         assert p.triple() == triples[i]
         assert target_from_name_or_triple(spellings[i]) == .Some(TargetSpec.from_llvm(targets[i]))
         assert target_from_triple(triples[i]) == Option.Some(targets[i])
         assert shard_layout(targets[i]) == shard_layout(LlvmTarget.Aarch64MacOs)
         assert apple_link_triple(targets[i]) == (if i == 0u64 { "arm64-apple-macosx15.0" } else { triples[i] })
-        assert apple_sdk(p.os) is Option.Some(sdk) && sdk.name().len > 0u64
-        assert apple_os_is_app(p.os) == (i != 0u64)
+        assert target_system(p.target).apple_sdk is Option.Some(sdk) && sdk.name().len > 0u64
+        assert p.is_apple_app() == (i != 0u64)
         // macOS, Mac Catalyst and every simulator slice run on an Apple Silicon Mac.
-        assert apple_os_runs_on_mac(p.os) == (i == 0u64 || i == 2u64 || i == 3u64 || i == 5u64 || i == 7u64 || i == 9u64)
+        assert target_system(p.target).runs_on_mac == (i == 0u64 || i == 2u64 || i == 3u64 || i == 5u64 || i == 7u64 || i == 9u64)
         for j in (i + 1)..10 {
             let q = target_profile(targets[j])
             assert p.os != q.os && p.spelling() != q.spelling() && p.triple() != q.triple()
-            assert apple_sdk(p.os) != apple_sdk(q.os)
+            assert target_system(p.target).apple_sdk != target_system(q.target).apple_sdk
         }
     }
 
     let mac = target_profile(LlvmTarget.Aarch64MacOs)
     assert apple_link_triple(LlvmTarget.Aarch64MacOs) == "arm64-apple-macosx15.0"
-    assert (apple_sdk(mac.os) ?? AppleSdk.WatchSimulator) is AppleSdk.MacOsx
-    assert (apple_sdk(TargetOsKind.MacOs) ?? AppleSdk.WatchSimulator).name() == "macosx"
+    assert (target_system(mac.target).apple_sdk ?? AppleSdk.WatchSimulator) is AppleSdk.MacOsx
+    assert (SYSTEM_MACOS.apple_sdk ?? AppleSdk.WatchSimulator).name() == "macosx"
     assert apple_link_triple(LlvmTarget.X86_64MacOs) == "x86_64-apple-macosx15.0"
 
     let ios = target_profile(LlvmTarget.Aarch64Ios)
-    assert (apple_sdk(ios.os) ?? AppleSdk.MacOsx) is AppleSdk.IphoneOs
-    assert (apple_sdk(ios.os) ?? AppleSdk.MacOsx).name() == "iphoneos"
-    assert (apple_sdk(ios.os) ?? AppleSdk.MacOsx).env_override() == "BLOOD_IOS_SDK"
+    assert (target_system(ios.target).apple_sdk ?? AppleSdk.MacOsx) is AppleSdk.IphoneOs
+    assert (target_system(ios.target).apple_sdk ?? AppleSdk.MacOsx).name() == "iphoneos"
+    assert (target_system(ios.target).apple_sdk ?? AppleSdk.MacOsx).env_override() == "BLOOD_IOS_SDK"
 
     let catalyst = target_profile(LlvmTarget.Aarch64MacCatalyst)
-    assert (apple_sdk(catalyst.os) ?? AppleSdk.MacOsx) is AppleSdk.MacCatalyst
-    assert (apple_sdk(catalyst.os) ?? AppleSdk.MacOsx).name() == "macosx"
-    assert (apple_sdk(catalyst.os) ?? AppleSdk.MacOsx).env_override() == "BLOOD_MACCATALYST_SDK"
+    assert (target_system(catalyst.target).apple_sdk ?? AppleSdk.MacOsx) is AppleSdk.MacCatalyst
+    assert (target_system(catalyst.target).apple_sdk ?? AppleSdk.MacOsx).name() == "macosx"
+    assert (target_system(catalyst.target).apple_sdk ?? AppleSdk.MacOsx).env_override() == "BLOOD_MACCATALYST_SDK"
 
     let watch = target_profile(LlvmTarget.Aarch64Watchos)
     let watch_sim = target_profile(LlvmTarget.Aarch64WatchosSimulator)
-    assert (apple_sdk(watch.os) ?? AppleSdk.MacOsx) is AppleSdk.WatchOs
-    assert (apple_sdk(watch.os) ?? AppleSdk.MacOsx).name() == "watchos"
-    assert (apple_sdk(watch_sim.os) ?? AppleSdk.MacOsx) is AppleSdk.WatchSimulator
-    assert (apple_sdk(watch_sim.os) ?? AppleSdk.MacOsx).name() == "watchsimulator"
-    assert watch.triple() == "arm64-apple-watchos26.0" && !apple_os_runs_on_mac(watch.os)
+    assert (target_system(watch.target).apple_sdk ?? AppleSdk.MacOsx) is AppleSdk.WatchOs
+    assert (target_system(watch.target).apple_sdk ?? AppleSdk.MacOsx).name() == "watchos"
+    assert (target_system(watch_sim.target).apple_sdk ?? AppleSdk.MacOsx) is AppleSdk.WatchSimulator
+    assert (target_system(watch_sim.target).apple_sdk ?? AppleSdk.MacOsx).name() == "watchsimulator"
+    assert watch.triple() == "arm64-apple-watchos26.0" && !target_system(watch.target).runs_on_mac
     assert watch_sim.triple() == "arm64-apple-watchos10.4-simulator"
-    assert apple_os_runs_on_mac(watch_sim.os)
-    assert apple_sdk(TargetOsKind.Linux) is Option.None
+    assert target_system(watch_sim.target).runs_on_mac
+    assert SYSTEM_LINUX_GNU.apple_sdk is Option.None
 }
 
 test "an Apple triple below its destination floor is refused, never raised" {

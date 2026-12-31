@@ -39,7 +39,7 @@ priv fn po_base(seed: u64) -> BirModule {
 priv fn po_has_memset_decl(m: BirModule, op: BirOp) -> bool fails { BodyGap } {
     let memo = emit_memo_for(m, .X86_64Linux)
     let set: Vec<EmitRow> = []
-    collect_op_decls_isa(m, .X86_64Linux, .Generic, false, TargetCpuAttrs {}, op, mut memo, mut set)?
+    collect_op_decls(m, CpuBuild { target: .X86_64Linux, attrs: TargetCpuAttrs {} }, op, mut memo, mut set)?
     for r in set { if r.key == "@llvm.memset.p0.i64" { return true } }
     false
 }

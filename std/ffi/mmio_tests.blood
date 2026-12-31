@@ -1,0 +1,20 @@
+namespace std.ffi.mmio;
+
+test "a field's value moves to its bits and back" {
+    let drive = Field.bits(8, 10)
+    assert drive.of(5) == 0x500
+    assert drive.get(0xFFFF_F5FF) == 5
+    assert drive.replace(0xFFFF_FFFF, 2) == 0xFFFF_FAFF
+}
+
+test "a field can be the top bit or the whole register" {
+    assert Field.bits(31, 31).of(1) == 0x8000_0000
+    assert Field.bits(0, 31).of(0xFFFF_FFFF) == 0xFFFF_FFFF
+    assert Field.bits(0, 31).replace(0xFFFF_FFFF, 7) == 7
+}
+
+test "a register keeps the address it was made with" {
+    assert Register.at(0x5000_0504).addr() == 0x5000_0504
+    assert ReadOnly.at(0x1000_0100).addr() == 0x1000_0100
+    assert WriteOnly.at(0x4000_1000).addr() == 0x4000_1000
+}

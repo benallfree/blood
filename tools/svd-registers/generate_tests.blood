@@ -1,0 +1,64 @@
+namespace svd_registers
+
+priv const HEAD: str = "<?xml version=\"1.0\"?><device><vendor>Maker</vendor><name>chip</name><peripherals><peripheral><name>PORT0</name><description>A  port</description><baseAddress>0x40001000</baseAddress><groupName>PORT</groupName><interrupt><name>PORT0</name><value>7</value></interrupt><registers>"
+priv const TAIL: str = "</registers></peripheral><peripheral derivedFrom=\"PORT0\"><name>PORT1</name><baseAddress>0x40002000</baseAddress></peripheral></peripherals></device>"
+
+priv fn output(registers: str) -> str fails { BadSvd } {
+    let files = generate("$HEAD$registers$TAIL", "chip")?
+    assert files.len() == 1 && files[0].path == "port.blood"
+    files[0].text.clone()
+}
+
+priv fn refusal(registers: str) -> str {
+    try { let _ = output(registers)?; "" } catch { BadSvd { why } => why }
+}
+
+test "each device of a kind becomes a constant" {
+    let out = output("")?
+    assert out.contains("namespace chip.port\n")
+    assert out.contains("/// A port.\npub const PORT0: Port = Port { base: 0x4000_1000 }\n")
+    assert out.contains("pub const PORT0_IRQ: u32 = 7\n")
+    assert out.contains("pub const PORT1: Port = Port { base: 0x4000_2000 }\n")
+}
+
+test "access decides the register's type" {
+    let out = output("<register><name>IN</name><addressOffset>0x10</addressOffset><access>read-only</access></register><register><name>GO</name><addressOffset>0x14</addressOffset><access>write-only</access></register>")?
+    assert out.contains("pub fn Port.in_(d: Port) -> std.ffi.mmio.ReadOnly {\n    std.ffi.mmio.ReadOnly.at(d.base + 0x010)\n}\n")
+    assert out.contains("pub fn Port.go(d: Port) -> std.ffi.mmio.WriteOnly {\n")
+}
+
+test "a repeated group takes an index, and so does a repeated register in it" {
+    let out = output("<cluster><name>CH[%s]</name><dim>4</dim><dimIncrement>0x20</dimIncrement><addressOffset>0x100</addressOffset><register><name>CC[%s]</name><dim>2</dim><dimIncrement>4</dimIncrement><addressOffset>8</addressOffset></register></cluster>")?
+    assert out.contains("pub fn Port.ch_cc(d: Port, group: u64, n: u64) -> std.ffi.mmio.Register requires group < 4 && n < 2 {\n    std.ffi.mmio.Register.at(d.base + 0x108 + group * 32 + n * 4)\n}\n")
+}
+
+test "a field gets its bits and its named values" {
+    let out = output("<register><name>CNF</name><fields><field><name>PULL</name><description>Pull</description><lsb>2</lsb><msb>3</msb><enumeratedValues><enumeratedValue><name>NoPull</name><value>0</value></enumeratedValue><enumeratedValue><name>Up</name><value>0x3</value></enumeratedValue></enumeratedValues></field></fields></register>")?
+    assert out.contains("/// Pull.\npub const CNF_PULL: std.ffi.mmio.Field = std.ffi.mmio.Field.bits(2, 3)\npub const CNF_PULL_NO_PULL: u32 = 0\npub const CNF_PULL_UP: u32 = 3\n")
+}
+
+test "three or more numbered fields become one function" {
+    let fields = ""
+    for i in 0..4 { fields.push("<field><name>P$i</name><lsb>${i * 8}</lsb><msb>${i * 8 + 1}</msb></field>") }
+    let out = output("<register><name>MAP</name><fields>$fields</fields></register>")?
+    assert out.contains("pub fn map_p(n: u32) -> std.ffi.mmio.Field requires n < 4 {\n    std.ffi.mmio.Field.bits(n * 8, 1 + n * 8)\n}\n")
+    assert !out.contains("MAP_P0")
+}
+
+test "a field with its register's own name isn't doubled" {
+    let out = output("<register><name>RATE</name><fields><field><name>RATE</name><lsb>0</lsb><msb>7</msb><enumeratedValues><enumeratedValue><name>Neg20dBm</name><value>1</value></enumeratedValue></enumeratedValues></field></fields></register>")?
+    assert out.contains("pub const RATE: std.ffi.mmio.Field = std.ffi.mmio.Field.bits(0, 7)\npub const RATE_NEG20DBM: u32 = 1\n")
+}
+
+test "what the maker deprecated is left out" {
+    let out = output("<register><name>OLD</name><description>Deprecated register - Old</description></register><register><name>NEW</name></register>")?
+    assert !out.contains("Port.old") && out.contains("Port.new")
+}
+
+test "what the generator can't write is refused" {
+    assert refusal("<register><name>A</name></register><register><name>A</name></register>") == "Port has two definitions called a"
+    assert refusal("<register><name>A</name><access>writeOnce</access></register>") == "A has access writeOnce"
+    assert refusal("<register><name>A</name><addressOffset>0xZZ</addressOffset></register>") == "addressOffset is 0xZZ"
+    assert refusal("<register><name>\u{e9}</name></register>") == "the name \u{e9} isn't plain ASCII"
+    assert refusal("<register>") != ""
+}

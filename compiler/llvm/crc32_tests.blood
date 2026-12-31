@@ -78,7 +78,7 @@ test "clang lowers Crc32Ieee across x86-64, aarch64, windows, and wasm32" {
 
         // x86-64 Linux: CPUID-guarded pclmulqdq reusing #3, no #4.
         let u_x64 = ir_probe_unit(crc32_probe_wire("x86_64-unknown-linux-gnu"), [])?
-        u_x64.simd_isa = SimdIsa.X86Avx2
+        u_x64.cpu_level = X64Level.Avx2.level()
         let ir_x64 = emit_fn_unit(u_x64)?
         assert ir_x64.contains("@__blood_has_pclmul")
         assert ir_x64.contains("attributes #3 = { nounwind \"target-features\"=\"+pclmul\" }")
@@ -92,7 +92,7 @@ test "clang lowers Crc32Ieee across x86-64, aarch64, windows, and wasm32" {
 
         // Coexistence with BirBinOp.Clmul deduplicates #3, @__blood_has_pclmul, and @__blood_cpuid_pclmul.
         let u_both = ir_probe_unit(crc32_with_clmul_wire("x86_64-unknown-linux-gnu"), [])?
-        u_both.simd_isa = SimdIsa.X86Avx2
+        u_both.cpu_level = X64Level.Avx2.level()
         let ir_both = emit_fn_unit(u_both)?
         assert std.text.count(ir_both, "attributes #3 =") == 1
         assert std.text.count(ir_both, "define internal fastcc i1 @__blood_has_pclmul()") == 1
@@ -102,7 +102,7 @@ test "clang lowers Crc32Ieee across x86-64, aarch64, windows, and wasm32" {
 
         // Generic x86-64 (no -mpclmul, no -mssse3): PCLMUL isolated in #3, portable i128 tail shift.
         let u_gen = ir_probe_unit(crc32_probe_wire("x86_64-unknown-linux-gnu"), [])?
-        u_gen.simd_isa = SimdIsa.Generic
+        u_gen.cpu_level = BASELINE_LEVEL
         let ir_gen = emit_fn_unit(u_gen)?
         assert !ir_gen.contains("pshuf.b") && !ir_gen.contains("@__blood_crc32_shuf")
         let asm_gen = simd_compile_asm(cc, "crc32_gen_x64", "x86_64-unknown-linux-gnu", ["-O3", "-march=x86-64"], ir_gen.clone())?
@@ -112,7 +112,7 @@ test "clang lowers Crc32Ieee across x86-64, aarch64, windows, and wasm32" {
 
         // Apple Silicon arm64: direct pmull64 under NeonCrypto (no runtime probe).
         let u_mac = ir_probe_unit(crc32_probe_wire("aarch64-apple-darwin"), [])?
-        u_mac.simd_isa = SimdIsa.NeonCrypto
+        u_mac.cpu_level = Arm64Level.NeonCrypto.level()
         let ir_mac = emit_fn_unit(u_mac)?
         assert !ir_mac.contains("getauxval")
         assert ir_mac.contains("declare <16 x i8> @llvm.aarch64.neon.tbl1.v16i8")
@@ -122,7 +122,7 @@ test "clang lowers Crc32Ieee across x86-64, aarch64, windows, and wasm32" {
         assert std.text.count(asm_mac, "pmull") >= 64
         let asm_mac_sw = {
             let u_sw = ir_probe_unit(crc32_probe_wire("aarch64-apple-darwin"), [])?
-            u_sw.simd_isa = SimdIsa.Neon
+            u_sw.cpu_level = Arm64Level.Neon.level()
             let ir_sw = emit_fn_unit(u_sw)?
             assert ir_sw.contains("@__blood_crc32_ieee_sw") && !ir_sw.contains("pmull64")
             simd_compile_asm(cc, "crc32_mac_sw", "aarch64-apple-darwin", ["-O3"], ir_sw)?
@@ -131,7 +131,7 @@ test "clang lowers Crc32Ieee across x86-64, aarch64, windows, and wasm32" {
 
         // Coexistence with BirBinOp.Clmul on Apple Silicon arm64 deduplicates #3 and pmull64 decl.
         let u_both_mac = ir_probe_unit(crc32_with_clmul_wire("aarch64-apple-darwin"), [])?
-        u_both_mac.simd_isa = SimdIsa.NeonCrypto
+        u_both_mac.cpu_level = Arm64Level.NeonCrypto.level()
         let ir_both_mac = emit_fn_unit(u_both_mac)?
         assert std.text.count(ir_both_mac, "attributes #3 =") == 1
         assert std.text.count(ir_both_mac, "declare <16 x i8> @llvm.aarch64.neon.pmull64") == 1
@@ -140,7 +140,7 @@ test "clang lowers Crc32Ieee across x86-64, aarch64, windows, and wasm32" {
 
         // AArch64 Linux without NeonCrypto: getauxval(AT_HWCAP) HWCAP_PMULL dispatch.
         let u_al = ir_probe_unit(crc32_probe_wire("aarch64-unknown-linux-gnu"), [])?
-        u_al.simd_isa = SimdIsa.Neon
+        u_al.cpu_level = Arm64Level.Neon.level()
         let ir_al = emit_fn_unit(u_al)?
         assert ir_al.contains("@getauxval")
         assert ir_al.contains("@__blood_hwcap_pmull")
@@ -148,7 +148,7 @@ test "clang lowers Crc32Ieee across x86-64, aarch64, windows, and wasm32" {
 
         // AArch64 Windows without NeonCrypto: IsProcessorFeaturePresent(30) dispatch.
         let u_aw = ir_probe_unit(crc32_probe_wire("aarch64-pc-windows-msvc"), [])?
-        u_aw.simd_isa = SimdIsa.Neon
+        u_aw.cpu_level = Arm64Level.Neon.level()
         let ir_aw = emit_fn_unit(u_aw)?
         assert ir_aw.contains("@IsProcessorFeaturePresent")
         assert ir_aw.contains("@__blood_win_pmull")
@@ -156,13 +156,13 @@ test "clang lowers Crc32Ieee across x86-64, aarch64, windows, and wasm32" {
 
         // x86-64 Windows MSVC: valid COFF lowering.
         let u_xw = ir_probe_unit(crc32_probe_wire("x86_64-pc-windows-msvc"), [])?
-        u_xw.simd_isa = SimdIsa.X86Avx2
+        u_xw.cpu_level = X64Level.Avx2.level()
         let ir_xw = emit_fn_unit(u_xw)?
         let _ = simd_compile_asm(cc, "crc32_xw", "x86_64-pc-windows-msvc", ["-O3", "-march=x86-64-v3"], ir_xw)?
 
         // Wasm32: pure software fallback with i32 GEP, no #3/#4.
         let u_w = ir_probe_unit(crc32_probe_wire("wasm32-unknown-unknown"), [])?
-        u_w.simd_isa = SimdIsa.WasmSimd128
+        u_w.cpu_level = Wasm32Level.Simd128.level()
         let ir_w = emit_fn_unit(u_w)?
         assert ir_w.contains("@__blood_crc32_ieee_sw")
         assert !ir_w.contains("attributes #3")
@@ -184,12 +184,12 @@ test "Crc32Ieee emitted folding matches bitwise reference on host across all tie
         let arm_linux = std.os.linux() && (std.os.host_cpu() is std.os.CpuArch.Aarch64)
         if !x86_host && !arm_mac && !arm_linux { return }
         let triple: str = if x86_host { "x86_64-unknown-linux-gnu" } else if arm_mac { "aarch64-apple-darwin" } else { "aarch64-unknown-linux-gnu" }
-        let isas: Vec<SimdIsa> = if x86_host {
-            [SimdIsa.Generic, SimdIsa.X86Avx2]
+        let isas: Vec<CpuLevel> = if x86_host {
+            [BASELINE_LEVEL, X64Level.Avx2.level()]
         } else if arm_mac {
-            [SimdIsa.NeonCrypto]
+            [Arm64Level.NeonCrypto.level()]
         } else {
-            [SimdIsa.Neon]
+            [Arm64Level.Neon.level()]
         }
         let dir = std.os.temp_dir("/tmp", "blood-crc32-run")?
         defer { let _ = try { std.os.remove_all(dir)?; true } catch { std.os.Errno { .. } => false } }
@@ -197,9 +197,9 @@ test "Crc32Ieee emitted folding matches bitwise reference on host across all tie
         let callee: str = if arm_mac { "@__blood_crc32_ieee_arm" } else { "@__blood_crc32_ieee_dispatch" }
         for vi in 0u64..isas.len() {
             let isa = isas[vi]
-            let need_avx2 = x86_host && (isa is SimdIsa.X86Avx2)
+            let need_avx2 = x86_host && (isa == X64Level.Avx2.level())
             let u_hw = ir_probe_unit(crc32_probe_wire(triple), [])?
-            u_hw.simd_isa = isa
+            u_hw.cpu_level = isa
             let ir_hw = std.text.replace(emit_fn_unit(u_hw)?, " = external hidden constant i8", " = internal constant i8 0")
             ir_hw.push("\ndefine i32 @c_crc32_hw(i32 %c, ptr %p, i64 %l) nounwind {\nentry:\n  %r = call fastcc i32 ${callee}(i32 %c, ptr %p, i64 %l)\n  ret i32 %r\n}\n")
             ir_hw.push("define i32 @c_crc32_sw(i32 %c, ptr %p, i64 %l) nounwind {\nentry:\n  %i = xor i32 %c, -1\n  %r = call fastcc i32 @__blood_crc32_ieee_sw_raw(i32 %i, ptr %p, i64 %l)\n  %o = xor i32 %r, -1\n  ret i32 %o\n}\n")
@@ -231,7 +231,7 @@ test "Crc32Ieee emitted folding matches bitwise reference on host across all tie
 test "crc32 honours disabled CPU crypto and SIMD features" {
     for f in ["-pclmul", "+nopclmul", "+pclmul,-pclmul", "-crypto", "+nocrypto", "+crypto,-crypto", "-sse", "-sse2", "-sse,+sse", "-sse,+sse2", "-sse2,+sse2", "-sse2,+sse4.1", "+general-regs-only,+sse2"] {
         let u = ir_probe_unit(crc32_probe_wire("x86_64-unknown-linux-gnu"), [])?
-        u.simd_isa = .X86Avx2
+        u.cpu_level = X64Level.Avx2.level()
         u.target_attrs = TargetCpuAttrs { cpu: "", features: f.clone() }
         let ir = emit_fn_unit(u)?
         assert ir.contains("call fastcc i32 @__blood_crc32_ieee_sw(")
@@ -239,22 +239,22 @@ test "crc32 honours disabled CPU crypto and SIMD features" {
     }
     for (f, want_pshuf) in [("-ssse3", false), ("-sse3", false), ("+ssse3,-ssse3", false), ("-ssse3,+ssse3", true), ("-pclmul,+pclmul", true), ("-crypto,+crypto", true)] {
         let u = ir_probe_unit(crc32_probe_wire("x86_64-unknown-linux-gnu"), [])?
-        u.simd_isa = .X86Avx2
+        u.cpu_level = X64Level.Avx2.level()
         u.target_attrs = TargetCpuAttrs { cpu: "", features: f.clone() }
         let ir = emit_fn_unit(u)?
         assert ir.contains("@__blood_crc32_ieee_x86") && ir.contains("pshuf.b") == want_pshuf && ir.contains("@__blood_crc32_shuf") == want_pshuf
     }
     for keep in ["+v9a,+aes,+sve-aes", "+v9a,+aes,+sve2-aes", "-crypto,-aes,-sha2,-sha3,-sm4,+crypto", "-pmull,+pmull", "-aes,+aes"] {
         let u = ir_probe_unit(crc32_probe_wire("aarch64-unknown-linux-gnu"), [])?
-        u.simd_isa = .NeonCrypto
+        u.cpu_level = Arm64Level.NeonCrypto.level()
         u.target_attrs = TargetCpuAttrs { cpu: "", features: keep.clone() }
         let ir = emit_fn_unit(u)?
         assert ir.contains("@__blood_crc32_ieee_arm") && ir.contains("attributes #3")
     }
     for f in ["-aes", "+noaes", "+aes,-aes", "+v9a,+sve2-aes,-aes", "+v9a -aes", "-pmull", "+nopmull", "-crypto", "+nocrypto", "+crypto,-crypto", "-neon", "+nosimd", "-fp-armv8", "+nofp"] {
-        for (triple, isa) in [("aarch64-apple-darwin", SimdIsa.NeonCrypto), ("aarch64-unknown-linux-gnu", .Neon), ("aarch64-pc-windows-msvc", .Neon), ("aarch64-pc-windows-msvc", .NeonCrypto)] {
+        for (triple, isa) in [("aarch64-apple-darwin", Arm64Level.NeonCrypto.level()), ("aarch64-unknown-linux-gnu", Arm64Level.Neon.level()), ("aarch64-pc-windows-msvc", Arm64Level.Neon.level()), ("aarch64-pc-windows-msvc", Arm64Level.NeonCrypto.level())] {
             let u = ir_probe_unit(crc32_probe_wire(triple), [])?
-            u.simd_isa = isa
+            u.cpu_level = isa
             u.target_attrs = TargetCpuAttrs { cpu: "", features: f.clone() }
             let ir = emit_fn_unit(u)?
             assert ir.contains("call fastcc i32 @__blood_crc32_ieee_sw(")
@@ -265,7 +265,7 @@ test "crc32 honours disabled CPU crypto and SIMD features" {
         let cc = ir_judge_cc()
         assert cc != ""
         let u = ir_probe_unit(crc32_probe_wire("x86_64-unknown-linux-gnu"), [])?
-        u.simd_isa = .X86Avx2
+        u.cpu_level = X64Level.Avx2.level()
         u.target_attrs = TargetCpuAttrs { cpu: "x86-64", features: "-x87,-mmx,-sse,-sse2,-sse3,-ssse3,-sse4.1,-sse4.2,-avx,-avx2,-pclmul" }
         let asm = simd_compile_asm(cc, "crc32_nosse", "x86_64-unknown-linux-gnu", ["-O2"], emit_fn_unit(u)?)?
         assert !asm.contains("%xmm") && !asm.contains("%ymm") && !asm.contains("pclmul") && !asm.contains("cpuid")

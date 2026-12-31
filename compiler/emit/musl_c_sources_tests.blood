@@ -891,7 +891,7 @@ test "musl c_sources compile via link_inputs_native and link_package_with_proof 
         // 7. Glibc control: physical host Linux GNU target keeps host headers untouched even when
         //    `BLOOD_MUSL_SYSROOT` is set (ignores `BLOOD_NATIVE_TARGET` overrides).
         let host_t = blood.drive_core.physical_host_target()
-        if host_t.is_linux() && host_t.env() is .Gnu
+        if (host_t.system().os is .Linux) && host_t.spec.env() is .Gnu
             && blood.drive_core.link_path_exists("/usr/include/features.h")
             && !blood.drive_core.link_path_exists("/usr/include/bits/alltypes.h") {
             let gnu_src = "$dir/gnu_pkg/gnu_check.c"

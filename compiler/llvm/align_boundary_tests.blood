@@ -279,7 +279,7 @@ test "clang-23 compiles aligned const and empty-slice globals up to each object 
         for i in 0u64..triples.len {
             let triple = triples[i]
             let prof = target_profile(ab_target_for_triple(triple))
-            let is_win = prof.is_coff()
+            let is_win = prof.obj_format is .Coff
             let is_elf = prof.obj_format is .Elf
             let use_comdat = is_elf || is_win
             let aligns: [u64] = if is_win { coff_aligns[..] } else { wide_aligns[..] }
@@ -513,4 +513,78 @@ test "runtime stack, const globals, empty slices, Vec, Box, and Shared preserve 
     let r4096 = AbRec4096.Cons { head: AbS4096 { x: 23u64 }, tail: AbRec4096.Nil }
     assert match r128 { AbRec128.Cons { head, .. } => head.x == 17u64, AbRec128.Nil => false }
     assert match r4096 { AbRec4096.Cons { head, .. } => head.x == 23u64, AbRec4096.Nil => false }
+}
+
+/// Every shape whose storage Blood aligns to 16 (and two at 8 and 32), spelled for `triple`'s own
+/// memo: one `@f$n` global per size, alignment and member offset, holding LLVM's answer, and the
+/// value [[compiler.type_layout]] or [[compiler.LayoutPlan]] gives for the same thing.
+priv fn ab_vec16_ir(triple: str, clang_triple: str) -> (str, Vec<u64>) needs { std.test.Asserts } {
+    let target = ab_target_for_triple(triple)
+    let m = ab_base_module()
+    m.types.push(ty_scalar(.U32))
+    m.types.push(.Simd { lane: .U8, width: 16 })
+    m.types.push(.Simd { lane: .U32, width: 8 })
+    m.types.push(.Simd { lane: .U16, width: 4 })
+    m.types.push(.Tuple { items: [0, 3, 0] })
+    m.types.push(.Array { elem: 6, len: 3 })
+    let mixed: Vec<BirField> = [BirField { name: "a", ty: 0, align: 0 }, BirField { name: "v", ty: 3, align: 0 }, BirField { name: "b", ty: 2, align: 0 }]
+    let one: Vec<BirField> = [BirField { name: "x", ty: 1, align: 0 }]
+    let (in_order, _) = ab_add_struct(mut m, mixed.clone(), .C { nopad: false }, 0)
+    let (raised, _) = ab_add_struct(mut m, one.clone(), .Default, 16)
+    let (union_ty, _) = ab_add_struct(mut m, one.clone(), .Union, 16)
+    let (payload, _) = ab_add_enum(mut m, [variant("Dot", [BirField { name: "d", ty: 0, align: 0 }], no_ranges()), variant("Big", mixed, no_ranges())], 0)
+    let (raised_enum, _) = ab_add_enum(mut m, [variant("One", one, no_ranges()), variant("Two", [], no_ranges())], 16)
+    let memo = unit_emit_memo_for(m, target, empty_emit_syms("ab"))
+    let ir = "target datalayout = \"${shard_layout(target)}\"\ntarget triple = \"$clang_triple\"\n"
+    emit_struct_typedefs(mut ir, m, mut memo)
+    emit_enum_typedefs(mut ir, m, mut memo)
+    let want: Vec<u64> = []
+    for ty in [3u32, 4, 5, 6, 7, in_order, raised, union_ty, payload, raised_enum] {
+        let sa = type_size_align(m, mut memo.abi, ty)
+        let name = llvm_ty(m, mut memo, ty)
+        ir.push("@f${want.len()} = global i32 ptrtoint (ptr getelementptr ($name, ptr null, i32 1) to i32)\n")
+        want.push(sa.size)
+        ir.push("@f${want.len()} = global i32 ptrtoint (ptr getelementptr ({ i8, $name }, ptr null, i32 0, i32 1) to i32)\n")
+        want.push(sa.align)
+    }
+    let plan = tuple_plan(m, mut memo.abi, 6)
+    assert plan is .Some(_)
+    if plan is .Some(p) {
+        let name = llvm_ty(m, mut memo, 6)
+        let slot = 0u64
+        for pos in 0..p.offsets.len() {
+            if p.pads.len() > 0 && p.pads[pos] > 0 { slot += 1 }
+            let src = if p.order.len() > 0 { p.order[pos] } else { pos }
+            if p.offsets[src] > 0 {
+                ir.push("@f${want.len()} = global i32 ptrtoint (ptr getelementptr ($name, ptr null, i32 0, i32 $slot) to i32)\n")
+                want.push(p.offsets[src])
+            }
+            slot += 1
+        }
+    }
+    (ir, want)
+}
+
+test "clang gives 16-byte-aligned vectors, records and enums the sizes and offsets Blood does" {
+    provide { std.os.Libc } {
+        let cc = ir_judge_cc()
+        assert cc != ""
+        for (triple, clang_triple, word) in [
+            ("thumbv7em-nrf52840-none-eabihf", "thumbv7em-none-unknown-eabihf", ".long"),
+            ("thumbv7em-nrf52810-none-eabi", "thumbv7em-none-unknown-eabi", ".long"),
+            ("x86_64-unknown-linux-gnu", "x86_64-unknown-linux-gnu", ".long"),
+            ("aarch64-apple-darwin", "aarch64-apple-darwin", ".long"),
+            ("wasm32-unknown-unknown", "wasm32-unknown-unknown", ".int32"),
+        ] {
+            let (ir, want) = ab_vec16_ir(triple, clang_triple)
+            assert ir.contains("fp128") == triple.starts_with("thumb")
+            let asm = ab_clang_check(cc, clang_triple, "-O2", true, "ab_vec16", ir)?
+            for i in 0..want.len() {
+                let line = "f$i:\n\t$word\t${want[i]}"
+                let ok = asm.contains("$line\n") || asm.contains("$line ")
+                if !ok { std.os.print("$triple: f$i is not ${want[i]}\n$ir\n$asm\n")? }
+                assert ok
+            }
+        }
+    }
 }

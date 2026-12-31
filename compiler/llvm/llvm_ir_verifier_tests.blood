@@ -245,6 +245,15 @@ pub fn ir_probe_rt_args(mut m: BirModule, def: u32, name: str, n: u64) {
     m.functions.push(BirFunctionEntry { def, function: stub })
 }
 
+/// How `clmul_u64` runs: the function that code calls, "in place" or "software".
+pub fn clmul_lowering(target: LlvmTarget, isa: CpuLevel, attrs: TargetCpuAttrs) -> str {
+    match target_clmul(CpuBuild { target, level: isa, attrs }) {
+        .None => "software"
+        .Some(.InPlace { .. }) => "in place"
+        .Some(.Call { routine, .. }) => routine.function.clone()
+    }
+}
+
 /// The probe unit of the wire's def 0, with the runtime helpers its body calls bound as callees.
 pub fn ir_probe_unit(w: BirWire, rts: Vec<str>) -> UnitInput fails { Malformed, BodyGap } {
     fixture_with_runtime(fixture_unit_input(w, 0, StepCount.Off, false)?, w.module, rts)?

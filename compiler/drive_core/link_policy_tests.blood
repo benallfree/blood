@@ -61,9 +61,9 @@ test "drive test_runner: an ELF link keeps lld and --gc-sections, and a Darwin t
 /// ELF version script, `--stack-first` + 1 MiB stack, `--export-if-defined=__wasm_call_ctors`,
 /// and no `--export-dynamic` (`@export` emits `"wasm-export-name"` + `@llvm.used`).
 test "drive test_runner: a wasm32 link names wasm-ld's flags, never the ELF or Darwin ones" {
-    assert link_is_wasm(WASM32_UNKNOWN) && link_is_wasm(WASM32_WASI) && link_is_wasm(Target.parse(" wasm32-wasip1\n")?)
-    assert !link_is_wasm(LINUX_X64) && !link_is_wasm(MACOS_ARM64) && !link_is_wasm(WINDOWS_X64)
-    assert WASM32_WASI.os() is compiler.TargetOsKind.Wasi && !(WASM32_UNKNOWN.os() is compiler.TargetOsKind.Wasi)
+    assert WASM32_UNKNOWN.is_wasm() && WASM32_WASI.is_wasm() && Target.parse(" wasm32-wasip1\n")?.is_wasm()
+    assert !LINUX_X64.is_wasm() && !MACOS_ARM64.is_wasm() && !WINDOWS_X64.is_wasm()
+    assert WASM32_WASI.system().os is compiler.TargetOsKind.Wasi && !(WASM32_UNKNOWN.system().os is compiler.TargetOsKind.Wasi)
     let plan = LinkPlan { objects: ["/o/a.o"], out_path: "out/demo.wasm", kind: LinkKind.CDylib, target: WASM32_UNKNOWN }
     let argv = link_wasm_argv(plan, LinkInputs {}, "out/demo.rsp", "out/demo.tmp")
     assert argv[0] == "--rsp-quoting=posix" && argv[1] == "@out/demo.rsp" && argv.contains("-o") && argv.contains("out/demo.tmp")
@@ -611,7 +611,7 @@ test "a non-Clang driver links with no LTO or PGO switch on any platform, and ke
     assert link_knobs_for_driver(LinkKnobs { lto: LtoMode.Thin, pgo: PgoMode.Generate { dir: "" } }, false).pgo is PgoMode.Off
     for target in [LINUX_X64, MACOS_ARM64, WINDOWS_X64] {
         let plan = LinkPlan { objects: ["/o/a.o"], out_path: "out/app", purpose: EmitPurpose.Release, target, thinlto_cache_dir: Option.Some("/objs/thinlto/abc123") }
-        let lld: LinkLld = if link_is_apple(target) || target.is_windows() { LinkLld.Absent } else { LinkLld.Versioned { ver: 23 } }
+        let lld: LinkLld = if target.is_apple() || target.is_windows() { LinkLld.Absent } else { LinkLld.Versioned { ver: 23 } }
         let argv = link_argv(LinkPlan { knobs: link_knobs_for_driver(knobs, false), ..plan.clone() }, LinkInputs {}, "r.rsp", "r.tmp", lld.clone())
         for a in argv { assert !a.starts_with("-flto") && !a.starts_with("-fprofile-") && !a.contains("thinlto") && !a.contains("cache_path_lto") && !a.contains("lldltocache") }
         let cargv = link_argv(LinkPlan { knobs: link_knobs_for_driver(knobs, true), ..plan }, LinkInputs {}, "r.rsp", "r.tmp", lld)

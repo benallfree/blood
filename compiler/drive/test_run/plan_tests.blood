@@ -2704,23 +2704,23 @@ test "K2 listing, timed search and default completion are not interchangeable" {
 
 test "K2 BLOOD_DEV_BACKEND typo refuses instead of silently compiling with LLVM" {
     let typo = k2_direct_step(K2DirectInputs { auto: .Invalid("x86_64") })
-    assert typo is .Err(why) && why == blood.emit.dev_unknown_backend_text("x86_64")
+    assert typo is .Err(why) && why == blood.emit.dev_unknown_generator_text("x86_64")
     // A typo is refused even when no direct route was going to be attempted.
     assert k2_direct_step(K2DirectInputs { engine: .Vm, direct: false, system_disk: false, eligible: false, auto: .Invalid("x86_64") }) is .Err(_)
 }
 
 test "K2 only an attempted direct route declines; non-direct lanes fall back cleanly" {
     // Eligible native lanes with a direct backend assemble directly.
-    assert k2_direct_step(K2DirectInputs { auto: .Direct(.X64) }) is .Ok(.Assemble(.X64))
-    assert k2_direct_step(K2DirectInputs { auto: .Direct(.Arm64) }) is .Ok(.Assemble(.Arm64))
+    assert k2_direct_step(K2DirectInputs { auto: .Own(.X86_64Linux) }) is .Ok(.Assemble(.X86_64Linux))
+    assert k2_direct_step(K2DirectInputs { auto: .Own(.Aarch64MacOs) }) is .Ok(.Assemble(.Aarch64MacOs))
     // VM-first and VM-Gap cutover starts, --replay, --fuzz, --trace, non-system Disk,
     // Release/Guarded and ineligible cases were never attempted: never claim a decline.
-    assert k2_direct_step(K2DirectInputs { engine: .Vm, auto: .Direct(.X64), jit: true }) is .Ok(.NotAttempted)
-    assert k2_direct_step(K2DirectInputs { direct: false, auto: .Direct(.X64), strict: true, jit: true }) is .Ok(.NotAttempted)
-    assert k2_direct_step(K2DirectInputs { system_disk: false, auto: .Direct(.X64), strict: true, jit: true }) is .Ok(.NotAttempted)
-    assert k2_direct_step(K2DirectInputs { eligible: false, auto: .Direct(.X64), strict: true, jit: true }) is .Ok(.NotAttempted)
-    assert k2_direct_step(K2DirectInputs { engine: .Release, auto: .Direct(.X64), strict: true, jit: true }) is .Ok(.NotAttempted)
-    assert k2_direct_step(K2DirectInputs { engine: .Guarded, auto: .Direct(.X64), strict: true, jit: true }) is .Ok(.NotAttempted)
+    assert k2_direct_step(K2DirectInputs { engine: .Vm, auto: .Own(.X86_64Linux), jit: true }) is .Ok(.NotAttempted)
+    assert k2_direct_step(K2DirectInputs { direct: false, auto: .Own(.X86_64Linux), strict: true, jit: true }) is .Ok(.NotAttempted)
+    assert k2_direct_step(K2DirectInputs { system_disk: false, auto: .Own(.X86_64Linux), strict: true, jit: true }) is .Ok(.NotAttempted)
+    assert k2_direct_step(K2DirectInputs { eligible: false, auto: .Own(.X86_64Linux), strict: true, jit: true }) is .Ok(.NotAttempted)
+    assert k2_direct_step(K2DirectInputs { engine: .Release, auto: .Own(.X86_64Linux), strict: true, jit: true }) is .Ok(.NotAttempted)
+    assert k2_direct_step(K2DirectInputs { engine: .Guarded, auto: .Own(.X86_64Linux), strict: true, jit: true }) is .Ok(.NotAttempted)
     // An explicit LLVM choice or a host with no direct backend under a non-strict policy
     // simply stays on the LLVM child.
     assert k2_direct_step(K2DirectInputs { auto: .Llvm }) is .Ok(.NotAttempted)
@@ -2730,9 +2730,9 @@ test "K2 only an attempted direct route declines; non-direct lanes fall back cle
     assert k2_direct_step(K2DirectInputs { auto: .Llvm, jit: true }) == .Ok(.Declined(want))
     // A host with no direct backend and an explicit JIT-off x64 both select LLVM; a
     // strict or JIT request against them declines instead of falling back.
-    let no_host = blood.emit.dev_test_auto_backend_pick(blood.emit.AutoDevInputs {})
+    let no_host = blood.emit.dev_test_auto_generator_pick(blood.emit.AutoDevInputs {})
     assert k2_direct_step(K2DirectInputs { auto: no_host, jit: true }) is .Ok(.Declined(_))
-    let jit_off_x64 = blood.emit.dev_test_auto_backend_pick(blood.emit.AutoDevInputs { raw_backend: "x64", jit_off: true, direct_host: .Some(.X64) })
+    let jit_off_x64 = blood.emit.dev_test_auto_generator_pick(blood.emit.AutoDevInputs { raw: "x64", jit_off: true, by_default: .Some(.X86_64Linux) })
     assert k2_direct_step(K2DirectInputs { auto: jit_off_x64, strict: true }) is .Ok(.Declined(_))
 }
 
@@ -2758,7 +2758,7 @@ test "K2 cohort package grouping keys on full selection.roots in canonical linea
         dependency: false, pkg: "app", pkg_home: "home:0:src",
         target: "x86_64-unknown-linux-gnu",
         native: k2_native_cfg_digest(blood.emit.NativeLinkSpec {}),
-        lane: .Direct(.X64),
+        lane: .Direct(.X86_64Linux),
     }
     let with_lib = blood.emit.NativeLinkSpec { inputs: blood.drive_core.LinkInputs { libs: ["z"] } }
     assert base.digest() != (K2CohortKey { pkg: "other", ..base.clone() }).digest()
@@ -2790,7 +2790,7 @@ test "K2 cohort package grouping keys on full selection.roots in canonical linea
     assert base.digest() != (K2CohortKey { target: "aarch64-apple-darwin", ..base.clone() }).digest()
     assert base.digest() != (K2CohortKey { native: k2_native_cfg_digest(with_lib), ..base.clone() }).digest()
     assert base.digest() != (K2CohortKey { dependency: true, ..base.clone() }).digest()
-    assert base.digest() != (K2CohortKey { lane: .Direct(.Arm64), ..base.clone() }).digest()
+    assert base.digest() != (K2CohortKey { lane: .Direct(.Aarch64MacOs), ..base.clone() }).digest()
     assert base.digest() != (K2CohortKey { lane: .LlvmTest, ..base.clone() }).digest()
     assert base.digest() != (K2CohortKey { lane: .Release, ..base.clone() }).digest()
     assert base.digest() != (K2CohortKey { lane: .Guarded, ..base.clone() }).digest()
@@ -2829,7 +2829,7 @@ test "K2 cohort: private snapshot path, isolated nested cache dir, and anonymous
         dependency: false, pkg: k2_cohort_pkg_name("", "src/a.blood"), pkg_home: "<none>",
         target: "aarch64-apple-darwin",
         native: k2_native_cfg_digest(blood.emit.NativeLinkSpec {}),
-        lane: .Direct(.Arm64),
+        lane: .Direct(.Aarch64MacOs),
     }
     let other_anon = K2CohortKey { pkg: k2_cohort_pkg_name("", "src/b.blood"), ..base.clone() }
     assert base.digest() != other_anon.digest()
@@ -3258,13 +3258,13 @@ test "K2 batch eligibility accepts Release and Guarded binaries and width honors
         // Direct `.Image` dispatch shares `plain_native_mode` and `k2_cohort_lane`.
         let nat_t = host_batch_test(.Native, .Pure, single, 1)
         assert blood.runner.plain_native_mode(nat_t, pol)
-        assert k2_cohort_lane(nat_t, .Assemble(.X64), pol) is .Some(.Direct(.X64))
-        assert k2_cohort_lane(nat_t, .Assemble(.Arm64), pol) is .Some(.Direct(.Arm64))
+        assert k2_cohort_lane(nat_t, .Assemble(.X86_64Linux), pol) is .Some(.Direct(.X86_64Linux))
+        assert k2_cohort_lane(nat_t, .Assemble(.Aarch64MacOs), pol) is .Some(.Direct(.Aarch64MacOs))
         for eng in [blood.runner.TestEngine.Release, .Guarded, .Auto, .Vm] {
             let t = host_batch_test(eng, .Pure, single, 1)
             assert !blood.runner.plain_native_mode(t, pol)
-            assert !(k2_cohort_lane(t, .Assemble(.X64), pol) is .Some(.Direct(_)))
-            assert !(k2_cohort_lane(t, .Assemble(.Arm64), pol) is .Some(.Direct(_)))
+            assert !(k2_cohort_lane(t, .Assemble(.X86_64Linux), pol) is .Some(.Direct(_)))
+            assert !(k2_cohort_lane(t, .Assemble(.Aarch64MacOs), pol) is .Some(.Direct(_)))
         }
         assert !blood.runner.plain_native_mode(
             blood.runner.SelectedTest { release: true, ..nat_t.clone() }, pol,
@@ -3769,13 +3769,13 @@ test "K2 direct closure is requested only when a direct backend is active or exp
     let rel_req = TestRequest { engine: .Release }
     let grd_req = TestRequest { engine: .Guarded }
     let vm_req = TestRequest { engine: .Vm }
-    assert k2_direct_enabled_for(auto_req.clone(), .Direct(.X64), false, false)
-    assert k2_direct_enabled_for(nat_req.clone(), .Direct(.Arm64), false, false)
+    assert k2_direct_enabled_for(auto_req.clone(), .Own(.X86_64Linux), false, false)
+    assert k2_direct_enabled_for(nat_req.clone(), .Own(.Aarch64MacOs), false, false)
     assert !k2_direct_enabled_for(auto_req.clone(), .Llvm, false, false)
     assert !k2_direct_enabled_for(nat_req.clone(), .Llvm, false, false)
-    assert !k2_direct_enabled_for(rel_req.clone(), .Direct(.X64), true, true)
-    assert !k2_direct_enabled_for(grd_req.clone(), .Direct(.X64), true, true)
-    assert !k2_direct_enabled_for(vm_req, .Direct(.X64), true, true)
+    assert !k2_direct_enabled_for(rel_req.clone(), .Own(.X86_64Linux), true, true)
+    assert !k2_direct_enabled_for(grd_req.clone(), .Own(.X86_64Linux), true, true)
+    assert !k2_direct_enabled_for(vm_req, .Own(.X86_64Linux), true, true)
     assert k2_direct_enabled_for(auto_req.clone(), .Llvm, true, false)
     assert k2_direct_enabled_for(nat_req.clone(), .Llvm, false, true)
     assert !k2_direct_enabled_for(auto_req.clone(), .Invalid("x46"), false, false)

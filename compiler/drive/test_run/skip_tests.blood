@@ -522,7 +522,7 @@ pub fn std.rt.str_equal(left: str, right: str) -> bool {
             blood.drive_core.host_setenv("BLOOD_DEV_STRICT", if is_direct { "1" } else { "" })
             blood.drive_core.host_setenv("BLOOD_DEV_JIT", if is_direct { "" } else { saved_jit })
             if is_direct {
-                assert blood.emit.dev_test_auto_backend() is .Direct
+                assert blood.emit.dev_test_auto_generator() is .Own
             }
             if engine is .Vm {
                 blood.drive_core.host_setenv("BLOOD_RT_SCRUB", "")

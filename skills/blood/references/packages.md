@@ -200,6 +200,7 @@ for tests), `std.Log` (service; `log` provides sinks), `cli` (`cli.Command` CLI 
 | `log` | where `std.Log` output goes: stderr, files or memory | `Clock`, `Env`, `Fs`, `Stdio` |
 | `lua` (early) | sandboxed Lua 5.1 interpreter | pure |
 | `metrics` (early) | Prometheus counters, gauges and histograms | pure |
+| `nrf52840` (early) | nRF52840 device registers | pure |
 | `objc` (workspace-only) | Objective-C interop | `ffi` |
 | `otel` (early) | OpenTelemetry tracing and codecs | `Clock`, `Env`, `Random` |
 | `otel.grpc` (early) | OTLP/gRPC export for traces, metrics and logs | `Clock`, `Env`, `Fs`, `Net`, `Process`, `Random`, `Scheduler` |

@@ -216,7 +216,7 @@ priv fn sat_empty_table(target: str, emitter: compiler.UnitEmitterId) -> EmitFro
         labels: [],
         nominal_labels: [],
         apple_objc: false,
-        simd_isa: compiler.SimdIsa.Generic,
+        cpu_level: compiler.BASELINE_LEVEL,
         target_attrs: compiler.TargetCpuAttrs {},
     }
 }

@@ -613,7 +613,7 @@ test "malformed cyclic tuple min-bytes terminates" {
 }
 
 test "NativeSig rejects u64 wraparound in spill and temp staging" {
-    let p = NativeSig { on: LlvmTarget.X86_64Linux, ret: NativeShape { size: 0, n: 0 } }
+    let p = NativeSig { rules: X64_CALLS, ret: NativeShape { size: 0, n: 0 } }
     let _ = p.spill(0x7FFF_FFFF_FFFF_FFF8u64, 8u64)
     let _ = p.spill(0x7FFF_FFFF_FFFF_FFF8u64, 8u64)
     let _ = p.spill(0x7FFF_FFFF_FFFF_FFF8u64, 8u64)
@@ -626,7 +626,7 @@ test "NativeSig rejects u64 wraparound in spill and temp staging" {
     }
     assert spill_failed
 
-    let p2 = NativeSig { on: LlvmTarget.X86_64Linux, ret: NativeShape { size: 0, n: 0 } }
+    let p2 = NativeSig { rules: X64_CALLS, ret: NativeShape { size: 0, n: 0 } }
     let _ = p2.temp(0x7FFF_FFFF_FFFF_FFF8u64, 16u64)
     let _ = p2.temp(0x7FFF_FFFF_FFFF_FFF8u64, 16u64)
     let _ = p2.temp(0x7FFF_FFFF_FFFF_FFF8u64, 16u64)
@@ -639,7 +639,7 @@ test "NativeSig rejects u64 wraparound in spill and temp staging" {
     }
     assert temp_failed
 
-    let p3 = NativeSig { on: LlvmTarget.X86_64Linux, ret: NativeShape { size: 0, n: 0 } }
+    let p3 = NativeSig { rules: X64_CALLS, ret: NativeShape { size: 0, n: 0 } }
     let _ = p3.temp(0xFFFF_FFFF_FFFF_FFF0u64, 64u64)
     let pad_failed = try {
         let _ = p3.total()?
@@ -652,7 +652,7 @@ test "NativeSig rejects u64 wraparound in spill and temp staging" {
 
     // Two (2^63 - 8) spills + 16 would wrap to 0 under wrapping arithmetic; prove sticky latch
     // survives reset even after a small follow-up spill, and that area() returns 0 while latched.
-    let p_wrap = NativeSig { on: LlvmTarget.X86_64Linux, ret: NativeShape { size: 0, n: 0 } }
+    let p_wrap = NativeSig { rules: X64_CALLS, ret: NativeShape { size: 0, n: 0 } }
     let _ = p_wrap.spill(0x7FFF_FFFF_FFFF_FFF8u64, 8u64)
     let _ = p_wrap.spill(0x7FFF_FFFF_FFFF_FFF8u64, 8u64)
     let _ = p_wrap.spill(16u64, 8u64)
@@ -668,7 +668,7 @@ test "NativeSig rejects u64 wraparound in spill and temp staging" {
     assert wrap_zero_failed
 
     // checked_add overflow in temp (at = 16, ext = 2^64 - 16) + small follow-up temp.
-    let p_twrap = NativeSig { on: LlvmTarget.X86_64Linux, ret: NativeShape { size: 0, n: 0 } }
+    let p_twrap = NativeSig { rules: X64_CALLS, ret: NativeShape { size: 0, n: 0 } }
     let _ = p_twrap.temp(16u64, 16u64)
     let _ = p_twrap.temp(0xFFFF_FFFF_FFFF_FFF0u64, 16u64)
     let _ = p_twrap.temp(16u64, 16u64)
@@ -682,11 +682,11 @@ test "NativeSig rejects u64 wraparound in spill and temp staging" {
     assert twrap_failed
 
     // Exact 1 MiB limit accepted; 1 MiB + 16 rejected.
-    let p_exact = NativeSig { on: LlvmTarget.X86_64Linux, ret: NativeShape { size: 0, n: 0 } }
+    let p_exact = NativeSig { rules: X64_CALLS, ret: NativeShape { size: 0, n: 0 } }
     let _ = p_exact.spill(1_048_576u64, 16u64)
     assert p_exact.total()? == 1_048_576u64
 
-    let p_over = NativeSig { on: LlvmTarget.X86_64Linux, ret: NativeShape { size: 0, n: 0 } }
+    let p_over = NativeSig { rules: X64_CALLS, ret: NativeShape { size: 0, n: 0 } }
     let _ = p_over.spill(1_048_576u64, 16u64)
     let _ = p_over.temp(16u64, 16u64)
     let over_failed = try {
@@ -698,7 +698,7 @@ test "NativeSig rejects u64 wraparound in spill and temp staging" {
     }
     assert over_failed
 
-    let p4 = NativeSig { on: LlvmTarget.X86_64Linux, ret: NativeShape { size: 0, n: 0 } }
+    let p4 = NativeSig { rules: X64_CALLS, ret: NativeShape { size: 0, n: 0 } }
     let _ = p4.spill(16u64, 8u64)
     let _ = p4.temp(32u64, 16u64)
     assert p4.total()? == 48u64

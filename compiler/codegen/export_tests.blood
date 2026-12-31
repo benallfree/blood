@@ -240,22 +240,19 @@ test "ty_struct_at, is_transparent_u64_struct, and foreign-tag helpers live in c
     assert has_foreign_def_tags(m, mut memo, 13u32, 0u64)
 }
 
-test "target_is_windows and target_is_wasm match TargetProfile predicates across all profiles" {
-    assert target_is_windows(LlvmTarget.X86_64Windows)
-    assert target_is_windows(LlvmTarget.Aarch64Windows)
-    assert !target_is_windows(LlvmTarget.X86_64Linux)
-    assert !target_is_windows(LlvmTarget.Aarch64MacOs)
-    assert !target_is_windows(LlvmTarget.Wasm32Unknown)
-    assert target_is_wasm(LlvmTarget.Wasm32Unknown)
-    assert target_is_wasm(LlvmTarget.Wasm32Wasi)
-    assert !target_is_wasm(LlvmTarget.X86_64Linux)
-    assert !target_is_wasm(LlvmTarget.X86_64Windows)
+test "system facts match TargetProfile predicates across all profiles" {
+    assert (target_system(LlvmTarget.X86_64Windows).os is .Windows)
+    assert (target_system(LlvmTarget.Aarch64Windows).os is .Windows)
+    assert !(target_system(LlvmTarget.X86_64Linux).os is .Windows)
+    assert !(target_system(LlvmTarget.Aarch64MacOs).os is .Windows)
+    assert !(target_system(LlvmTarget.Wasm32Unknown).os is .Windows)
+    assert (target_profile(LlvmTarget.Wasm32Unknown).obj_format is .Wasm)
+    assert (target_profile(LlvmTarget.Wasm32Wasi).obj_format is .Wasm)
+    assert !(target_profile(LlvmTarget.X86_64Linux).obj_format is .Wasm)
+    assert !(target_profile(LlvmTarget.X86_64Windows).obj_format is .Wasm)
     for i in 0..TARGET_PROFILES.len {
         let p = TARGET_PROFILES[i]
         assert p.is_windows() == (p.os is TargetOsKind.Windows)
-        assert p.is_wasm() == (p.obj_format is ObjFormat.Wasm)
-        assert target_is_windows(p.target) == p.is_windows()
-        assert target_is_wasm(p.target) == p.is_wasm()
     }
 }
 

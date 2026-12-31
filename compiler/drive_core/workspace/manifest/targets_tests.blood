@@ -1,0 +1,187 @@
+/// Tests for `targets.blood`: what a `Target { .. }` may say, and how `--target` finds one.
+namespace blood.drive_core;
+
+priv fn target_fields(extra: str) -> str {
+    "Package { name: \"board\", targets: [Target { $extra }] }"
+}
+
+/// A target with every required field, `name` and `rest` aside.
+priv fn target_named(name: str, rest: str = "") -> str {
+    target_fields("name: \"$name\", cpu: .CortexM4F, flash: Memory { origin: 0x0800_0000, bytes: 0x10_0000 }, ram: Memory { origin: 0x2000_0000, bytes: 131072 }, interrupts: 82$rest")
+}
+
+/// The target `name` among packages with these manifests, or `NotFound`.
+priv fn target_resolved(sources: Vec<str>, name: str) -> ResolvedTarget fails { blood.Rejected, ManifestError, WorkspaceFault, NotFound } {
+    let found: Vec<PkgFound> = []
+    for source in sources { found.push(PkgFound { dir: "p${found.len()}", manifest: pkg_decode(source)? }) }
+    let .Some(target) = pkg_found_target(found, name)? else { fail NotFound {} }
+    target
+}
+
+/// Why the target `name` can't be used, or "".
+priv fn target_unresolved(sources: Vec<str>, name: str) -> str fails { NotFound } {
+    try { let _ = target_resolved(sources, name)?; "" } catch {
+        WorkspaceFault.Malformed { path, at } => "$path: $at"
+        _ => fail NotFound {}
+    }
+}
+
+priv const BOARD: str = "name: \"board\", base: \"nrf52840\", flash: Memory { origin: 0x2_6000, bytes: 0xC_7000 }, ram: Memory { origin: 0x2000_6000, bytes: 0x3_A000 }"
+
+priv fn target_refusal(source: str) -> str {
+    try { let _ = pkg_decode(source)?; "" } catch {
+        blood.Rejected { .. } => "syntax"
+        err => pkg_error_plain(err)
+    }
+}
+
+test "a package target holds the chip, and its triple names it" {
+    let found = target_resolved([target_named("stm32f405")], "stm32f405")?
+    assert found.triple == "thumbv7em-stm32f405-none-eabihf"
+    assert found.description == compiler.ChipDescription {
+        chip: compiler.TargetChip {
+            flash_origin: 0x0800_0000, flash_bytes: 0x10_0000, ram_origin: 0x2000_0000, ram_bytes: 131072,
+            irq_count: 82, core: .CortexM4F, uf2_family: .None,
+        },
+        startup: .None,
+    }
+    let soft = target_resolved([target_named("f405").replace(".CortexM4F", ".CortexM4")], "f405")?
+    let small = target_resolved([target_named("rp2040").replace(".CortexM4F", ".CortexM0Plus").replace("interrupts: 82", "interrupts: 26")], "rp2040")?
+    assert small.triple == "thumbv6m-rp2040-none-eabi" && small.description.chip.core == .CortexM0Plus
+    assert soft.triple == "thumbv7em-f405-none-eabi" && soft.description.chip.core == .CortexM4
+}
+
+test "start-up writes keep their order, their revisions and where the revision is" {
+    let writes = "Write { change: .Set { to: 0x4000_0000, value: 7 } }, Write { change: .Copy { to: 4, from: 8, mask: 0xFF, shift: 3 }, from: 2, to: 5 }, Write { change: .CopyWords { to: 12, from: 16, count: 2 } }, Write { change: .KeepOnly { to: 20, bits: 1 } }, Write { change: .SetBits { to: 24, bits: 0xFFFF_FFFF } }"
+    let source = target_named("a1", ", uf2_family: 0xADA5_2840, revision: Revision { at: 0x1000_0134, blank: Blank { when_blank: 0x1000_0130, at: 0xF000_0FE8, shift: 4, mask: 15 } }, startup: [$writes]")
+    let d = target_resolved([source], "a1")?.description
+    assert d.chip.uf2_family == .Some(0xADA5_2840)
+    assert d.startup == .Some(compiler.ChipStartup {
+        revision: compiler.ChipRevision { at: 0x1000_0134, blank: .Some(compiler.BlankRevision { when_blank: 0x1000_0130, at: 0xF000_0FE8, shift: 4, mask: 15 }) },
+        writes: [
+            compiler.StartupWrite { change: .Set { to: 0x4000_0000, value: 7 } },
+            compiler.StartupWrite { change: .Copy { to: 4, from: 8, mask: 0xFF, shift: 3 }, from: 2, to: 5 },
+            compiler.StartupWrite { change: .CopyWords { to: 12, from: 16, count: 2 } },
+            compiler.StartupWrite { change: .KeepOnly { to: 20, bits: 1 } },
+            compiler.StartupWrite { change: .SetBits { to: 24, bits: 0xFFFF_FFFF } },
+        ],
+    })
+}
+
+test "a target that can't be built is refused where it is written" {
+    let set = "change: .Set { to: 0, value: 1 }"
+    let cases: Vec<(str, str)> = [
+        (target_named("nrf52840"), "not one of Blood's own targets"),
+        (target_named("wasi"), "lowercase letter"),
+        (target_named("linux"), "lowercase letter"),
+        (target_named("none"), "lowercase letter"),
+        (target_named("stm-32"), "lowercase letter"),
+        (target_named("STM32"), "lowercase letter"),
+        (target_named("a1").replace(".CortexM4F", ".CortexM9"), "CortexM9"),
+        (target_named("a1").replace("interrupts: 82", "interrupts: 113"), "at most 112"),
+        (target_named("a1").replace(".CortexM4F", ".CortexM0Plus"), "at most 32"),
+        (target_named("a1").replace(", interrupts: 82", ""), "interrupts"),
+        (target_named("a1").replace("131072", "0x1_0000_0000"), "32-bit number"),
+        (target_named("a1").replace("131072", "128K"), ""),
+        (target_named("a1").replace("0x0800_0000", "0x0800_0004"), "multiple of 512"),
+        (target_named("a1").replace("0x2000_0000", "0xFFFF_0000"), "end below 4 GiB"),
+        (target_named("a1", ", color: 3"), "color"),
+        (target_named("a1", ", startup: [Write { $set, from: 1 }]"), "revision"),
+        (target_named("a1", ", startup: [Write { change: .Set { to: 2, value: 1 } }]"), "multiple of 4"),
+        (target_named("a1", ", startup: [Write { change: .Set { to: 0, bits: 1 } }]"), "bits"),
+        (target_named("a1", ", startup: [Write { change: .Erase { to: 0 } }]"), "one of .Set"),
+        (target_named("a1", ", startup: [Write { change: .CopyWords { to: 0, from: 0, count: 0 } }]"), "1 to 1024 words"),
+        (target_named("a1", ", startup: [Write { change: .CopyWords { to: 0, from: 0xFFFF_FFFC, count: 2 } }]"), "1 to 1024 words"),
+        (target_named("a1", ", startup: [Write { change: .Copy { to: 0, from: 0, mask: 1, shift: 32 } }]"), "0 to 31"),
+    ]
+    let missed: Vec<str> = []
+    for (source, want) in cases {
+        let why = target_refusal(source)
+        if why == "" || !why.contains(want) { missed.push("wanted '$want', got '$why'") }
+    }
+    assert missed == Vec.new<str>()
+    let one = "Target { name: \"a1\", cpu: .CortexM4, flash: Memory { origin: 0, bytes: 4096 }, ram: Memory { origin: 0x2000_0000, bytes: 4096 }, interrupts: 0 }"
+    assert pkg_decode("Package { name: \"p\", targets: [$one] }")?.targets.len() == 1
+    assert target_refusal("Package { name: \"p\", targets: [$one, $one] }").contains("a1")
+}
+
+test "a target is found in a dependency, reaches the link, and is refused in two packages" {
+    provide { std.os.Libc } {
+        let d = mem_files()
+        pkg_test_put(mut d, "w/workspace.blood", "Workspace { members: [\"app\", \"board\"] }\n")?
+        pkg_test_put(mut d, "w/app/package.blood", "Package { name: \"app\", deps: [Dep { name: \"board\" }] }\n")?
+        pkg_test_put(mut d, "w/app/main.blood", "namespace app\npub fn main() {}\n")?
+        pkg_test_put(mut d, "w/board/package.blood", target_named("stm32f405"))?
+        let triple = "thumbv7em-stm32f405-none-eabihf"
+        assert pkg_target_triple(mut d, "w", "stm32f405")? == .Some(triple.clone())
+        assert pkg_target_triple(mut d, "w", "stm32f411")? is .None
+        assert pkg_target_triple(mut d, "empty", "stm32f405")? is .None
+
+        let link = pkg_native_link(mut d, "w", "app/main.blood", triple)?
+        assert link.chip is .Some(chip) && chip.chip.flash_origin == 0x0800_0000
+        assert pkg_native_link(mut d, "w", "app/main.blood", "thumbv7em-nrf52840-none-eabihf")?.chip is .None
+        assert pkg_native_link(mut d, "w", "app/main.blood", "thumbv7em-stm32f405-none-eabi")?.chip is .None
+
+        pkg_test_put(mut d, "w/app/package.blood", target_named("stm32f405").replace("\"board\"", "\"app\""))?
+        let why = try { let _ = pkg_target_triple(mut d, "w", "stm32f405")?; "" } catch {
+            WorkspaceFault.Malformed { at, .. } => at.clone()
+            WorkspaceFault.Missing { path } | WorkspaceFault.Unreadable { path } => path.clone()
+            PkgCacheMiss { path, .. } => path.clone()
+        }
+        assert why.contains("is also in")
+    }
+}
+
+test "a package that only describes targets needs no source, and any other package does" {
+    provide { std.os.Libc } {
+        let d = mem_files()
+        disk_make_dir(mut d, "w/board")?
+        pkg_test_put(mut d, "w/workspace.blood", "Workspace { members: [\"board\"] }\n")?
+        pkg_test_put(mut d, "w/board/package.blood", target_named("stm32f405"))?
+        assert me_implicit_sources_refusal(mut d, "w")? == ""
+        pkg_test_put(mut d, "w/board/package.blood", "Package { name: \"board\" }\n")?
+        assert me_implicit_sources_refusal(mut d, "w")?.contains("no .blood source files found")
+    }
+}
+
+test "a board is its base chip with less memory for the program" {
+    let .Some(chip) = compiler.built_in_chip(NRF52840.spec) else { fail NotFound {} }
+    let board = target_resolved([target_fields(BOARD)], "board")?
+    assert board.triple == "thumbv7em-board-none-eabihf"
+    assert board.description.chip == chip.chip && board.description.startup == chip.startup
+    let flash = compiler.MemoryRange { origin: 0x2_6000, bytes: 0xC_7000 }
+    let ram = compiler.MemoryRange { origin: 0x2000_6000, bytes: 0x3_A000 }
+    assert board.description.program == .Some(compiler.ProgramMemory { flash, ram })
+    let script = bare_elf_linker_script(board.description)
+    assert script.contains(" __blood_flash_start : 155648;\n") && script.contains(" __blood_flash_end : 970752;\n")
+    assert script.contains(" __blood_ram_start : 536895488;\n") && script.contains(" __blood_ram_end : 537133056;\n")
+}
+
+test "a base can be another package's board or chip, and a range it doesn't change stays" {
+    let variant = target_fields("name: \"variant\", base: \"board\", flash: Memory { origin: 0, bytes: 0x10_0000 }")
+    let program = target_resolved([variant, target_fields(BOARD)], "variant")?.description.program
+    assert program is .Some(p) && p.flash == compiler.MemoryRange { origin: 0, bytes: 0x10_0000 }
+    assert program is .Some(p) && p.ram == compiler.MemoryRange { origin: 0x2000_6000, bytes: 0x3_A000 }
+
+    let kit = target_fields("name: \"kit\", base: \"stm32f405\"")
+    let on_chip = target_resolved([kit, target_named("stm32f405")], "kit")?
+    assert on_chip.triple == "thumbv7em-kit-none-eabihf" && on_chip.description.chip.flash_origin == 0x0800_0000
+    assert on_chip.description.program_memory().ram == compiler.MemoryRange { origin: 0x2000_0000, bytes: 131072 }
+}
+
+test "a base that is missing, circular or smaller is refused" {
+    assert target_unresolved([board_on("a1", "b1")], "a1")?.contains("not in a package of this project")
+    assert target_unresolved([board_on("a1", "a1")], "a1")?.contains("leads back to 'a1'")
+    assert target_unresolved([board_on("a1", "b1"), board_on("b1", "a1")], "a1")?.contains("p1/package.blood: the base of target 'b1' leads back to 'a1'")
+    let small = "flash: Memory { origin: 0xF_F000, bytes: 0x2000 }"
+    assert target_unresolved([target_fields("name: \"a1\", base: \"nrf52840\", $small")], "a1")?.contains("its base 'nrf52840' does not")
+    let low = "ram: Memory { origin: 0x1FFF_F000, bytes: 0x2000 }"
+    assert target_unresolved([target_fields("name: \"a1\", base: \"nrf52840\", $low")], "a1")?.contains("its base 'nrf52840' does not")
+
+    assert target_refusal(target_fields("name: \"a1\", base: \"linux-x64\"")).contains("microcontroller")
+    for given in ["cpu: .CortexM4", "interrupts: 3", "uf2_family: 1", "startup: []"] {
+        assert target_refusal(target_fields("name: \"a1\", base: \"nrf52840\", $given")).contains("`base` supplies it")
+    }
+}
+
+priv fn board_on(name: str, base: str) -> str { target_fields("name: \"$name\", base: \"$base\"") }

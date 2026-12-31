@@ -458,7 +458,7 @@ test "verdict env tables are sorted, disjoint, and classify semantic vs ignored 
     // Non-macOS Apple SDK overrides come from `compiler.TARGET_PROFILES` and are native-only;
     // `BLOOD_MACOSX_SDK` is ignored because `apple_sdk_env` returns `None` for `MacOs`.
     for p in compiler.TARGET_PROFILES {
-        if compiler.apple_sdk(p.os) is .Some(sdk) {
+        if compiler.target_system(p.target).apple_sdk is .Some(sdk) {
             let env_name = sdk.env_override()
             assert std.text.ascii_upper_str(env_name) == env_name
         }

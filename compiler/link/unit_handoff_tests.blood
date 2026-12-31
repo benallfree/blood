@@ -2,7 +2,7 @@ namespace blood.link;
 
 pub fn handoff_rt_table(target: str) -> Vec<compiler.UnitRtDecl> fails { compiler.BodyGap } {
     let _ = target
-    compiler.runtime_decls(compiler.RtMode.Program)
+    compiler.runtime_decls_for_target(compiler.RtMode.Program, .X86_64Linux)
 }
 
 pub fn handoff_opts(target: str) -> UnitDirectOptions {

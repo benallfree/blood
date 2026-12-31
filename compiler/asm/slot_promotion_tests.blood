@@ -159,10 +159,10 @@ test "slot planner promotes loop GP on x64/ARM64 and FP only on ARM64" {
     let f = spt_sum_fn(0)
     let ind = Vec.filled(3, false)
     // Scores: i = 1 + 8 + 8 + 8 = 25 (slot 1), acc = 1 + 8 + 8 + 1 = 18 (slot 2), n = 8 (slot 0).
-    let px = native_slot_plan(m, f, ind, false, true)
+    let px = native_slot_plan(m, f, ind, false, x64_frame())
     assert px.callee_gp == 0x0007u16 && px.callee_fp == 0u16
     assert spt_loc(px, 1) == .Gp(0) && spt_loc(px, 2) == .Gp(1) && spt_loc(px, 0) == .Gp(2)
-    let pa = native_slot_plan(m, f, ind, false, false)
+    let pa = native_slot_plan(m, f, ind, false, arm64_frame())
     assert pa.callee_gp == 0x0007u16 && pa.callee_fp == 0u16
     assert spt_loc(pa, 1) == .Gp(0) && spt_loc(pa, 2) == .Gp(1) && spt_loc(pa, 0) == .Gp(2)
 
@@ -204,10 +204,10 @@ test "slot planner promotes loop GP on x64/ARM64 and FP only on ARM64" {
         xt_slot(2, "s", f32_ty, .Local),
     ]
     let ff = xt_fn(0, .None, [], 1, sls, rts, [b0, b1, b2, b3])
-    let pfx = native_slot_plan(mf, ff, ind, false, true)
+    let pfx = native_slot_plan(mf, ff, ind, false, x64_frame())
     assert pfx.callee_gp == 0x0001u16 && pfx.callee_fp == 0u16
     assert spt_loc(pfx, 0) == .Gp(0) && spt_loc(pfx, 1) == .Stack && spt_loc(pfx, 2) == .Stack
-    let pfa = native_slot_plan(mf, ff, ind, false, false)
+    let pfa = native_slot_plan(mf, ff, ind, false, arm64_frame())
     assert pfa.callee_gp == 0x0001u16 && pfa.callee_fp == 0x0003u16
     // Tie between slot 1 (F64) and slot 2 (F32) breaks by smaller slot index.
     assert spt_loc(pfa, 0) == .Gp(0) && spt_loc(pfa, 1) == .Fp(0) && spt_loc(pfa, 2) == .Fp(1)
@@ -217,28 +217,28 @@ test "slot planner skips single-use, write-only, and empty functions" {
     let m = xt_base()
     // Empty slots.
     let fe = xt_fn(0, .None, [], 1, [], [1], [xt_res([xt_const(0, .U64, 1)], 0)])
-    let pe = native_slot_plan(m, fe, [], false, true)
+    let pe = native_slot_plan(m, fe, [], false, x64_frame())
     assert pe.slots.len() == 0 && pe.callee_gp == 0u16 && pe.callee_fp == 0u16
 
     // Single-use: 1 store + 1 load -> score 2 < 3 -> stays Stack.
     let f1 = xt_fn(0, .None, [], 1, [xt_slot(0, "x", 1, .Local)], [1, 1], [
         xt_res([xt_const(0, .U64, 9), xt_store(0, 0), xt_load(1, 0)], 1),
     ])
-    let p1 = native_slot_plan(m, f1, [false], false, true)
+    let p1 = native_slot_plan(m, f1, [false], false, x64_frame())
     assert p1.slots.len() == 0 && p1.callee_gp == 0u16 && spt_loc(p1, 0) == .Stack
 
     // Write-only: 4 stores, 0 loads -> stays Stack.
     let fw = xt_fn(0, .None, [], 1, [xt_slot(0, "x", 1, .Local)], [1], [
         xt_res([xt_const(0, .U64, 9), xt_store(0, 0), xt_store(0, 0), xt_store(0, 0), xt_store(0, 0)], 0),
     ])
-    let pw = native_slot_plan(m, fw, [false], false, true)
+    let pw = native_slot_plan(m, fw, [false], false, x64_frame())
     assert pw.slots.len() == 0 && pw.callee_gp == 0u16
 
     // Exact floor: 2 stores + 1 load -> score 3, loads 1 -> promoted.
     let f3 = xt_fn(0, .None, [], 1, [xt_slot(0, "x", 1, .Temp)], [1, 1], [
         xt_res([xt_const(0, .U64, 9), xt_store(0, 0), xt_store(0, 0), xt_load(1, 0)], 1),
     ])
-    let p3 = native_slot_plan(m, f3, [false], false, true)
+    let p3 = native_slot_plan(m, f3, [false], false, x64_frame())
     assert p3.callee_gp == 0x0001u16 && spt_loc(p3, 0) == .Gp(0)
 }
 
@@ -246,53 +246,53 @@ test "slot planner disqualifies every unsafe slot shape and op" {
     let m = xt_base()
     // Baseline hot slot is promoted.
     let base = spt_hot_single_slot(1, .Local, move xt_const(0, .U64, 1))
-    assert native_slot_plan(m, base, [false], false, true).callee_gp == 0x0001u16
+    assert native_slot_plan(m, base, [false], false, x64_frame()).callee_gp == 0x0001u16
 
     // Parameter kinds: ParamInout, ParamBorrow, ParamSink rejected.
     let p_in = spt_hot_single_slot(1, .ParamInout, move xt_const(0, .U64, 1))
-    assert native_slot_plan(m, p_in, [false], false, true).callee_gp == 0u16
+    assert native_slot_plan(m, p_in, [false], false, x64_frame()).callee_gp == 0u16
     let p_br = spt_hot_single_slot(1, .ParamBorrow, move xt_const(0, .U64, 1))
-    assert native_slot_plan(m, p_br, [false], false, true).callee_gp == 0u16
+    assert native_slot_plan(m, p_br, [false], false, x64_frame()).callee_gp == 0u16
     let p_sk = spt_hot_single_slot(1, .ParamSink, move xt_const(0, .U64, 1))
-    assert native_slot_plan(m, p_sk, [false], false, true).callee_gp == 0u16
+    assert native_slot_plan(m, p_sk, [false], false, x64_frame()).callee_gp == 0u16
 
     // Indirect, guarded, has_scalar_glue, Lexical ownership.
-    assert native_slot_plan(m, base, [true], false, true).callee_gp == 0u16
-    assert native_slot_plan(m, base, [false], true, true).callee_gp == 0u16
+    assert native_slot_plan(m, base, [true], false, x64_frame()).callee_gp == 0u16
+    assert native_slot_plan(m, base, [false], true, x64_frame()).callee_gp == 0u16
     let fg = spt_hot_single_slot(1, .Local, move xt_const(0, .U64, 1))
     fg.slots[0].guarded = true
-    assert native_slot_plan(m, fg, [false], false, true).callee_gp == 0u16
+    assert native_slot_plan(m, fg, [false], false, x64_frame()).callee_gp == 0u16
     let fl = spt_hot_single_slot(1, .Local, move xt_const(0, .U64, 1))
     fl.slots[0].ownership = .Lexical
-    assert native_slot_plan(m, fl, [false], false, true).callee_gp == 0u16
+    assert native_slot_plan(m, fl, [false], false, x64_frame()).callee_gp == 0u16
 
     // Counted ownership flags: needs_zero and borrowed.
     let fcz = spt_hot_single_slot(1, .Local, move xt_const(0, .U64, 1))
     let oz = spt_counted_plain(fcz)
     oz.slots[0].needs_zero = true
     fcz.counted = .Some(oz)
-    assert native_slot_plan(m, fcz, [false], false, true).callee_gp == 0u16
+    assert native_slot_plan(m, fcz, [false], false, x64_frame()).callee_gp == 0u16
 
     let fcb = spt_hot_single_slot(1, .Local, move xt_const(0, .U64, 1))
     let ob = spt_counted_plain(fcb)
     ob.slots[0].borrowed = true
     fcb.counted = .Some(ob)
-    assert native_slot_plan(m, fcb, [false], false, true).callee_gp == 0u16
+    assert native_slot_plan(m, fcb, [false], false, x64_frame()).callee_gp == 0u16
 
     // ParamValue with Inout convention or mismatched param ty.
     let fpi = spt_hot_single_slot(1, .ParamValue, move xt_const(0, .U64, 1))
     fpi.params[0].convention = .Inout
-    assert native_slot_plan(m, fpi, [false], false, true).callee_gp == 0u16
+    assert native_slot_plan(m, fpi, [false], false, x64_frame()).callee_gp == 0u16
 
     // Orphan ParamValue (not referenced by f.params) is rejected by planner and check_slot_plan.
     let f_orphan = spt_hot_single_slot(1, .ParamValue, move xt_const(0, .U64, 1))
     f_orphan.params.clear()
-    assert native_slot_plan(m, f_orphan, [false], false, true).callee_gp == 0u16
-    let cx_o = NativeCode { on: .X86_64Linux, memo: abi_memo(m) }
+    assert native_slot_plan(m, f_orphan, [false], false, x64_frame()).callee_gp == 0u16
+    let cx_o = NativeCode { on: .X86_64Linux, machine: linux_x64_machine(), memo: abi_memo(m) }
     let sig_o = cx_o.fn_sig(m, f_orphan)?
     let fr_o = cx_o.frame_with_callee(m, f_orphan, sig_o, .None, 0x0001u16, 0u16)?
     let bad_o = NativeSlotPlan { slots: [.Gp(0)], callee_gp: 0x0001u16, callee_fp: 0u16 }
-    assert check_slot_plan(m, f_orphan, [false], false, fr_o, bad_o, true) == .Some(.IneligibleSlot)
+    assert check_slot_plan(m, f_orphan, [false], false, fr_o, bad_o, x64_frame()) == .Some(.IneligibleSlot)
 
     // Sibling hot Local next to an orphan ParamValue still promotes cleanly.
     let f_sib = xt_fn(0, .None, [], 1, [
@@ -303,54 +303,54 @@ test "slot planner disqualifies every unsafe slot shape and op" {
         xt_store(0, 0), xt_load(1, 0), xt_load(1, 0),
         xt_store(1, 0), xt_load(2, 1), xt_load(2, 1),
     ], 2)])
-    let p_sib = native_slot_plan(m, f_sib, [false, false], false, true)
+    let p_sib = native_slot_plan(m, f_sib, [false, false], false, x64_frame())
     assert p_sib.callee_gp == 0x0001u16 && spt_loc(p_sib, 0) == .Stack && spt_loc(p_sib, 1) == .Gp(0)
 
     // F16 rejected even on ARM64.
     let m16 = xt_base()
     let f16_ty = m16.types.len().to_u32(); m16.types.push(.Scalar { scalar: .F16 })
     let f16 = spt_hot_single_slot(f16_ty, .Local, move xt_const(0, .F16, 0))
-    assert native_slot_plan(m16, f16, [false], false, false).callee_fp == 0u16
-    assert native_slot_plan(m16, f16, [false], false, false).callee_gp == 0u16
+    assert native_slot_plan(m16, f16, [false], false, arm64_frame()).callee_fp == 0u16
+    assert native_slot_plan(m16, f16, [false], false, arm64_frame()).callee_gp == 0u16
 
     // Projected LoadPlace and StorePlace.
     let proj_place = BirPlace { root: 0, projections: [.Field { field_idx: 0, field_ty: 1 }] }
     let (mpl, fpl) = spt_with_extra(move xt_inst(.LoadPlace { dst: 4, place: proj_place }), [1])
-    assert native_slot_plan(mpl, fpl, [false], false, true).callee_gp == 0u16
+    assert native_slot_plan(mpl, fpl, [false], false, x64_frame()).callee_gp == 0u16
     let proj_place2 = BirPlace { root: 0, projections: [.Field { field_idx: 0, field_ty: 1 }] }
     let (mps, fps) = spt_with_extra(move xt_inst(.StorePlace { place: proj_place2, src: 0 }), [])
-    assert native_slot_plan(mps, fps, [false], false, true).callee_gp == 0u16
+    assert native_slot_plan(mps, fps, [false], false, x64_frame()).callee_gp == 0u16
 
     // AtomicAddr, MakeStackFn capture, Call ByPlace, SwapPlaces, TakeSlot, DropSlot, LendPlace.
     let root0 = BirPlace { root: 0, projections: [] }
     let (ma, fa) = spt_with_extra(move xt_inst(.AtomicAddr { dst: 4, place: root0 }), [1])
-    assert native_slot_plan(ma, fa, [false], false, true).callee_gp == 0u16
+    assert native_slot_plan(ma, fa, [false], false, x64_frame()).callee_gp == 0u16
     let (mc, fc) = spt_with_extra(move xt_inst(.MakeStackFn { dst: 4, code: 1, captures: [.ByPlace { place: BirPlace { root: 0, projections: [] }, convention: .Read }] }), [1])
-    assert native_slot_plan(mc, fc, [false], false, true).callee_gp == 0u16
+    assert native_slot_plan(mc, fc, [false], false, x64_frame()).callee_gp == 0u16
     let (mcall, fcall) = spt_with_extra(move xt_inst(.Call { dst: 4, callee: 1, args: [.ByPlace { place: BirPlace { root: 0, projections: [] }, convention: .Inout }] }), [1])
-    assert native_slot_plan(mcall, fcall, [false], false, true).callee_gp == 0u16
+    assert native_slot_plan(mcall, fcall, [false], false, x64_frame()).callee_gp == 0u16
     let (mts, fts) = spt_with_extra(move xt_inst(.TakeSlot { dst: 4, slot: 0 }), [1])
-    assert native_slot_plan(mts, fts, [false], false, true).callee_gp == 0u16
+    assert native_slot_plan(mts, fts, [false], false, x64_frame()).callee_gp == 0u16
     let (mds, fds) = spt_with_extra(move xt_inst(.DropSlot { slot: 0 }), [])
-    assert native_slot_plan(mds, fds, [false], false, true).callee_gp == 0u16
+    assert native_slot_plan(mds, fds, [false], false, x64_frame()).callee_gp == 0u16
     let (mlp, flp) = spt_with_extra(move xt_inst(.LendPlace { dst: 4, place: BirPlace { root: 0, projections: [] } }), [1])
-    assert native_slot_plan(mlp, flp, [false], false, true).callee_gp == 0u16
+    assert native_slot_plan(mlp, flp, [false], false, x64_frame()).callee_gp == 0u16
     let (msp, fsp) = spt_with_extra(move xt_inst(.SwapPlaces { a: BirPlace { root: 0, projections: [] }, b: BirPlace { root: 0, projections: [] } }), [])
-    assert native_slot_plan(msp, fsp, [false], false, true).callee_gp == 0u16
+    assert native_slot_plan(msp, fsp, [false], false, x64_frame()).callee_gp == 0u16
 
     // Matching whole-slot Copy on LoadPlace stays eligible; Read still disqualifies.
     let fo = spt_hot_single_slot(1, .Local, move xt_const(0, .U64, 1))
     fo.blocks[0].insts[2].ownership = .Some(.Copy { dst: 1, access: .Root { at: BirPlace { root: 0, projections: [] } } })
-    assert native_slot_plan(m, fo, [false], false, true).callee_gp == 0x0001u16
+    assert native_slot_plan(m, fo, [false], false, x64_frame()).callee_gp == 0x0001u16
     fo.blocks[0].insts[2].ownership = .Some(.Read { dst: 1, access: .Root { at: BirPlace { root: 0, projections: [] } }, loan: 0 })
-    assert native_slot_plan(m, fo, [false], false, true).callee_gp == 0u16
+    assert native_slot_plan(m, fo, [false], false, x64_frame()).callee_gp == 0u16
 
     // UnwindBegin disqualifies the whole function.
     let fu = spt_sum_fn(0)
     let ur = fu.reg_types.len().to_u32()
     fu.reg_types.push(1)
     fu.blocks[0].insts.push(xt_inst(.UnwindBegin { dst: ur }))
-    assert native_slot_plan(m, fu, Vec.filled(3, false), false, true).callee_gp == 0u16
+    assert native_slot_plan(m, fu, Vec.filled(3, false), false, x64_frame()).callee_gp == 0u16
 
     // Type mismatch between dst/src and slot.ty.
     let mm = xt_base()
@@ -358,7 +358,7 @@ test "slot planner disqualifies every unsafe slot shape and op" {
     let fm = xt_fn(0, .None, [], 1, [xt_slot(0, "x", 1, .Local)], [1, u32_ty, 1], [
         xt_res([xt_const(0, .U64, 1), xt_store(0, 0), xt_load(1, 0), xt_load(2, 0)], 2),
     ])
-    assert native_slot_plan(mm, fm, [false], false, true).callee_gp == 0u16
+    assert native_slot_plan(mm, fm, [false], false, x64_frame()).callee_gp == 0u16
 }
 
 test "slot planner ranks by loop weight, ties by slot index, and caps at mask width" {
@@ -397,8 +397,8 @@ test "slot planner ranks by loop weight, ties by slot index, and caps at mask wi
     let f = xt_fn(0, .None, [], 1, slots, regs, [b0, b1, b2])
     let ind = Vec.filled(7, false)
 
-    let px = native_slot_plan(m, f, ind, false, true)
-    assert px.callee_gp == CALLEE_GP_X64_MASK && px.callee_fp == 0u16
+    let px = native_slot_plan(m, f, ind, false, x64_frame())
+    assert px.callee_gp == x64_frame().saved_integers && px.callee_fp == 0u16
     assert spt_loc(px, 5) == .Gp(0)
     assert spt_loc(px, 2) == .Gp(1)
     assert spt_loc(px, 4) == .Gp(2)
@@ -408,7 +408,7 @@ test "slot planner ranks by loop weight, ties by slot index, and caps at mask wi
     assert spt_loc(px, 0) == .Stack
 
     // On ARM64 (cap = 10), all 7 fit in deterministic order.
-    let pa = native_slot_plan(m, f, ind, false, false)
+    let pa = native_slot_plan(m, f, ind, false, arm64_frame())
     assert pa.callee_gp == 0x007fu16
     assert spt_loc(pa, 6) == .Gp(5) && spt_loc(pa, 0) == .Gp(6)
 }
@@ -419,73 +419,73 @@ test "check_slot_plan accepts valid plans and rejects every refusal" {
     let f = spt_sum_fn(0)
     let ind = Vec.filled(3, false)
 
-    let cx = NativeCode { on: .X86_64Linux, memo: abi_memo(m) }
+    let cx = NativeCode { on: .X86_64Linux, machine: linux_x64_machine(), memo: abi_memo(m) }
     let sigx = cx.fn_sig(m, f)?
-    let plan = native_slot_plan(m, f, ind, false, true)
+    let plan = native_slot_plan(m, f, ind, false, x64_frame())
     let frame = cx.frame_with_callee(m, f, sigx, .None, plan.callee_gp, plan.callee_fp)?
-    assert check_slot_plan(m, f, ind, false, frame, plan, true) is .None
+    assert check_slot_plan(m, f, ind, false, frame, plan, x64_frame()) is .None
 
     // Empty plan with zero masks accepted.
     let f0 = cx.frame(m, f, sigx, .None)?
-    assert check_slot_plan(m, f, ind, false, f0, NativeSlotPlan {}, true) is .None
+    assert check_slot_plan(m, f, ind, false, f0, NativeSlotPlan {}, x64_frame()) is .None
 
     // LenMismatch: empty slots with non-zero mask; wrong non-zero len.
     let bad_len1 = NativeSlotPlan { slots: [], callee_gp: 1u16, callee_fp: 0u16 }
-    assert check_slot_plan(m, f, ind, false, frame, bad_len1, true) == .Some(.LenMismatch)
+    assert check_slot_plan(m, f, ind, false, frame, bad_len1, x64_frame()) == .Some(.LenMismatch)
     let bad_len2 = NativeSlotPlan { slots: [.Stack], callee_gp: 0u16, callee_fp: 0u16 }
-    assert check_slot_plan(m, f, ind, false, f0, bad_len2, true) == .Some(.LenMismatch)
+    assert check_slot_plan(m, f, ind, false, f0, bad_len2, x64_frame()) == .Some(.LenMismatch)
 
     // ForbiddenMask: x64 GP bit 5, x64 FP bit 0, bit >= 16.
     let bad_fm1 = NativeSlotPlan { slots: [.Gp(5), .Stack, .Stack], callee_gp: 0x0020u16, callee_fp: 0u16 }
-    assert check_slot_plan(m, f, ind, false, f0, bad_fm1, true) == .Some(.ForbiddenMask)
+    assert check_slot_plan(m, f, ind, false, f0, bad_fm1, x64_frame()) == .Some(.ForbiddenMask)
     let bad_fm2 = NativeSlotPlan { slots: [.Fp(0), .Stack, .Stack], callee_gp: 0u16, callee_fp: 0x0001u16 }
-    assert check_slot_plan(m, f, ind, false, f0, bad_fm2, true) == .Some(.ForbiddenMask)
+    assert check_slot_plan(m, f, ind, false, f0, bad_fm2, x64_frame()) == .Some(.ForbiddenMask)
     let bad_fm3 = NativeSlotPlan { slots: [.Gp(16), .Stack, .Stack], callee_gp: 0u16, callee_fp: 0u16 }
-    assert check_slot_plan(m, f, ind, false, f0, bad_fm3, true) == .Some(.ForbiddenMask)
+    assert check_slot_plan(m, f, ind, false, f0, bad_fm3, x64_frame()) == .Some(.ForbiddenMask)
 
     // DuplicateLane.
     let bad_dup = NativeSlotPlan { slots: [.Gp(0), .Gp(0), .Stack], callee_gp: 0x0001u16, callee_fp: 0u16 }
     let fr1 = cx.frame_with_callee(m, f, sigx, .None, 0x0001u16, 0u16)?
-    assert check_slot_plan(m, f, ind, false, fr1, bad_dup, true) == .Some(.DuplicateLane)
+    assert check_slot_plan(m, f, ind, false, fr1, bad_dup, x64_frame()) == .Some(.DuplicateLane)
 
     // MaskMismatch: plan vs frame, and plan vs union of assigned lanes.
     let bad_mm1 = NativeSlotPlan { slots: [.Gp(0), .Stack, .Stack], callee_gp: 0x0001u16, callee_fp: 0u16 }
-    assert check_slot_plan(m, f, ind, false, f0, bad_mm1, true) == .Some(.MaskMismatch)
+    assert check_slot_plan(m, f, ind, false, f0, bad_mm1, x64_frame()) == .Some(.MaskMismatch)
     let bad_mm2 = NativeSlotPlan { slots: [.Gp(0), .Stack, .Stack], callee_gp: 0x0003u16, callee_fp: 0u16 }
     let fr3 = cx.frame_with_callee(m, f, sigx, .None, 0x0003u16, 0u16)?
-    assert check_slot_plan(m, f, ind, false, fr3, bad_mm2, true) == .Some(.MaskMismatch)
+    assert check_slot_plan(m, f, ind, false, fr3, bad_mm2, x64_frame()) == .Some(.MaskMismatch)
 
     // UnwindPresent.
     let fu = spt_sum_fn(0)
     let ur = fu.reg_types.len().to_u32()
     fu.reg_types.push(1)
     fu.blocks[0].insts.push(xt_inst(.UnwindBegin { dst: ur }))
-    assert check_slot_plan(m, fu, ind, false, frame, plan, true) == .Some(.UnwindPresent)
+    assert check_slot_plan(m, fu, ind, false, frame, plan, x64_frame()) == .Some(.UnwindPresent)
 
     // IneligibleSlot: guarded, has_scalar_glue.
-    assert check_slot_plan(m, f, ind, true, frame, plan, true) == .Some(.IneligibleSlot)
+    assert check_slot_plan(m, f, ind, true, frame, plan, x64_frame()) == .Some(.IneligibleSlot)
     let fg = spt_sum_fn(0)
     fg.slots[1].guarded = true
-    assert check_slot_plan(m, fg, ind, false, frame, plan, true) == .Some(.IneligibleSlot)
+    assert check_slot_plan(m, fg, ind, false, frame, plan, x64_frame()) == .Some(.IneligibleSlot)
 
     // InvalidBank: U64 assigned Fp(0) on ARM64; F64 assigned Gp(0) on x64.
-    let ca = NativeCode { on: .Aarch64Linux, memo: abi_memo(m) }
+    let ca = NativeCode { on: .Aarch64Linux, machine: linux_arm64_machine(), memo: abi_memo(m) }
     let siga = ca.fn_sig(m, f)?
     let fra = ca.frame_with_callee(m, f, siga, .None, 0u16, 0x0001u16)?
     let bad_ba = NativeSlotPlan { slots: [.Fp(0), .Stack, .Stack], callee_gp: 0u16, callee_fp: 0x0001u16 }
-    assert check_slot_plan(m, f, ind, false, fra, bad_ba, false) == .Some(.InvalidBank)
+    assert check_slot_plan(m, f, ind, false, fra, bad_ba, arm64_frame()) == .Some(.InvalidBank)
 
     let ff = spt_hot_single_slot(f64_ty, .Local, move xt_const(0, .F64, 0))
     let sigf = cx.fn_sig(m, ff)?
     let frf = cx.frame_with_callee(m, ff, sigf, .None, 0x0001u16, 0u16)?
     let bad_bx = NativeSlotPlan { slots: [.Gp(0)], callee_gp: 0x0001u16, callee_fp: 0u16 }
-    assert check_slot_plan(m, ff, [false], false, frf, bad_bx, true) == .Some(.InvalidBank)
+    assert check_slot_plan(m, ff, [false], false, frf, bad_bx, x64_frame()) == .Some(.InvalidBank)
 }
 
 test "callee_load_mem and callee_store_mem encode x64 narrow REX and ARM64 offsets" {
     let m = xt_base()
     // x64: Rbx (0, code 3) and R12 (1, code 12) at disp -8 (0xf8) for sizes 1, 2, 4, 8.
-    let cx = NativeCode { on: .X86_64Linux, memo: abi_memo(m) }
+    let cx = NativeCode { on: .X86_64Linux, machine: linux_x64_machine(), memo: abi_memo(m) }
     cx.callee_store_mem(.Gp(0), -8i32, 1) // 88 5d f8 (mov [rbp-8], bl)
     cx.callee_load_mem(.Gp(0), -8i32, 1)  // 0f b6 5d f8 (movzx ebx, byte [rbp-8])
     cx.callee_store_mem(.Gp(1), -8i32, 1) // 44 88 65 f8 (mov [rbp-8], r12b)
@@ -494,8 +494,8 @@ test "callee_load_mem and callee_store_mem encode x64 narrow REX and ARM64 offse
     cx.callee_load_mem(.Gp(2), -8i32, 2)  // 44 0f b7 6d f8 (movzx r13d, word [rbp-8])
     cx.callee_store_mem(.Gp(3), -8i32, 4) // 44 89 75 f8 (mov [rbp-8], r14d)
     cx.callee_load_mem(.Gp(4), -8i32, 8)  // 4c 8b 7d f8 (mov r15, [rbp-8])
-    assert x64_finish(mut cx.x)
-    let xb = cx.x.bytes
+    assert x64_finish(mut cx.code)
+    let xb = cx.code.bytes
     let want: Vec<u8> = [
         0x88, 0x5d, 0xf8,
         0x0f, 0xb6, 0x5d, 0xf8,
@@ -510,13 +510,13 @@ test "callee_load_mem and callee_store_mem encode x64 narrow REX and ARM64 offse
     for i in 0..want.len() { assert xb[i] == want[i] }
 
     // ARM64: large negative offsets (-300, -4200) go through x16 for X19 and S9/D8.
-    let ca = NativeCode { on: .Aarch64Linux, memo: abi_memo(m) }
+    let ca = NativeCode { on: .Aarch64Linux, machine: linux_arm64_machine(), memo: abi_memo(m) }
     ca.callee_load_mem(.Gp(0), -300i32, 8)  // ldr x19, [x16, #0] = 0xF940_0213
     ca.callee_store_mem(.Gp(0), -4200i32, 1) // strb w19, [x16, #0] = 0x3900_0213
     ca.callee_load_mem(.Fp(1), -300i32, 4)  // ldr s9, [x16, #0] = 0xBD40_0209
     ca.callee_store_mem(.Fp(0), -4200i32, 8) // str d8, [x16, #0] = 0xFD00_0208
-    assert a64_finish(mut ca.a)
-    let ab = ca.a.bytes
+    assert a64_finish(mut ca.code)
+    let ab = ca.code.bytes
     assert cst_has_u32(ab, 0xF940_0213u32)
     assert cst_has_u32(ab, 0x3900_0213u32)
     assert cst_has_u32(ab, 0xBD40_0209u32)
@@ -981,26 +981,26 @@ test "slot promotion x64 runtime: loops, calls, narrow widths, atomic sibling, c
     let f_copy = spt_copy_loop_fn(5)
 
     // Verify expected promotion masks directly on the compiled functions.
-    assert native_slot_plan(m, f_sum, Vec.filled(3, false), false, true).callee_gp == 0x0007u16
-    assert native_slot_plan(m, f_call, Vec.filled(3, false), false, true).callee_gp == 0x0007u16
-    let pn = native_slot_plan(m, f_narrow, Vec.filled(6, false), false, true)
-    assert pn.callee_gp == CALLEE_GP_X64_MASK && spt_loc(pn, 5) == .Stack
-    let pa = native_slot_plan(m, f_atom, Vec.filled(4, false), false, true)
+    assert native_slot_plan(m, f_sum, Vec.filled(3, false), false, x64_frame()).callee_gp == 0x0007u16
+    assert native_slot_plan(m, f_call, Vec.filled(3, false), false, x64_frame()).callee_gp == 0x0007u16
+    let pn = native_slot_plan(m, f_narrow, Vec.filled(6, false), false, x64_frame())
+    assert pn.callee_gp == x64_frame().saved_integers && spt_loc(pn, 5) == .Stack
+    let pa = native_slot_plan(m, f_atom, Vec.filled(4, false), false, x64_frame())
     assert pa.callee_gp == 0x0007u16 && spt_loc(pa, 3) == .Stack
-    let pw = native_slot_plan(m, f_wrap, Vec.filled(f_wrap.slots.len(), false), false, true)
-    assert pw.callee_gp == CALLEE_GP_X64_MASK
+    let pw = native_slot_plan(m, f_wrap, Vec.filled(f_wrap.slots.len(), false), false, x64_frame())
+    assert pw.callee_gp == x64_frame().saved_integers
     let sw = native_scan_with_promoted(m, f_wrap, 0, pw.slots)
     assert check_alloc_with_promoted(m, f_wrap, 0, sw, pw.slots) is .None
     assert sw.phys[sw.rows[3].left.interval] is .Gp
     assert sw.phys[sw.rows[5].left.interval] is .Gp
     assert sw.phys[sw.rows[16].left.interval] is .Gp
-    let pc = native_slot_plan(m, f_copy, Vec.filled(5, false), false, true)
-    assert pc.callee_gp == CALLEE_GP_X64_MASK
+    let pc = native_slot_plan(m, f_copy, Vec.filled(5, false), false, x64_frame())
+    assert pc.callee_gp == x64_frame().saved_integers
     let sc = native_scan_with_promoted(m, f_copy, 2, pc.slots)
     assert check_alloc_with_promoted(m, f_copy, 2, sc, pc.slots) is .None
     assert sc.rows[0].dst is .Gp && sc.phys[sc.rows[1].left.interval] is .Gp
 
-    let p_sum = native_slot_plan(m, f_sum, Vec.filled(3, false), false, true)
+    let p_sum = native_slot_plan(m, f_sum, Vec.filled(3, false), false, x64_frame())
     let (u_sum, d_sum) = spt_use_defs(m, f_sum, .X86_64Linux, .None)?
     let s_sum_b2 = native_scan_full(m, f_sum, 2, p_sum.slots, u_sum, d_sum)
     assert check_alloc_full(m, f_sum, 2, s_sum_b2, p_sum.slots, u_sum, d_sum) is .None
@@ -1015,7 +1015,7 @@ test "slot promotion x64 runtime: loops, calls, narrow widths, atomic sibling, c
     let f64_ty = m.types.len().to_u32(); m.types.push(.Scalar { scalar: .F64 })
     let f32_ty = m.types.len().to_u32(); m.types.push(.Scalar { scalar: .F32 })
     let f_skip = spt_skip_home_runtime_fn(6, u8_ty, i8_ty, i16_ty, i32_ty, i64_ty, f64_ty, f32_ty)
-    let p_sk = native_slot_plan(m, f_skip, Vec.filled(f_skip.slots.len(), false), false, true)
+    let p_sk = native_slot_plan(m, f_skip, Vec.filled(f_skip.slots.len(), false), false, x64_frame())
     let (u_sk, d_sk) = spt_use_defs(m, f_skip, .X86_64Linux, .None)?
     let s_sk0 = native_scan_full(m, f_skip, 0, p_sk.slots, u_sk, d_sk)
     assert check_alloc_full(m, f_skip, 0, s_sk0, p_sk.slots, u_sk, d_sk) is .None
@@ -1041,9 +1041,9 @@ test "slot promotion x64 runtime: loops, calls, narrow widths, atomic sibling, c
     let mc = xt_base()
     let fc = spt_sum_fn(0)
     fc.counted = .Some(spt_counted_plain(fc))
-    assert native_slot_plan(mc, fc, Vec.filled(3, false), false, true).callee_gp == 0x0007u16
+    assert native_slot_plan(mc, fc, Vec.filled(3, false), false, x64_frame()).callee_gp == 0x0007u16
     let fc_copy = spt_solve_copy_loads(spt_sum_fn(1))
-    let p_fcc = native_slot_plan(mc, fc_copy, Vec.filled(3, false), false, true)
+    let p_fcc = native_slot_plan(mc, fc_copy, Vec.filled(3, false), false, x64_frame())
     assert p_fcc.callee_gp == 0x0007u16
     let (u_fcc, d_fcc) = spt_use_defs(mc, fc_copy, .X86_64Linux, .Some(spt_empty_program()))?
     let s_fcc2 = native_scan_full(mc, fc_copy, 2, p_fcc.slots, u_fcc, d_fcc)
@@ -1215,7 +1215,7 @@ priv fn spt_use_defs(
     on: LlvmTarget,
     program: Option<NativeProgram>,
 ) -> (Vec<u8>, Vec<u8>) fails { NativeGap } {
-    let c = NativeCode { on, memo: abi_memo_at(m, .B64) }
+    let c = NativeCode { on, machine: machine_for_test(on), memo: abi_memo_at(m, .B64) }
     let sig = c.fn_sig(m, f)?
     let frame = c.frame(m, f, sig, program)?
     let empty = NativeProgram { owner: "" }
@@ -1236,7 +1236,7 @@ priv fn spt_emit_block_len(
     promoted: Vec<NativeSlotLoc>,
     scan: NativeScan,
 ) -> Vec<u8> fails { NativeGap } {
-    let c = NativeCode { on, memo: abi_memo_at(m, .B64) }
+    let c = NativeCode { on, machine: machine_for_test(on), memo: abi_memo_at(m, .B64) }
     let sig = c.fn_sig(m, f)?
     let gp = 0u16
     let fp = 0u16
@@ -1265,13 +1265,8 @@ priv fn spt_emit_block_len(
         c.ii = ii
         c.instruction(b, block.insts[ii].op)?
     }
-    if c.x86() {
-        assert x64_finish(mut c.x)
-        c.x.bytes
-    } else {
-        assert a64_finish(mut c.a)
-        c.a.bytes
-    }
+    assert finish_for_test(mut c)
+    c.code.bytes
 }
 
 priv fn spt_skip_home_runtime_fn(
@@ -1435,7 +1430,7 @@ test "skip_home shrinks promoted i=i+1 and FP loop bodies and preserves Return/C
 
     // Non-candidate Call reader keeps skip_home = false.
     let f_call = spt_sum_call_fn(0, 90)
-    let p_call = native_slot_plan(m, f_call, Vec.filled(3, false), false, true)
+    let p_call = native_slot_plan(m, f_call, Vec.filled(3, false), false, x64_frame())
     let (u_call, d_call) = spt_use_defs(m, f_call, .X86_64Linux, .None)?
     let s_call = native_scan_full(m, f_call, 2, p_call.slots, u_call, d_call)
     assert check_alloc_full(m, f_call, 2, s_call, p_call.slots, u_call, d_call) is .None
@@ -1511,29 +1506,29 @@ priv fn spt_solve_copy_loads(f: BirFunction) -> BirFunction {
 
 priv fn spt_assert_slot0_rejected(m: BirModule, f: BirFunction) fails { NativeGap } {
     let ind = Vec.filled(f.slots.len(), false)
-    assert spt_loc(native_slot_plan(m, f, ind, false, true), 0) == .Stack
-    let cx = NativeCode { on: .X86_64Linux, memo: abi_memo(m) }
+    assert spt_loc(native_slot_plan(m, f, ind, false, x64_frame()), 0) == .Stack
+    let cx = NativeCode { on: .X86_64Linux, machine: linux_x64_machine(), memo: abi_memo(m) }
     let sig = cx.fn_sig(m, f)?
     let frame = cx.frame_with_callee(m, f, sig, .None, 0x0001u16, 0u16)?
     let slots = Vec.filled(f.slots.len(), NativeSlotLoc.Stack)
     slots[0] = .Gp(0)
     let forged = NativeSlotPlan { slots, callee_gp: 0x0001u16, callee_fp: 0u16 }
-    assert check_slot_plan(m, f, ind, false, frame, forged, true) == .Some(.IneligibleSlot)
+    assert check_slot_plan(m, f, ind, false, frame, forged, x64_frame()) == .Some(.IneligibleSlot)
 }
 
 test "solved-BIR whole-slot Copy on LoadPlace promotes, skips home, and rejects mismatches" {
     let m = xt_base()
     let fc = spt_solve_copy_loads(spt_sum_fn(0))
     let ind = Vec.filled(3, false)
-    let plan = native_slot_plan(m, fc, ind, false, true)
+    let plan = native_slot_plan(m, fc, ind, false, x64_frame())
     assert plan.callee_gp == 0x0007u16 && plan.callee_fp == 0u16
 
-    let cx = NativeCode { on: .X86_64Linux, memo: abi_memo(m) }
+    let cx = NativeCode { on: .X86_64Linux, machine: linux_x64_machine(), memo: abi_memo(m) }
     let sig = cx.fn_sig(m, fc)?
     let frame = cx.frame_with_callee(m, fc, sig, .Some(spt_empty_program()), plan.callee_gp, plan.callee_fp)?
-    assert check_slot_plan(m, fc, ind, false, frame, plan, true) is .None
-    assert native_slot_plan(m, fc, ind, true, true).callee_gp == 0u16
-    assert check_slot_plan(m, fc, ind, true, frame, plan, true) == .Some(.IneligibleSlot)
+    assert check_slot_plan(m, fc, ind, false, frame, plan, x64_frame()) is .None
+    assert native_slot_plan(m, fc, ind, true, x64_frame()).callee_gp == 0u16
+    assert check_slot_plan(m, fc, ind, true, frame, plan, x64_frame()) == .Some(.IneligibleSlot)
 
     // native_reg_use_def_counts must not double-count LoadPlace + matching Copy defs.
     let (u, d) = spt_use_defs(m, fc, .X86_64Linux, .Some(spt_empty_program()))?
@@ -1594,12 +1589,12 @@ test "solved-BIR whole-slot Copy on LoadPlace promotes, skips home, and rejects 
         xt_load(4, 1),
     ], 4)])
     bad_root.blocks[0].insts[2].ownership = .Some(.Copy { dst: 1, access: .Root { at: p1 } })
-    assert native_slot_plan(m, bad_root, [false, false], false, true).callee_gp == 0u16
+    assert native_slot_plan(m, bad_root, [false, false], false, x64_frame()).callee_gp == 0u16
     spt_assert_slot0_rejected(m, bad_root)?
     let sig_r = cx.fn_sig(m, bad_root)?
     let fr_r = cx.frame_with_callee(m, bad_root, sig_r, .None, 0x0001u16, 0u16)?
     let forged_r1 = NativeSlotPlan { slots: [.Stack, .Gp(0)], callee_gp: 0x0001u16, callee_fp: 0u16 }
-    assert check_slot_plan(m, bad_root, [false, false], false, fr_r, forged_r1, true) == .Some(.IneligibleSlot)
+    assert check_slot_plan(m, bad_root, [false, false], false, fr_r, forged_r1, x64_frame()) == .Some(.IneligibleSlot)
 
     // StorePlace with any ownership row (.Fill or .Copy) remains disqualified.
     let bad_st_fill = spt_hot_single_slot(1, .Local, move xt_const(0, .U64, 1))

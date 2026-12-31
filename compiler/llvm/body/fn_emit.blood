@@ -178,7 +178,7 @@ pub struct FnEmitter {
     ptr_width: PtrWidth = PtrWidth.B64
     target: LlvmTarget = LlvmTarget.X86_64Linux
     pub rt_mode: RtMode = .Program
-    simd_isa: SimdIsa = SimdIsa.Generic
+    cpu_level: CpuLevel = BASELINE_LEVEL
     target_attrs: TargetCpuAttrs = TargetCpuAttrs {}
     source: Option<UnitSource> = Option<UnitSource>.None
     /// Raw `UnitSource.file` for which `sanitized_file` was computed; empty until populated.
@@ -218,6 +218,11 @@ pub struct FnEmitter {
     /// Per-function cache of [[enum_glue_mix]] summaries keyed by enum `def`, keeping repeated
     /// inline drop/retain guards on large enums O(1) after the first site.
     priv enum_glue_mix: Map<u32, EnumGlueMix> = Map.new<u32, EnumGlueMix>()
+}
+
+/// The CPU settings of the whole build, for code that other functions share.
+pub fn FnEmitter.build_cpu(fe: FnEmitter) -> CpuBuild {
+    CpuBuild { target: fe.target, level: fe.cpu_level, attrs: fe.target_attrs }
 }
 
 /// Raw integer SSA operand backing an in-block `ExtractEnumTag` or `ReadRecTag` of a multi-unit

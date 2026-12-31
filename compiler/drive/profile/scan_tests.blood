@@ -76,7 +76,7 @@ test "profile preserves first-seen order across many traps and skips map work ou
     relocs.push("bounds_check_0")
     relocs.push("bounds_check_37")
     let flat = Vec.filled(8, 0x90u8)
-    let obj = ProfObjFn { sym: "app.many", arch: .X86_64, code_off: 0, code_len: 8, relocs }
+    let obj = ProfObjFn { sym: "app.many", arch: .Some(.X86_64), code_off: 0, code_len: 8, relocs }
     let flat_out: Vec<ProfileFinding> = []
     let flat_facts: Option<ProfBirFacts> = .Some(ProfBirFacts { name: "app.many", has_loop: false })
     let empty_evicted = Map.new<str, str>()
@@ -126,7 +126,7 @@ test "profile objdump trap fallback advises asm inspection without slicing or ho
     let sym = "blood$$app.od$$44444444444444444444444444444444"
     let dis = "0000000000001000 <$sym>:\n  1000:\tcallq\t0x0 <__blood_trap_integer_overflow>\n"
     let acc = prof_k2_static_acc()
-    prof_k2_merge_objdump(profile_scan_disasm(dis, .Objdump, .Other, ""), Map.new(), Map.new(),
+    prof_k2_merge_objdump(profile_scan_disasm(dis, .Objdump, .None, ""), Map.new(), Map.new(),
         "", mut acc)
     assert acc.all.len() == 1
     assert acc.all[0].fix == "inspect the surviving trap site with --fn <name> --asm"
@@ -138,7 +138,7 @@ priv fn scan_a64_frame(words: [u32], rmk: SpillRemark) -> (u64, Vec<ProfileFindi
     let bv = code.view_of()
     let obj = ProfObjFn {
         sym: "blood$$app.probe$$0123456789abcdef",
-        arch: .Aarch64,
+        arch: .Some(.Aarch64),
         code_off: 0,
         code_len: bv.len(),
         relocs: [],

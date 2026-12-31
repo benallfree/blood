@@ -1,0 +1,11 @@
+/// WebAssembly on WASI preview 1.
+namespace compiler;
+
+pub const TARGET_WASM32_WASI: TargetDefinition = TargetDefinition {
+    target: .Wasm32Wasi, name: .Some("wasm32-wasi"), triple: "wasm32-wasip1", system: SYSTEM_WASI,
+    ..TARGET_WASM32_UNKNOWN
+}
+
+pub fn wasm32_wasi_hooks() -> TargetHooks {
+    wasi_hooks()
+}

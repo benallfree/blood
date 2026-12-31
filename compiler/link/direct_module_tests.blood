@@ -159,7 +159,7 @@ test "prepare.blood unit, const, nominal, and callee projection emits test, fall
         let nom_map = Map.new<LayoutId, NominalLayout>()
         for n in nom_list { nom_map.insert(nominal_layout_id(n), n.clone()) }
 
-        let rt_tbl = compiler.runtime_decls(compiler.RtMode.Program)
+        let rt_tbl = compiler.runtime_decls_for_target(compiler.RtMode.Program, .X86_64Linux)
         let opts = UnitDirectOptions { target: target_triple.clone(), located: false, unchecked_bounds: false, recoverable_handles: false }
 
         let plain_uid = unit_id_of(lu_plain.clone())

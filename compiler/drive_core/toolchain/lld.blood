@@ -1091,8 +1091,8 @@ priv fn resolve_elf_lld_with(
     let raw = match req.raw_cc { .Some(r) => r.clone(), .None => req.cc_path.clone() }
     let live_host = lld_env is .None
     let env_blocked = live_host && !(mode is .ChoiceOnly) && link_env_has_target_override()
-    if req.target.is_android() {
-        let choice = link_elf_lld_for_android_checked(raw, req.cc_path)
+    if req.target.toolchain().sdk_lld is .Some(find_lld) {
+        let choice = find_lld(raw, req.cc_path)
         let program: Option<str> = if mode is .ChoiceOnly || env_blocked || !choice.driver_is_clang {
             .None
         } else {

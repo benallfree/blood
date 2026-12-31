@@ -845,7 +845,7 @@ pub fn direct_unit_input_with_leaf_pool(
         id, self_fail, self_owner, env.label_by_id.get_cloned(id), env.blame_by_id.get_cloned(id),
     )?
     let eff_steps = compiler.effective_unit_steps(self_sym.unit_name, steps)
-    let rt_decls = db_select_rt_decls(rt_table, env, uf, eff_steps, opts.unchecked_bounds, b.layout.types, enums, leaves)?
+    let rt_decls = db_select_rt_decls(rt_table, env, uf, eff_steps, opts.unchecked_bounds, b.layout.types, enums, leaves, callees)?
     let self_decl = if steps is compiler.StepCount.Off {
         match env.callee_by_id.get_view(id) {
             Option.Some(ca) => compiler.render_effect_attrs(compiler.FnEffect { memory: ca.memory, willreturn: ca.willreturn }),
@@ -874,7 +874,7 @@ pub fn direct_unit_input_with_leaf_pool(
         target: opts.target.clone(), self_sym, function: uf, steps: eff_steps,
         located: opts.located, unchecked_bounds: opts.unchecked_bounds, recoverable_handles: opts.recoverable_handles,
         types: b.layout.types, structs, enums, callees, runtime, services: [], consts, rt_decls, leaves, decl_attrs: self_decl,
-        apple_objc: opts.apple_objc, simd_isa: opts.simd_isa, rt_mode: opts.rt_mode,
+        apple_objc: opts.apple_objc, cpu_level: opts.cpu_level, rt_mode: opts.rt_mode,
         target_attrs: opts.target_attrs.clone(), nominal_hashes_verified: true,
         quotes, sym_hashes,
     }

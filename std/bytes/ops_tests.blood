@@ -919,3 +919,14 @@ test "find falls back to zero-alloc Two-Way on periodic needles" {
     assert budget_find_periodic(log_v.view_of()[0u64..hit_at], target) == hit_at
     assert budget_find_periodic(log_v.view_of(), target) == hit_at
 }
+
+test "find_non_ascii_words finds the same byte as find_non_ascii at every offset and length" {
+    let d: Vec<u8> = Vec.filled(40, 'a')
+    for hit in 0..41 {
+        if hit < 40 { d[hit] = 0x80 }
+        for from in 0..=40 { for to in from..=40 {
+            assert find_non_ascii_words(d.view_of(), from, to) == std.bytes.find_non_ascii(d.view_of(), from, to)
+        } }
+        if hit < 40 { d[hit] = 'a' }
+    }
+}

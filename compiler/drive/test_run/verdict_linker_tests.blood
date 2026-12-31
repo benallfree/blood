@@ -516,7 +516,7 @@ test "verdict context: default ELF linker on LinkLld.Absent, fail-closed gates, 
     if !std.os.linux() { return }
     provide { std.os.Libc, std.sys.SystemFs } {
         let host_target = blood.drive_core.physical_host_target()
-        if host_target.is_musl() { return }
+        if host_target.spec.env() is .Musl { return }
         let dir = std.os.temp_dir(sse_tmp(), "verdict-elf-default-ld")?
         defer { std.os.remove_all(dir) ?? () }
         let bin = "$dir/bin"
@@ -622,7 +622,7 @@ test "verdict context: default ELF linker on LinkLld.Absent, fail-closed gates, 
         let hm1 = k2_verdict_context_with(id, lib_hash, target, policy, false, false) ?? fail NotFound {}
         write_exec_file(mold, v2)?
         assert k2_verdict_context_with(id, lib_hash, target, policy, false, false) == .Some(hm1)
-        if host_target.env() is compiler.ParsedEnv.Gnu {
+        if host_target.spec.env() is compiler.ParsedEnv.Gnu {
             blood.drive_core.host_setenv("VLT_ABSENT_RACE_LLD", "1")
             assert k2_verdict_context_with(id, lib_hash, target, policy, false, false) is .None
             assert blood.drive_core.elf_mold_host_toolchain_ready(host_target, fake_clang)

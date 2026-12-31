@@ -148,7 +148,7 @@ test "profile asm diff: classifies Mach-O ARM64 calls, paired addends, tail jump
     let names: Vec<str> = [c.name.clone() for c in top]
     assert names == ["_blood$$std.rt.buf_grow_val$$1234", "___blood_buf_cow_u8", "___blood_trap_bounds_check", "_my_panic_trap", "_tail"]
     assert top[0].count == 2
-    let (clean, n) = prof_asm_sanitize_for_mca(lines, true)
+    let (clean, n) = prof_asm_sanitize_for_mca(lines, false)
     assert n == 9
     assert !clean.contains("ARM64_RELOC_")
 }
@@ -181,7 +181,7 @@ test "profile asm diff: classifies Mach-O x86-64 and COFF call and GOT relocatio
     assert mix.alloc_calls == 1
     let names: Vec<str> = [c.name.clone() for c in top]
     assert names == ["___blood_buf_cow_u8", "___blood_trap_bounds_check", "_abort", "_helper", "_my_malloc_buf", "_tail"]
-    let (clean, n) = prof_asm_sanitize_for_mca(x64, false)
+    let (clean, n) = prof_asm_sanitize_for_mca(x64, true)
     assert n == 8
     assert !clean.contains("X86_64_RELOC_")
 

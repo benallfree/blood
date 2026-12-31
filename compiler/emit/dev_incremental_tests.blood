@@ -70,7 +70,7 @@ test "arm64 prewarm skips libraries and cross-host builds even with a provision 
         for kind in [blood.drive_core.LinkKind.CDylib, blood.drive_core.LinkKind.Executable] {
             if kind is .Executable && std.os.macos() && std.os.host_arch() == .Some(.Aarch64) { continue }
             let opts = ConductBuildOptions { target: "aarch64-apple-darwin", cc_path: "/no-such-cc", kind }
-            assert !dev_arm64_candidate(.Dev, "aarch64-apple-darwin", opts)
+            assert dev_image_candidate(.Dev, "aarch64-apple-darwin", opts) is .None
         }
     }
 }
@@ -350,7 +350,7 @@ priv fn di_objc_req(prod: blood_core.Product, pkg: blood.PkgMeta, cache_dir: str
 priv fn di_objc_selection(prod: blood_core.Product, link: blood.query.LinkInputs, target: str, emitter: compiler.UnitEmitterId, objs_dir: str, clang: str) -> DevSelection {
     let contract = DevContract {
         selection: .Single(prod), fence: di_hash(91), provider: selection_provider(link.clone()),
-        backend: .Arm64, target: target.clone(), emitter: emitter.clone(), purpose: .Dev, clang: clang.clone(), cache: objs_dir.clone(), jobs: 1,
+        on: .Aarch64MacOs, target: target.clone(), emitter: emitter.clone(), purpose: .Dev, clang: clang.clone(), cache: objs_dir.clone(), jobs: 1,
     }
     DevSelection { contract, rows: link.units.clone(), sources: Map.new() }
 }
@@ -669,7 +669,7 @@ test "selection projection forces full export cones to match selected_stamp" {
         let sel_rows: Vec<blood.query.DevRow> = []
         let dummy_prod = blood_core.Product { subject: .Member(blood_core.DefId { hi: 1, lo: 1 }), phase: .Link }
         let contract = DevContract {
-            selection: .Single(dummy_prod), fence: di_hash(1), provider: di_hash(2), backend: .X64,
+            selection: .Single(dummy_prod), fence: di_hash(1), provider: di_hash(2), on: .X86_64Linux,
             target: target.clone(), emitter, purpose: .Dev, clang: "/usr/bin/clang",
             cache: "$dir_path/objs", jobs: 1,
         }
@@ -885,7 +885,7 @@ test "selection projection keeps companion grow guard across direct capacity edi
 
         // Dev projection keeps `fill` in the companion (with its guard) and `mk_cap` direct.
         let contract = DevContract {
-            selection: .Single(prod), fence: di_hash(11), provider: provider1, backend: .X64,
+            selection: .Single(prod), fence: di_hash(11), provider: provider1, on: .X86_64Linux,
             target: target.clone(), emitter: emitter.clone(), purpose: .Dev,
             clang: "/usr/bin/clang", cache: "$dir_path/objs", jobs: 1,
         }
@@ -1003,12 +1003,12 @@ test "dev_selection_image refuses a cached provider snapshot under strict standa
         let t2 = dx_write_tool(d2, script)?
         let link_cc = "$root/cc-link"
         assert std.r#test.try_make_file_link(link_cc.clone(), t1)?
-        let opts = ConductBuildOptions { target: DX_TARGET, objs_dir: objs_dir.clone(), cc_path: link_cc.clone(), dev_backend: .Some(.X64) }
+        let opts = ConductBuildOptions { target: DX_TARGET, objs_dir: objs_dir.clone(), cc_path: link_cc.clone(), dev_generator: .Some(.Own(.X86_64Linux)) }
         let stream = dev_stream_for(prod.clone(), .Dev, opts.clone(), emitter.clone(), identity.image, out.clone(), true) ?? return assert false
         assert stream.standalone
         let contract = DevContract {
             selection: .Single(prod.clone()), fence: di_hash(93), provider: selection_provider(link.clone()),
-            backend: .X64, target: DX_TARGET, emitter, purpose: .Dev, clang: link_cc.clone(), cache: objs_dir, jobs: 1,
+            on: .X86_64Linux, target: DX_TARGET, emitter, purpose: .Dev, clang: link_cc.clone(), cache: objs_dir, jobs: 1,
         }
         let sel = DevSelection { contract, rows: link.units.clone(), sources: Map.new() }
         let dir = DevDirectory { provider: selection_provider(link.clone()) }
@@ -1118,14 +1118,14 @@ test "dev_hot_create_with and selection_patch_open reject stale provider CcIdent
         std.sys.Fs.make_dir_all(cc_dir)?
         let fake_ld = dx_write_named_tool(root, "ld", [1u8, 2u8])?
         let cc_path = dx_write_tool(cc_dir, dx_driver_stub_bytes(fake_ld, "t2-v1"))?
-        let opts = ConductBuildOptions { target: DX_TARGET, objs_dir: objs_dir.clone(), cc_path: cc_path.clone(), dev_backend: .Some(.X64) }
+        let opts = ConductBuildOptions { target: DX_TARGET, objs_dir: objs_dir.clone(), cc_path: cc_path.clone(), dev_generator: .Some(.Own(.X86_64Linux)) }
         let stream = dev_stream_for(prod, .Dev, opts, emitter.clone(), di_hash(96), out, true) ?? return assert false
         assert stream.standalone
         let l1_stream = DevStream { base: "${stream.base}-l1", standalone: false, no_cc_layer1: true, ..stream.clone() }
         let reg_stream = DevStream { base: "${stream.base}-reg", standalone: false, no_cc_layer1: false, ..stream.clone() }
         let contract = DevContract {
             selection: .Single(prod), fence: di_hash(97), provider: selection_provider(link.clone()),
-            backend: .X64, target: DX_TARGET, emitter, purpose: .Dev, clang: cc_path.clone(), cache: objs_dir, jobs: 1,
+            on: .X86_64Linux, target: DX_TARGET, emitter, purpose: .Dev, clang: cc_path.clone(), cache: objs_dir, jobs: 1,
         }
         let sel = DevSelection { contract, rows: link.units.clone(), sources: Map.new() }
         let dir = DevDirectory { provider: selection_provider(link.clone()) }
@@ -1237,13 +1237,13 @@ test "ordinary stream selection_patch_open rejects B -> A -> B clang symlink ret
         let cc_b = dx_write_tool(dir_b, dx_driver_stub_bytes(fake_ld, "bb"))?
         let cc_link = "$root/cc-link"
         if !std.r#test.try_make_file_link(cc_link, cc_b)? { return }
-        let opts = ConductBuildOptions { target: DX_TARGET, objs_dir: objs_dir.clone(), cc_path: cc_link.clone(), dev_backend: .Some(.X64) }
+        let opts = ConductBuildOptions { target: DX_TARGET, objs_dir: objs_dir.clone(), cc_path: cc_link.clone(), dev_generator: .Some(.Own(.X86_64Linux)) }
         let stream_b = dev_stream_for(prod, .Dev, opts, emitter, di_hash(99), out, true) ?? return assert false
         assert !stream_b.standalone && !stream_b.no_cc_layer1
 
         let contract = DevContract {
             selection: .Single(prod), fence: di_hash(100), provider: selection_provider(link),
-            backend: .X64, target: DX_TARGET, emitter: emitter.clone(), purpose: .Dev, clang: cc_link.clone(), cache: objs_dir, jobs: 1,
+            on: .X86_64Linux, target: DX_TARGET, emitter: emitter.clone(), purpose: .Dev, clang: cc_link.clone(), cache: objs_dir, jobs: 1,
         }
         let sel = DevSelection { contract, rows: link.units.clone(), sources: Map.new() }
         let dir = DevDirectory { provider: selection_provider(link) }
@@ -1324,7 +1324,7 @@ test "dev_selection_image builds and warm-updates standalone x64 programs with c
         let host_cache = "$root/host-cache"
         let ext_prov = "$root/ext-provision"
         blood.drive_core.host_setenv("BLOOD_DEV_PROVISION", ext_prov)
-        let opts = ConductBuildOptions { target: DX_TARGET, objs_dir: objs_dir.clone(), host_cache: .Some(host_cache.clone()), cc_path: "/nonexistent/clang", dev_backend: .Some(.X64) }
+        let opts = ConductBuildOptions { target: DX_TARGET, objs_dir: objs_dir.clone(), host_cache: .Some(host_cache.clone()), cc_path: "/nonexistent/clang", dev_generator: .Some(.Own(.X86_64Linux)) }
         let stream = dev_stream_for(prod.clone(), .Dev, opts.clone(), emitter, identity.image, out.clone(), true) ?? return assert false
         assert stream.standalone
 
@@ -1424,7 +1424,7 @@ test "dev_package fingerprints repeated and large native objects, invalidates in
         std.sys.Fs.write(big, lpt_macho64_obj(.None, big_tag.view_of()))?
 
         let disk = blood.drive_core.system_disk()
-        let base = ConductBuildOptions { target: "aarch64-apple-darwin", cc_path: "/usr/bin/clang", objs_dir: objs_dir.clone(), dev_backend: .Some(.Arm64), jobs: 1u64 }
+        let base = ConductBuildOptions { target: "aarch64-apple-darwin", cc_path: "/usr/bin/clang", objs_dir: objs_dir.clone(), dev_generator: .Some(.Own(.Aarch64MacOs)), jobs: 1u64 }
         let paths: Vec<str> = [obj.clone(), obj.clone(), big.clone()]
         let opts = ConductBuildOptions {
             link: NativeLinkSpec { inputs: blood.drive_core.LinkInputs { native_objs: paths.clone() } },
@@ -1742,7 +1742,7 @@ test "dev_native_inputs fingerprints libs in search order and fails closed when 
         assert !dev_native_inputs(mut disk, opts_colon_o, .Test, cc)?.proved
 
         // 9. Non-arm64 x64 native specs stay empty and proved.
-        let x64_pkg = dev_package(mut disk, ConductBuildOptions { dev_backend: .Some(.X64), link: opts_wl.link, ..base_opts }, .Test)?
+        let x64_pkg = dev_package(mut disk, ConductBuildOptions { dev_generator: .Some(.Own(.X86_64Linux)), link: opts_wl.link, ..base_opts }, .Test)?
         assert x64_pkg.proved && x64_pkg.args.len() == 0u64 && x64_pkg.dependencies.len() == 0u64
     }
 }
@@ -1769,7 +1769,7 @@ test "dev_package invalidates arm64 provider on static library rebuild and decli
         let target = "aarch64-apple-darwin"
         let clang = "/usr/bin/clang"
         let disk = blood.drive_core.system_disk()
-        let base_opts = ConductBuildOptions { target: target.clone(), cc_path: clang.clone(), objs_dir: objs_dir.clone(), dev_backend: .Some(.Arm64), jobs: 1u64 }
+        let base_opts = ConductBuildOptions { target: target.clone(), cc_path: clang.clone(), objs_dir: objs_dir.clone(), dev_generator: .Some(.Own(.Aarch64MacOs)), jobs: 1u64 }
 
         // Real macOS system library (SDK .tbd) stays proved and reusable.
         let sys_opts = ConductBuildOptions {
@@ -2138,7 +2138,7 @@ test "standalone x64 decline reuses prepared projection without second close or 
         let emitter = compiler.unit_emitter_id(blood.Hash.def(ed_hash(9793)), "")?
         let contract = DevContract {
             selection: .Single(prod), fence: di_hash(95), provider: selection_provider(link.clone()),
-            backend: .X64, target: DX_TARGET, emitter, purpose: .Dev, clang: "/no-such-cc",
+            on: .X86_64Linux, target: DX_TARGET, emitter, purpose: .Dev, clang: "/no-such-cc",
             cache: objs_dir.clone(), jobs: 1,
         }
         let sel = DevSelection { contract, rows: link.units.clone(), sources: Map.new() }
@@ -2204,7 +2204,7 @@ test "standalone x64 decline reuses prepared projection without second close or 
                 let missing_res = try dev_solve_bridges(bridge_ctx)
                 assert missing_res is .Err(.BodyGap { reason, .. }) && reason == "unresolved provider root"
                 let bundle = dev_bundle_summary(prep.prog)
-                let proj = dev_finish_provider(DevProviderTarget { bundle, ctx, backend: "x64", x64: true }, move prep.checked.clone(), move inp, move units, Map.new(), mut dir1, DevProviderTimings { start: 0, planned: prep.planned, verified: prep.verified, lower, native })?
+                let proj = dev_finish_provider(DevProviderTarget { bundle, ctx, on: .X86_64Linux }, move prep.checked.clone(), move inp, move units, Map.new(), mut dir1, DevProviderTimings { start: 0, planned: prep.planned, verified: prep.verified, lower, native })?
                 assert proj.reverified == 0 && proj.request.cache.ends_with("/dev-x64/provider")
                 assert proj.request.cache.starts_with(std.sys.Fs.resolve(host_cache)?)
 
@@ -2218,7 +2218,7 @@ test "standalone x64 decline reuses prepared projection without second close or 
                     assert rinp.host_cache_access is HostCacheAccess.ReadOnly
                     rinp.cc = real_cc.clone()
                     let rdir = dir.clone()
-                    let rproj = dev_finish_provider(DevProviderTarget { bundle, ctx: rctx, backend: "x64", x64: true }, move prep.checked.clone(), move rinp, move runits, Map.new(), mut rdir, DevProviderTimings { start: 0, planned: prep.planned, verified: prep.verified, lower: rl, native: rn })?
+                    let rproj = dev_finish_provider(DevProviderTarget { bundle, ctx: rctx, on: .X86_64Linux }, move prep.checked.clone(), move rinp, move runits, Map.new(), mut rdir, DevProviderTimings { start: 0, planned: prep.planned, verified: prep.verified, lower: rl, native: rn })?
                     assert rproj.request.cache == std.sys.Fs.resolve("$objs_dir/dev-x64/provider")?
                     assert !(std.sys.Fs.exists(ro_hc) ?? true)
                     assert !(std.sys.Fs.exists(ext_prov.clone()) ?? true)
@@ -2227,7 +2227,7 @@ test "standalone x64 decline reuses prepared projection without second close or 
                 let none_attempt = dev_try_standalone_prepared(prep.clone(), sel, scc, Option<str>.None, HostCacheAccess.ReadWrite, dir.clone(), 0)?
                 if move none_attempt is .Declined { reused: .Some((nctx, ninp, nunits, nl, nn)), .. } {
                     ninp.cc = real_cc
-                    let nproj = dev_finish_provider(DevProviderTarget { bundle, ctx: nctx, backend: "x64", x64: true }, move prep.checked, move ninp, move nunits, Map.new(), mut dir, DevProviderTimings { start: 0, planned: prep.planned, verified: prep.verified, lower: nl, native: nn })?
+                    let nproj = dev_finish_provider(DevProviderTarget { bundle, ctx: nctx, on: .X86_64Linux }, move prep.checked, move ninp, move nunits, Map.new(), mut dir, DevProviderTimings { start: 0, planned: prep.planned, verified: prep.verified, lower: nl, native: nn })?
                     assert nproj.request.cache == std.sys.Fs.resolve("$objs_dir/dev-x64/provider")?
                     assert !(std.sys.Fs.exists(ext_prov) ?? true)
                 } else { assert false }
@@ -2312,7 +2312,7 @@ test "selection_project_cold reuses matching Layer-1 checked closure and recompu
         let provider = selection_provider(link.clone())
         let contract = DevContract {
             selection: .Single(prod), fence: di_hash(96), provider,
-            backend: .X64, target: DX_TARGET, emitter, purpose: .Dev, clang: "/no-such-cc",
+            on: .X86_64Linux, target: DX_TARGET, emitter, purpose: .Dev, clang: "/no-such-cc",
             cache: objs_dir, jobs: 1,
         }
         let sel = DevSelection { contract: contract.clone(), rows: link.units, sources: Map.new() }
@@ -2758,7 +2758,7 @@ test "selected_stamp matches dev_source_stamp_view via borrowed source view" {
     let dummy_prod = blood_core.Product { subject: .Member(blood_core.DefId { hi: 1, lo: 1 }), phase: .Link }
     let emitter = compiler.unit_emitter_id(blood.Hash.def(ed_hash(9795)), "")?
     let contract = DevContract {
-        selection: .Single(dummy_prod), fence: di_hash(1), provider: di_hash(2), backend: .X64,
+        selection: .Single(dummy_prod), fence: di_hash(1), provider: di_hash(2), on: .X86_64Linux,
         target: DX_TARGET, emitter, purpose: .Dev, clang: "/no-such-cc", cache: "/no-such-cache", jobs: 1,
     }
     let id_a = blood.link.UnitId.Content { hash: di_hash(10) }
@@ -2961,7 +2961,7 @@ test "dev_delta_fits and selection_diff invalidate inlined_deps without over-inv
     let emitter = compiler.unit_emitter_id(blood.Hash.def(ed_hash(9796)), "")?
     let prov = di_hash(18)
     let contract = DevContract {
-        selection: .Single(dummy_prod), fence: di_hash(1), provider: prov, backend: .X64,
+        selection: .Single(dummy_prod), fence: di_hash(1), provider: prov, on: .X86_64Linux,
         target: DX_TARGET, emitter, purpose: .Dev, clang: "/no-such-cc", cache: "/no-such-cache", jobs: 1,
     }
     let sig = di_hash(19)
@@ -3056,7 +3056,7 @@ test "dev_lower_input and dev_stage_units inline leaves, record deps, and fail c
         assert obj.text.len() > 0u64
         assert syms == [add_sym.clone()]
         let caller_obj_sym = obj.symbols[0].name.clone()
-        let add_obj_sym = dev_obj_sym_of_raw(add_sym, is_macho)
+        let add_obj_sym = dev_obj_sym_of_raw(add_sym, if is_macho { "_" } else { "" })
 
         // dev_lower_program_deps clears uin.leaves and eliminates both calls to add.
         let direct_uin = caller_off.clone()
@@ -3197,7 +3197,7 @@ test "dev_partition_with attaches direct leaves, drops add relocation, and drive
             let sig = di_hash(602)
             let contract = DevContract {
                 selection: .Single(dummy_prod), fence: di_hash(600), provider: prov,
-                backend: if is_macho { .Arm64 } else { .X64 }, target: target.clone(), emitter,
+                on: if is_macho { .Aarch64MacOs } else { .X86_64Linux }, target: target.clone(), emitter,
                 purpose: .Dev, clang: "/no-such-cc", cache: "/no-such-cache", jobs: 1u64,
             }
             let r_add = blood.query.DevRow {
@@ -3294,7 +3294,7 @@ test "dev_resolve_partition_deps drops declined and transitive callers to a fixp
             (h_lo, "${pfx}sym_lo", []),
             (h_hi, "${pfx}sym_hi", []),
         ]
-        let out = dev_resolve_partition_deps(entries, is_macho)
+        let out = dev_resolve_partition_deps(entries, pfx)
         assert out.len() == 9
         assert out[0] is .None
         assert out[1] is .None
@@ -3464,7 +3464,7 @@ test "selection_provider streams without hex allocs, dev_source_stamp_view_into 
     let dummy_prod = blood_core.Product { subject: .Member(blood_core.DefId { hi: 1u64, lo: 1u64 }), phase: .Link }
     let emitter = compiler.unit_emitter_id(blood.Hash.def(ed_hash(9796)), "")?
     let contract = DevContract {
-        selection: .Single(dummy_prod), fence: di_hash(1), provider: got_prov, backend: .X64,
+        selection: .Single(dummy_prod), fence: di_hash(1), provider: got_prov, on: .X86_64Linux,
         target: DX_TARGET, emitter, purpose: .Dev, clang: "/no-such-cc", cache: "/no-such-cache", jobs: 1,
     }
     let n_rows: u64 = 100u64
@@ -3843,7 +3843,7 @@ test "dev_selection_image hot-patches standalone x64 executables across relative
         pkg_names.insert(pkg.id, "app")
         let emitter = compiler.unit_emitter_id(blood.Hash.def(ed_hash(9799u64)), "")?
         let identity = BinaryIdentity { image: di_hash(97), stages: blood.drive_core.StageIds.ephemeral("di-rel-x64"), emitter: emitter.clone(), query: di_hash(97) }
-        let opts = ConductBuildOptions { target: DX_TARGET, objs_dir, cc_path: "/nonexistent/clang", dev_backend: .Some(.X64) }
+        let opts = ConductBuildOptions { target: DX_TARGET, objs_dir, cc_path: "/nonexistent/clang", dev_generator: .Some(.Own(.X86_64Linux)) }
 
         let steps: Vec<(str, str, u8)> = [
             ("demo", "$work/demo", 11u8),

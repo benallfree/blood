@@ -13,7 +13,7 @@ fn NativeCode.alloc_cell(mut c: NativeCode, b: NativeBody, size: u64, align: u64
     c.imm(.A0, size)
     c.imm(.A1, align)
     c.site(b.sites, .A2)
-    c.call_sym(if c.x86() { "__blood_cell_alloc" } else { "blood_dev_cell_alloc" })
+    c.call_sym("${c.machine.symbols.runtime_prefix}cell_alloc")
 }
 fn NativeCode.fill_cell(mut c: NativeCode, b: NativeBody, dst: u32, ptr: i32, start: u64, plan: LayoutPlan, fields: Vec<u32>) fails { NativeGap } {
     for i in 0..fields.len() {
@@ -31,20 +31,16 @@ priv fn checked_i32(n: u64) -> Option<i32> {
     if n > 0x7fff_ffffu64 { .None } else { .Some(n.to_i32()) }
 }
 fn NativeCode.address(mut c: NativeCode, d: G, move name: str) {
-    if c.x86() { x64_mov_got(mut c.x, d.x(), move name) }
-    else { bl_sym(mut c.a, "$ARM64_CONST_GETTER$name"); c.mov(d, .A0) }
+    let address = c.machine.symbols.address
+    address(mut c, d, move name)
 }
 priv fn NativeCode.init_fn(mut c: NativeCode, b: NativeBody, dst: u32, code: u32) fails { NativeGap } {
     let thunk = b.sites.thunks.get(code) ?? fail NativeGap.Call(.MissingClosureThunk)
     match thunk {
         .Adapter(name) => c.address(.Acc, move name)
         .Tail(name) => {
-            if c.x86() { fail NativeGap.Call(.MissingClosureAdapter) }
-            let done = c.label()
-            require_arm64_fit(adr_offset(mut c.a, .X9, 8))
-            c.jump(done)
-            jump_sym(mut c.a, move name)
-            c.bind(done)
+            let .Some(jump_stub) = c.machine.symbols.jump_stub else { fail NativeGap.Call(.MissingClosureAdapter) }
+            jump_stub(mut c, move name)
         }
     }
     c.st(.Fp, b.reg(dst), .Acc)
@@ -172,7 +168,8 @@ priv fn NativeCode.snapshot(mut c: NativeCode, b: NativeBody, s: NativeSnapshot,
         c.imm(.A0, s.bytes)
         c.call_c(b, "malloc")
         c.zero_flags(ret)
-        c.branch(.Eq, c.trap)
+        let trap = c.trap
+        c.branch(.Eq, trap)
         c.st(.Fp, s.scratch, ret)
         c.bump_heap_counter("heap_allocs", 1)
         c.bump_heap_counter("heap_bytes", s.bytes)
@@ -313,8 +310,8 @@ fn NativeCode.check_call(mut c: NativeCode, b: NativeBody, site: u32, ok: u32) f
     c.ld(.A3, .Sp, 16)
     c.ld(.A4, .Sp, 24)
     c.ld(.A5, .Sp, 32)
-    if !c.x86() { ldr_x(mut c.a, .X6, .Sp, 0); ldr_x(mut c.a, .X7, .Sp, 8) }
+    for i in 6..c.machine.calls.integer_args { c.ld(.Arg(i), .Sp, ((i - 6) * 8).to_i32()) }
     c.call_sym("__blood_dev_check")
-    if c.x86() { ud2(mut c.x) } else { brk(mut c.a, 1) }
+    c.trap_here()
     c.bind(pass)
 }

@@ -1,0 +1,10 @@
+/// WebAssembly with 32-bit pointers.
+namespace compiler;
+
+pub const CPU_WASM32: TargetCpu = TargetCpu {
+    arch: .Wasm32, ptr_width: .B32, endian: .Little,
+    frame_address: false, call_tail_bytes: 1,
+    volatile_u64: true, vec16: .Sixteen, widens_f16: true, miscompiles_overflow_masks: false, shares_loop_divisors: false, jumps_to_addresses: false,
+}
+
+pub fn wasm32_cpu_hooks() -> CpuHooks { CpuHooks { sha256: wasm32_sha256, lane_op: wasm32_lane_op, flags: wasm32_cpu_flags(), ..software_cpu_hooks() } }

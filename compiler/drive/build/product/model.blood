@@ -331,9 +331,9 @@ fn build_product_base(disk: blood.drive_core.Disk, inv: CliInvocation, root: str
     // which the native proof hashes like any host linker. Other cross targets stay unreceipted.
     let triple = qv2_target_triple(inv.cmd)
     let Option.Some(parsed_t) = (try blood.drive_core.Target.parse_or_host(triple)).ok() else { return .None }
-    if (triple != host && !parsed_t.is_wasm()) || host_t.is_windows() { return .None }
+    if (triple != host && !parsed_t.toolchain().host_tools_only) || host_t.is_windows() { return .None }
     // A C header rides a native link only: [[build_product_header]] stamps it beside the library.
-    if emit_header is .Some(_) && parsed_t.is_wasm() { return .None }
+    if emit_header is .Some(_) && !parsed_t.system().has_host_process { return .None }
     if host_t.is_apple() && blood.drive_core.env_text("TOOLCHAINS") != "" { return .None }
     if build_cache_env_bypassed() { return .None }
     let cwd = blood.drive_core.call_cwd() ?? return .None
@@ -509,7 +509,7 @@ fn build_product_spec(mut disk: blood.drive_core.Disk, root_key: str, saved: Bui
     let l = (try blood.drive_core.pkg_native_validated(mut disk, root_key, saved.path, link_target, symbols_cache, false, .Offline)).ok() ?? return .None
     let resolved = blood.emit.native_link_from_spec(move l)
     if kind is .Dylib { return .Some(blood.emit.NativeLinkSpec {}) }
-    if !parsed_t.is_wasm() { return .Some(resolved) }
+    if !parsed_t.system().links_reached_c_only { return .Some(resolved) }
     let reached = Set.new<str>()
     for r in saved.reached { let _ = reached.insert(r.clone()) }
     .Some(qv2_wasm_filter_native(mut disk, root_key, reached, resolved, target))

@@ -1,0 +1,245 @@
+/// What the profiler knows about 64-bit Arm.
+namespace blood.drive;
+
+pub fn prof_arm64() -> ProfCpu {
+    ProfCpu {
+        // `+all` (LLVM 15+) decodes instructions newer than Armv8.0 in `CPU_SUBTYPE_ARM64_ALL` objects.
+        name: "aarch64", format_names: ["aarch64", "arm64"], macho_flag: "--mattr=+all", l1i: prof_arm64_l1i,
+        comment_marks: [";", "//"], prefixes: ["", ""], max_insn_bytes: 4,
+        trap_insn: "brk #1", load_note: "", div_note: "; crypto also uses umulh",
+        count_insn: pstat_arm64_count_insn, backward_branches: prof_a64_backward_branches, scan_code: prof_a64_scan_code,
+    }
+}
+
+priv fn prof_arm64_l1i(is_apple: bool) -> (u64, str) {
+    if is_apple { (131_072u64, "128 KiB (est, apple-arm64 E; 192 KiB P)") } else { (65_536u64, "64 KiB (est)") }
+}
+
+priv fn pstat_arm64_count_insn(mut s: ProfScanAcc, insn: ProfInsn) {
+    let mnem: view str = insn.mnem
+    let ops: view str = insn.ops
+    if pstat_arm64_is_call(mnem) {
+        s.calls += 1u64
+        s.prev_kind = ProfInsnKind.Call
+        s.prev_counted_call = true
+        s.guard_window = 0u8
+    } else if pstat_arm64_is_branch(mnem) {
+        s.branches += 1u64
+        if pstat_arm64_is_jump(mnem) { s.prev_kind = ProfInsnKind.Jump }
+        if mnem == "cbz" || mnem == "cbnz" { s.guard_window = 3u8 }
+    }
+    if !(s.prev_kind is .Other) { pstat_count_cf_target(mut s, pstat_target_sym(insn)) }
+    let low_ops = blood.drive_core.ascii_lower(ops)
+    if mnem == "brk" && (low_ops == "#1" || low_ops == "#0x1" || low_ops == "#0x01") { s.trap_insns += 1u64 }
+    if mnem.starts_with("ldapr")
+        || mnem.starts_with("ldar")
+        || mnem.starts_with("ldaxr")
+        || mnem == "ldaxp"
+        || pstat_arm64_lse_acquire(mnem)
+        || (mnem == "dmb" && low_ops.starts_with("ish"))
+    {
+        s.acquire_lock += 1u64
+    }
+    if !s.prev_counted_tls && ((mnem == "mrs" && low_ops.contains("tpidr_el0")) || pstat_is_tlv_operand(ops)) {
+        s.tls_ops += 1u64
+        s.prev_counted_tls = true
+    }
+    if mnem == "umulh" || mnem == "smulh" { s.magic_divs += 1u64 }
+    if mnem == "udiv" || mnem == "sdiv" { s.hw_divs += 1u64 }
+}
+
+priv fn pstat_arm64_lse_acquire(mnem: str) -> bool {
+    for root in ["ldadd", "ldclr", "ldeor", "ldset", "ldsmax", "ldsmin", "ldumax", "ldumin", "casp", "cas", "swp"] {
+        if mnem.starts_with(root) && mnem.len() > root.len() {
+            let sfx = mnem[root.len()..mnem.len()]
+            if sfx == "a" || sfx == "al" || sfx == "ab" || sfx == "ah" || sfx == "alb" || sfx == "alh" {
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn pstat_arm64_is_call(mnem: str) -> bool {
+    mnem == "bl" || mnem == "blr" || mnem == "blraa" || mnem == "blrab" || mnem == "blraaz" || mnem == "blrabz"
+}
+
+priv fn pstat_arm64_is_jump(mnem: str) -> bool {
+    mnem == "b" || mnem.starts_with("b.")
+}
+
+priv fn pstat_arm64_is_branch(mnem: str) -> bool {
+    pstat_arm64_is_jump(mnem) || mnem == "br" || mnem == "cbz" || mnem == "cbnz" || mnem == "tbz" || mnem == "tbnz"
+}
+
+/// The spans from a backward branch's target to its end.
+priv fn prof_a64_backward_branches(c: [u8]) -> Vec<(u64, u64)> {
+    let spans: Vec<(u64, u64)> = []
+    let bi: u64 = 0; while bi + 4 <= c.len() { let w = prof_u32(c, bi); let bk: u64 = 0; if (w & 0xFC000000u64) == 0x14000000u64 { let imm = w & 0x03FFFFFFu64; if imm >= 0x02000000u64 { bk = (0x04000000u64 - imm) * 4 } } else if (w & 0xFF000010u64) == 0x54000000u64 || (w & 0x7E000000u64) == 0x34000000u64 { let imm = (w >> 5) & 0x7FFFFu64; if imm >= 0x40000u64 { bk = (0x80000u64 - imm) * 4 } } else if (w & 0x7E000000u64) == 0x36000000u64 { let imm = (w >> 5) & 0x3FFFu64; if imm >= 0x2000u64 { bk = (0x4000u64 - imm) * 4 } }; if bk > 0 && bi >= bk { spans.push((bi - bk, bi + 4)) }; bi += 4 }
+    spans
+}
+
+priv fn prof_a64_scan_code(c: [u8], spans: Vec<(u64, u64)>, stack_bytes: Option<u64>) -> ProfCodeCounts {
+    let spills: u64 = 0
+    let i: u64 = 0
+    while i + 4 <= c.len() {
+        if prof_in_spans(spans, i) && (prof_u32(c, i) & 0x3B8003E0u64) == 0x390003E0u64 { spills += 1 }
+        i += 4
+    }
+    ProfCodeCounts { stack_bytes: stack_bytes ?? prof_a64_frame_bytes(c), spills }
+}
+
+/// Decodes the shifted 12-bit unsigned immediate of an AArch64 `add`/`sub` (immediate) word.
+priv fn prof_a64_add_sub_imm(w: u64) -> u64 {
+    let imm = (w >> 10) & 0xFFF
+    if ((w >> 22) & 1) == 1 { imm << 12 } else { imm }
+}
+
+/// Whether `w` is an AArch64 stack-probe touch (`str xzr, [sp]` or `ldr xzr, [sp]`).
+priv fn prof_a64_is_probe_touch(w: u64) -> bool {
+    w == 0xF90003FF || w == 0xF94003FF
+}
+
+/// Advances past prologue-setup words that do not overwrite `reg`.
+priv fn prof_a64_skip_prologue_setup(c: [u8], start: u64, reg: u64) -> u64 {
+    let j = start
+    while j + 4 <= c.len() {
+        let w = prof_u32(c, j)
+        if !prof_a64_is_prologue_setup(w) { break }
+        if (w & 0xFF8003E0) == 0x910003E0 && (w & 31) == reg { break }
+        // Non-NOP hints include PAuth/CHKFEAT instructions that write x16, x17, or x30.
+        let is_hint = (w & 0xFFFFF01F) == 0xD503201F && w != 0xD503201F
+        if is_hint && (reg == 16 || reg == 17 || reg == 30) { break }
+        j += 4
+    }
+    j
+}
+
+/// Sums `sub xR, xR, #imm{, lsl #12}` instructions (`reg == 31` is `sp`), skipping interleaved
+/// prologue-setup words that do not overwrite `reg`.
+priv fn prof_a64_sub_run(c: [u8], start: u64, reg: u64) -> (u64, u64) {
+    let op = 0xD1000000 | (reg << 5) | reg
+    let total: u64 = 0
+    let j = prof_a64_skip_prologue_setup(c, start, reg)
+    while j + 4 <= c.len() {
+        let w = prof_u32(c, j)
+        if (w & 0xFF8003FF) != op { break }
+        total = std.u64.saturating_add(total, prof_a64_add_sub_imm(w))
+        j = prof_a64_skip_prologue_setup(c, j + 4, reg)
+    }
+    (total, j)
+}
+
+/// Matches an LLVM inline-asm AArch64 stack-probe loop anchored at `sub xR, sp, #imm`.
+/// Handles chained `sub xR, xR, #imm` targets, either `(touch, cmp)` order, and both the
+/// unrotated 6-instruction and rotated 8-instruction `-O3` over-aligned `and`/`mov sp, xR` forms.
+priv fn prof_a64_probe_loop(c: [u8], start: u64) -> Option<(u64, u64)> {
+    let w0 = prof_u32(c, start)
+    if (w0 & 0xFF8003E0) != 0xD10003E0 { return .None }
+    let reg = w0 & 31
+    if reg == 31 { return .None }
+    let (extra, j0) = prof_a64_sub_run(c, start + 4, reg)
+    let total = std.u64.saturating_add(prof_a64_add_sub_imm(w0), extra)
+    let j = j0
+    if total == 0 { return .None }
+    let cmp_sp = 0xEB2063FF | (reg << 16)
+    if j + 16 <= c.len() {
+        let s0 = prof_u32(c, j)
+        let step = prof_a64_add_sub_imm(s0)
+        let w1 = prof_u32(c, j + 4)
+        let w2 = prof_u32(c, j + 8)
+        let touch_cmp = (prof_a64_is_probe_touch(w1) && w2 == cmp_sp)
+            || (w1 == cmp_sp && prof_a64_is_probe_touch(w2))
+        if (s0 & 0xFF8003FF) == 0xD10003FF && step > 0 && total % step == 0
+            && touch_cmp && prof_u32(c, j + 12) == 0x54FFFFA1
+        {
+            return .Some((total, j + 16))
+        }
+    }
+    let and_self = 0x92000000 | (reg << 5) | reg
+    if j + 4 <= c.len() && (prof_u32(c, j) & 0xFF8003FF) == and_self {
+        j = prof_a64_skip_prologue_setup(c, j + 4, reg)
+    }
+    if j + 24 <= c.len() {
+        let s0 = prof_u32(c, j)
+        let br = prof_u32(c, j + 8)
+        let mov_sp = 0x9100001F | (reg << 5)
+        if (s0 & 0xFF8003FF) == 0xD10003FF && prof_a64_add_sub_imm(s0) > 0
+            && prof_u32(c, j + 4) == cmp_sp
+            && prof_a64_is_probe_touch(prof_u32(c, j + 12))
+        {
+            if (br == 0x5400006D || br == 0x54000069)
+                && prof_u32(c, j + 16) == 0x17FFFFFC
+                && prof_u32(c, j + 20) == mov_sp
+            {
+                return .Some((total, j + 24))
+            }
+            if j + 32 <= c.len() && prof_u32(c, j + 16) == s0
+                && prof_u32(c, j + 20) == cmp_sp && prof_u32(c, j + 28) == mov_sp
+            {
+                let back = prof_u32(c, j + 24)
+                let paired = (br == 0x540000AD && back == 0x54FFFFAC)
+                    || (br == 0x540000A9 && back == 0x54FFFFA8)
+                if paired { return .Some((total, j + 32)) }
+            }
+        }
+    }
+    .None
+}
+
+/// Whether `w` is a non-`sp`-adjusting AArch64 prologue instruction (callee-saved store, probe
+/// touch, frame/base-pointer setup, or `hint` such as `pacibsp`/`bti`).
+priv fn prof_a64_is_prologue_setup(w: u64) -> bool {
+    let pair = w & 0xFFC003E0
+    let rt = w & 31
+    let rt2 = (w >> 10) & 31
+    if pair == 0xA90003E0 { return rt >= 19 && rt <= 30 && rt2 >= 19 && rt2 <= 30 }
+    if pair == 0x6D0003E0 || pair == 0xAD0003E0 {
+        return rt >= 8 && rt <= 15 && rt2 >= 8 && rt2 <= 15
+    }
+    if pair == 0xF90003E0 && rt >= 19 && rt <= 30 { return true }
+    if (pair == 0xFD0003E0 || pair == 0x3D8003E0) && rt >= 8 && rt <= 15 { return true }
+    if prof_a64_is_probe_touch(w) || w == 0x910003F3 { return true }
+    if (w & 0xFF8003FF) == 0x910003FD { return true }
+    (w & 0xFFFFF01F) == 0xD503201F
+}
+
+/// Sums static stack-frame bytes across an AArch64 prologue when no `StackSize` remark is present.
+/// Skips leading non-prologue words inside the first 32 bytes for shrink-wrapped prologues, then
+/// stops at the first body instruction once the prologue begins.
+priv fn prof_a64_frame_bytes(c: [u8]) -> u64 {
+    let sb: u64 = 0
+    let i: u64 = 0
+    let started = false
+    while i + 4 <= c.len() {
+        let w = prof_u32(c, i)
+        if (w & 0xFF8003FF) == 0xD10003FF && (started || prof_a64_add_sub_imm(w) > 0) {
+            let d = prof_a64_add_sub_imm(w)
+            sb = std.u64.saturating_add(sb, d)
+            if d > 0 { started = true }
+            i += 4
+        } else if ((w & 0xFFC003E0) == 0xA98003E0 || (w & 0xFFC003E0) == 0x6D8003E0
+            || (w & 0xFFC003E0) == 0xAD8003E0) && ((w >> 15) & 0x7F) >= 64
+        {
+            let scale: u64 = if (w & 0xFFC003E0) == 0xAD8003E0 { 16 } else { 8 }
+            sb = std.u64.saturating_add(sb, (128 - ((w >> 15) & 0x7F)) * scale)
+            started = true
+            i += 4
+        } else if (w & 0xFBE00FE0) == 0xF8000FE0 && ((w >> 12) & 0x1FF) >= 256 {
+            sb = std.u64.saturating_add(sb, 512 - ((w >> 12) & 0x1FF))
+            started = true
+            i += 4
+        } else if prof_a64_probe_loop(c, i) is .Some((bytes, next)) {
+            sb = std.u64.saturating_add(sb, bytes)
+            started = true
+            i = next
+        } else if started && prof_a64_is_prologue_setup(w) {
+            i += 4
+        } else if !started && i + 4 < 32 {
+            i += 4
+        } else {
+            break
+        }
+    }
+    sb
+}

@@ -310,7 +310,7 @@ test "cdylib LTO default reaches the clang identity as -flto=thin for Release on
         let host = host_target()
         if !lto_default_eligible(host) { return }
         let cc_path = cc_program()
-        if !link_is_apple(host) && link_elf_lld_for(host, cc_path) is .Absent { return }
+        if !host.is_apple() && link_elf_lld_for(host, cc_path) is .Absent { return }
         if clte_run([cc_path.clone(), "--version"]) is Option.None { return }
         let host_triple = host.triple()
         let cd = blood.emit.emit_cc_digest_for(cc_path.clone(), host_triple.clone(), EmitPurpose.Release, LinkKind.CDylib)?
@@ -350,14 +350,14 @@ test "cdylib real link exports allowlisted symbols and host hooks and hides an i
         assert exit_code(probe.status) == 0
         write_rsp("$dir/lib.c", "int c_exported(int x) { return x + 1; }\nint blood_rt_custom(int x) { return x + 1; }\nint plain_internal(int x) { return x + 2; }\nint blood_thread_enter(void) { return 0; }\nvoid blood_thread_leave(void) { }\nint blood_last_trap_code(void) { return 0; }\nconst char *blood_last_trap_msg(void) { return \"\"; }\nint blood_cdylib_last_trap(void) { return 0; }\n#ifndef __APPLE__\n__asm__(\".globl extern\\n.set extern, c_exported\\n\");\n#endif\n")?
         let c_argv: Vec<str> = [cc.clone(), "-c", "-O0", "-fPIC", "-ffunction-sections", "-fdata-sections"]
-        let tf = link_target_flag(host)
+        let tf = link_effective_target_flag(host)
         if tf != "" { c_argv.push(tf) }
         c_argv.push("$dir/lib.c")
         c_argv.push("-o")
         c_argv.push("$dir/lib.o")
         let Option.Some(built) = clte_run(c_argv) else { assert false; return }
         assert exit_code(built.status) == 0
-        let apple = link_is_apple(host)
+        let apple = host.is_apple()
         let out_lib = if apple { "$dir/libprobe.dylib" } else { "$dir/libprobe.so" }
         let exports: Vec<str> = if apple { ["c_exported", "blood_rt_custom"] } else { ["c_exported", "blood_rt_custom", "extern"] }
         let receipt = link_objects_with(

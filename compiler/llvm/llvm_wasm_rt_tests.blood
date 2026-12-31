@@ -1383,7 +1383,7 @@ priv fn wasm_demand_wire() -> BirWire {
 priv fn wasm_demand_unit_ir(w: BirWire, def: u32) -> str fails { Malformed, BodyGap } {
     let u = fixture_unit_input(w, def, StepCount.Off, false)?
     u.rt_mode = RtMode.Library
-    u.simd_isa = SimdIsa.WasmSimd128
+    u.cpu_level = Wasm32Level.Simd128.level()
     emit_fn_unit(u)?
 }
 
@@ -1437,7 +1437,7 @@ priv fn wasm_internal_hook_wire(sym: str, triple: str, arena_cap: u64) -> BirWir
 priv fn wasm_internal_hook_unit_ir(sym: str, triple: str, mode: RtMode, arena_cap: u64) -> str fails { Malformed, BodyGap } {
     let u = fixture_unit_input(wasm_internal_hook_wire(sym, triple, arena_cap), 0, StepCount.Off, false)?
     u.rt_mode = mode
-    if triple.starts_with("wasm32") { u.simd_isa = SimdIsa.WasmSimd128 }
+    if triple.starts_with("wasm32") { u.cpu_level = Wasm32Level.Simd128.level() }
     emit_fn_unit(u)?
 }
 
@@ -1477,11 +1477,11 @@ test "wasm32 omits internal runtime hooks like blood_rt_profile_exit from export
     let ww = wasm_internal_hook_wire("blood_rt_profile_exit", "wasm32-unknown-unknown", 0)
     let u_hook = fixture_unit_input(ww, 0, StepCount.Off, false)?
     u_hook.rt_mode = RtMode.Library
-    u_hook.simd_isa = SimdIsa.WasmSimd128
+    u_hook.cpu_level = Wasm32Level.Simd128.level()
     u_hook.rt_decls = runtime_decls_for(RtMode.Library, PtrWidth.B32)
     let u_user = fixture_unit_input(ww, 1, StepCount.Off, false)?
     u_user.rt_mode = RtMode.Library
-    u_user.simd_isa = SimdIsa.WasmSimd128
+    u_user.cpu_level = Wasm32Level.Simd128.level()
     let user_ir = emit_fn_unit(u_user)?
     assert user_ir.contains("\"wasm-export-name\"=\"blood_rt_custom\"")
     assert user_ir.contains("@llvm.used = appending global [1 x ptr] [ptr @blood_rt_custom], section \"llvm.metadata\"\n")

@@ -11,7 +11,7 @@ priv fn dev_arm64_error(err: blood.dev.BackendFault) -> EmitFault {
 /// a decline does not create an index or disturb the previous receipt.
 pub fn dev_cold(move plan: DevPlan, path: str, move request: DevCold, planner_stamp: blood.Hash) -> Option<DevIndex<DevEmpty>> needs { std.os.Libc } fails { EmitFault, blood.dev.BackendFault } {
     let source = request.source
-    if !(compiler.target_from_triple(source.rt.target) is .Some(.Aarch64MacOs)) { return .None }
+    if !(dev_images_for(source.rt.target) is .Some(images) && !images.resident) { return .None }
     let (units, directory) = match move plan {
         .Projected { objects, directory } => (objects, directory)
         .Units { inputs, graph } => {

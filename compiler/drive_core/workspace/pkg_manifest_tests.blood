@@ -5650,3 +5650,17 @@ test "pkg_table deps and test_deps stay direct, sorted, empty for external test_
         }
     }
 }
+
+test "only ffi.bare_metal takes the layout symbols" {
+    let flag = "--defsym=__blood_flash_start=0x26000"
+    let p = pkg_decode("Package { name: \"x\", ffi: Ffi { bare_metal: Link { ld_flags: [\"$flag\"] } } }\n")?
+    let .Some(ffi) = p.ffi else { fail NotFound {} }
+    assert ffi.bare_metal.ld_flags.contains(flag) && ffi.common.ld_flags.len() == 0
+    for bad in ["linux: Link { ld_flags: [\"$flag\"] }", "common: Link { ld_flags: [\"$flag\"] }", "bare_metal: Link { ld_flags: [\"--defsym=main=0\"] }"] {
+        let refused = try { let _ = pkg_decode("Package { name: \"x\", ffi: Ffi { $bad } }\n")?; false } catch {
+            ManifestError.UnsafeLink { .. } => true
+            _ => ?
+        }
+        assert refused
+    }
+}

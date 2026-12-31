@@ -131,29 +131,29 @@ priv fn nft_counts(f: BirFunction) -> FnOwnership {
 
 priv fn nft_lower_both(m: BirModule) -> (ObjImage, ObjImage) fails { NativeGap } {
     let x = lower_x64_image(m.clone(), [0], [])?
-    let a = a64l_objects(m, [0], .Aapcs64, [], .None)?
+    let a = native_image(m, [0], [], .Aarch64Linux, .None)?
     (x, a)
 }
 
 priv fn nft_lower_dev_both(m: BirModule, sites: NativeProgram) -> (ObjImage, ObjImage) fails { NativeGap } {
-    let x = lower_dev_x64(m.clone(), 0, [], sites.clone(), .X86_64Linux)?
-    let a = lower_dev_arm64(m, 0, [], sites.clone())?
+    let x = lower_dev(m, 0, [], sites.clone(), .X86_64Linux)?
+    let a = lower_dev(m, 0, [], sites.clone(), .Aarch64MacOs)?
     (x, a)
 }
 
 priv fn nft_code(on: LlvmTarget) -> NativeCode {
     let m = empty_module()
-    NativeCode { on, memo: abi_memo_at(m, .B64) }
+    NativeCode { on, machine: machine_for_test(on), memo: abi_memo_at(m, .B64) }
 }
 
 test "native scale: power-of-two strides use shift-left without imul/mul or Tmp" {
     let cx1 = nft_code(.X86_64Linux)
     cx1.scale(.Acc, 1)
-    assert cx1.x.bytes.len() == 0
+    assert cx1.code.bytes.len() == 0
 
     let ca1 = nft_code(.Aarch64Linux)
     ca1.scale(.Acc, 1)
-    assert ca1.a.bytes.len() == 0
+    assert ca1.code.bytes.len() == 0
 
     for (stride, x_imm, a_word) in [
         (2u64, 1u8, 0xD37F_F929u32),
@@ -164,14 +164,14 @@ test "native scale: power-of-two strides use shift-left without imul/mul or Tmp"
     ] {
         let cx = nft_code(.X86_64Linux)
         cx.scale(.Acc, stride)
-        let xb = cx.x.bytes
+        let xb = cx.code.bytes
         assert xb.len() == 4
         assert xb[0] == 0x48u8 && xb[1] == 0xC1u8 && xb[2] == 0xE0u8 && xb[3] == x_imm
         assert !nft_has_seq(xb, [0x0Fu8, 0xAFu8])
 
         let ca = nft_code(.Aarch64Linux)
         ca.scale(.Acc, stride)
-        let ab = ca.a.bytes
+        let ab = ca.code.bytes
         assert ab.len() == 4
         assert nft_a64_word(ab, 0) == a_word
         assert !nft_a64_has_masked(ab, 0xFFE0_FC00u32, 0x9B00_7C00u32)
@@ -180,12 +180,12 @@ test "native scale: power-of-two strides use shift-left without imul/mul or Tmp"
     for stride in [0u64, 3u64, 5u64, 24u64] {
         let cx = nft_code(.X86_64Linux)
         cx.scale(.Acc, stride)
-        let xb = cx.x.bytes
+        let xb = cx.code.bytes
         assert nft_has_seq(xb, [0x49u8, 0x0Fu8, 0xAFu8, 0xC2u8])
 
         let ca = nft_code(.Aarch64Linux)
         ca.scale(.Acc, stride)
-        let ab = ca.a.bytes
+        let ab = ca.code.bytes
         assert nft_a64_word(ab, ab.len() / 4 - 1) == 0x9B0A_7D29u32
     }
 }
@@ -1386,7 +1386,7 @@ test "native stack closure packet snapshot gates malloc on heap_deadline and cha
     let lookup = abi_memo(m)
     let row = fn_row(lookup.functions, 0) ?? return assert false
     let caller = m.functions[row].function
-    let probe = NativeCode { on: .X86_64Linux, memo: abi_memo(m) }
+    let probe = NativeCode { on: .X86_64Linux, machine: linux_x64_machine(), memo: abi_memo(m) }
     let sig = probe.fn_sig(m, caller)?
     let frame = probe.frame(m, caller, sig, .Some(packet_sites.clone()))?
     assert frame.snapshots.len() == 1 && frame.snapshots[0].chain
@@ -1494,7 +1494,7 @@ test "native stack closure packet snapshot gates malloc on heap_deadline and cha
                 0xAA00_03EBu32, 0xF940_0169u32, 0xD280_050Au32, 0xAB0A_0129u32, 0xF900_0169u32,
             ], bytes[0], img.text.len()) else { assert false; return }
             assert byte_at == bytes[0] + 4
-            let a_probe = NativeCode { on: .Aarch64MacOs, memo: abi_memo(m) }
+            let a_probe = NativeCode { on: .Aarch64MacOs, machine: macos_arm64_machine(), memo: abi_memo(m) }
             let a_sig = a_probe.fn_sig(m, caller)?
             let a_frame = a_probe.frame(m, caller, a_sig, .Some(packet_sites.clone()))?
             let a_scratch = a_frame.snapshots[0].scratch
@@ -1534,7 +1534,7 @@ test "native stack closure packet snapshot rejects non-dev builds" {
         sites.glue.insert(3, "probe")
         sites.thunks.insert(1, .Adapter("probe_thunk"))
         sites.packets.insert(1)
-        let c = NativeCode { on, memo: abi_memo(m) }
+        let c = NativeCode { on, machine: machine_for_test(on), memo: abi_memo(m) }
         let sig = c.fn_sig(m, caller)?
         let frame = c.frame(m, caller, sig, .Some(sites.clone()))?
         assert frame.snapshots.len() == 1 && frame.snapshots[0].chain
@@ -1558,7 +1558,7 @@ test "native stack closure environment rejects duplicate dst before mutating sna
     let lookup = abi_memo(m)
     let row = fn_row(lookup.functions, 0) ?? return assert false
     let caller = m.functions[row].function
-    let c = NativeCode { on: .X86_64Linux, memo: abi_memo(m) }
+    let c = NativeCode { on: .X86_64Linux, machine: linux_x64_machine(), memo: abi_memo(m) }
     let sig = c.fn_sig(m, caller)?
     let frame = c.frame(m, caller, sig, .Some(sites))?
     assert frame.snapshots.len() == 1
@@ -1584,14 +1584,14 @@ test "native traps: ARM64 trap symbol omits leading underscore on Linux" {
     let linux = nft_code(.Aarch64Linux)
     let _ = linux.edge(.BoundsWithIndex)
     linux.traps(sites)
-    assert linux.a.relocs.len() == 1
-    assert linux.a.relocs[0].symbol == "blood_dev_trap_bounds"
+    assert linux.code.relocs.len() == 1
+    assert linux.code.relocs[0].symbol == "blood_dev_trap_bounds"
 
     let mac = nft_code(.Aarch64MacOs)
     let _ = mac.edge(.BoundsWithIndex)
     mac.traps(sites)
-    assert mac.a.relocs.len() == 1
-    assert mac.a.relocs[0].symbol == "_blood_dev_trap_bounds"
+    assert mac.code.relocs.len() == 1
+    assert mac.code.relocs[0].symbol == "_blood_dev_trap_bounds"
 }
 
 test "native TypeSize FieldOffset matches Const bytes on x64 and arm64 and rejects tuple or OOB field" {
@@ -1655,11 +1655,11 @@ test "native TypeSize FieldOffset matches Const bytes on x64 and arm64 and rejec
         let fb = xt_fn(0, .None, [], 1, [], [1], [xt_res([xt_inst(.TypeSize { dst: 0, ty: bad_ty, query: .FieldOffset { field: bad_field } })], 0)])
         fb.counted = .Some(nft_counts(fb))
         mb.functions.push(BirFunctionEntry { def: 0, function: fb })
-        assert try { let _ = lower_dev_x64(mb.clone(), 0, [], sites.clone(), .X86_64Linux)?; false } catch {
+        assert try { let _ = lower_dev(mb, 0, [], sites.clone(), .X86_64Linux)?; false } catch {
             NativeGap.Layout(got) => got == bad_ty
             other => fail other
         }
-        assert try { let _ = lower_dev_arm64(mb, 0, [], sites.clone())?; false } catch {
+        assert try { let _ = lower_dev(mb, 0, [], sites.clone(), .Aarch64MacOs)?; false } catch {
             NativeGap.Layout(got) => got == bad_ty
             other => fail other
         }

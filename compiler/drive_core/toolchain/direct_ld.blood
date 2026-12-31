@@ -45,11 +45,8 @@ pub fn elf_mold_mode() -> ElfMoldMode needs { std.os.Libc } {
 /// `unwrap_posix_driver_ld_argv`'s.
 pub fn link_can_use_direct_ld(target: Target, cc_prog: str, lld: LinkLld) -> bool {
     if !link_cc_is_clang(cc_prog) { return false }
-    match target.obj_format() {
-        compiler.ObjFormat.MachO => true
-        compiler.ObjFormat.Elf => !target.is_android() && !(lld is LinkLld.Absent)
-        compiler.ObjFormat.Coff | compiler.ObjFormat.Wasm => false
-    }
+    let links_directly = target.toolchain().links_directly
+    links_directly(lld)
 }
 
 /// The dry run's only input: a character device the driver treats as one linker object, so
@@ -1197,7 +1194,7 @@ priv fn darwin_cache_key_for(resolved: str, target: Target, env: DarwinStampEnv)
         Option.Some(dir) => dir,
         Option.None => "unselected",
     }
-    let sdk_stamp = if env.is_macos && target.os() is compiler.TargetOsKind.MacOs && !is_shim {
+    let sdk_stamp = if env.is_macos && target.uses_macos_sdk() && !is_shim {
         let Option.Some(st) = macos_sdk_cache_stamp(env.sdkroot, env.dev_dir, env.select_link, env.default_roots) else { return Option.None }
         st
     } else { "" }
@@ -1243,7 +1240,7 @@ priv fn discover_darwin_ld_toolchain_cached_for(
             Option.None => ()
         }
     }
-    let macos_sdk = if env.is_macos && target.os() is compiler.TargetOsKind.MacOs
+    let macos_sdk = if env.is_macos && target.uses_macos_sdk()
         && resolved is .Some(p) && !darwin_is_shim_cc(p, env, host_path_file_id_follow(env.shim_ref)) {
         macos_host_sdk_path_with(MacOsSdkEnv {
             sdkroot: env.sdkroot.clone(),
@@ -1559,8 +1556,7 @@ pub fn elf_mold_eligible(
 ) -> bool {
     if !on_linux || !native_host { return false }
     if !elf_mold_purpose_enabled(mode, purpose) { return false }
-    if !(target.obj_format() is compiler.ObjFormat.Elf) { return false }
-    if !(target.os() is compiler.TargetOsKind.Linux) || !(target.env() is compiler.ParsedEnv.Gnu) { return false }
+    if !target.toolchain().mold { return false }
     if !(kind is LinkKind.Executable) { return false }
     if !(knobs.lto is LtoMode.Off) || !(knobs.pgo is PgoMode.Off) { return false }
     if !(knobs.sanitizer is compiler.Sanitizer.None) || knobs.emit_relocs { return false }

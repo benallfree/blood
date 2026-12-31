@@ -135,7 +135,7 @@ test "helper_bridge respects out layout alignment and stages non-exact coerced w
     let b_str = Bridges {}
     helper_bridge(mut b_str, h_str)?
     assert b_str.ir == "declare hidden fastcc { ptr, i64, i64 } @rt_text()\ndefine void @blood_dev_text(ptr %out) {\nentry:\n  %r = call fastcc { ptr, i64, i64 } @rt_text()\n  store { ptr, i64, i64 } %r, ptr %out, align 8\n  ret void\n}\n\n"
-    assert !dev_helper_ir([h_str])?.contains("@llvm.memcpy")
+    assert !dev_helper_ir([h_str], .X86_64Linux)?.contains("@llvm.memcpy")
 
     let b_bool = Bridges {}
     helper_bridge(mut b_bool, h_bool)?

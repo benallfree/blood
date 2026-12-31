@@ -109,7 +109,7 @@ priv fn check_elf_full_relro(tc: ElfLldToolchain, elf: Target, purpose: EmitPurp
 
 priv fn check_non_elf_no_relro(target: Target) {
     let plan = LinkPlan { objects: ["a.o"], out_path: "app", target, purpose: EmitPurpose.Release }
-    let args = if link_is_wasm(target) {
+    let args = if target.is_wasm() {
         link_wasm_argv(plan, LinkInputs {}, "r.rsp", "r.tmp")
     } else {
         link_argv(plan, LinkInputs {}, "r.rsp", "r.tmp", LinkLld.Absent)

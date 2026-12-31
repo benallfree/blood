@@ -154,8 +154,7 @@ priv fn env_knob_policy(name: str) -> Option<VerdictBloodEnv> {
 /// `None` for it (`BLOOD_MACOSX_SDK` is never read).
 priv fn verdict_is_apple_sdk_env(name: str) -> bool {
     for p in compiler.TARGET_PROFILES {
-        if p.os is compiler.TargetOsKind.MacOs { continue }
-        if compiler.apple_sdk(p.os) is .Some(sdk) && sdk.env_override() == name {
+        if compiler.target_system(p.target).apple_sdk is .Some(sdk) && !(sdk is .MacOsx) && sdk.env_override() == name {
             return true
         }
     }

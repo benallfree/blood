@@ -59,6 +59,7 @@ pub fn c_aggregate_abi_with(m: BirModule, mut memo: EmitMemo, abi: CAbi, def: u3
         CAbi.SysV64 => sysv_agg(m, mut memo.abi, def, tname, l)
         CAbi.Win64 => win64_agg(l)
         CAbi.Wasm32 => wasm32_agg(m, mut memo.abi, def, tname, l, is_struct)
+        .Aapcs32 => fail BodyGap { reason: "C records by value are not supported on 32-bit Arm; pass a pointer" }
     }
 }
 
@@ -268,7 +269,7 @@ pub fn c_sig_abi(m: BirModule, mut memo: EmitMemo, t: LlvmTarget, sig: CSignatur
     }
     let lead: u64 = if objc_sel_of(sig) is Option.Some { 1 } else { 0 }
     // ARM64 Windows MSVC ABI passes all HFA parameters of a variadic function in GPR words / indirect memory.
-    let hfa = if t is LlvmTarget.Aarch64Windows && sig.variadic_from is Option.Some { AapcsHfa.Gpr } else { AapcsHfa.Allow }
+    let hfa = if target_definition(t).variadic_floats_in_gprs && sig.variadic_from is Option.Some { AapcsHfa.Gpr } else { AapcsHfa.Allow }
     c_slots_abi_with(m, mut memo, t, c_ret_def(sig.ret), lead, slots, hfa)?
 }
 

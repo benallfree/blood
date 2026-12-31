@@ -476,7 +476,7 @@ test "SwapPlaces byte-copies non-union aggregates with lifetime-scoped temp and 
     // 1. Pointer-bearing > 16 B tagged enum: avoids typed load/store over `[3 x i64]` carrier.
     let probe_memo = emit_memo(m)
     let large_head = tagged_enum_head(m, mut probe_memo, 2) ?? fail BodyGap { reason: "expected tagged enum" }
-    assert enum_head_typedef_row(large_head).text.contains("= type { i8, [3 x i64] }")
+    assert enum_head_typedef_row(large_head, .Sixteen).text.contains("= type { i8, [3 x i64] }")
     let u_large = verified_swap_unit(m, x64, 6, 2, [(p0.clone(), p1.clone())])?
     let ir_large = emit_fn_unit(u_large)?
     assert ir_large.contains("  %swtmp_0 = alloca [32 x i8], align 8\n")

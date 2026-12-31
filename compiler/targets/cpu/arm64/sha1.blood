@@ -1,0 +1,86 @@
+/// SHA-1 with Arm's `FEAT_SHA1` instructions, which LLVM turns on with `+sha2`. A CPU can lack them
+/// and still have SHA-256's, so where the system's CPUs differ a program asks about SHA-1 itself.
+namespace compiler;
+
+/// FIPS 180-4 §4.2.1 round constants; formatted into the IR so the splats cannot drift.
+priv const LLVM_SHA1_K: [u32; 4] = [0x5A82_7999, 0x6ED9_EBA1, 0x8F1B_BCDC, 0xCA62_C1D6]
+
+/// For systems whose CPUs all have the instructions.
+pub fn arm64_sha1_always(cpu: CpuBuild) -> Option<CpuRoutine> {
+    if !(arm64_level(cpu) is .NeonCrypto) || !eval_arm_crypto(cpu.attrs).sha1 { return .None }
+    .Some(CpuRoutine { function: "@__blood_sha1_arm", asks_cpu: false, declare: declare_sha1_arm, define: no_definitions })
+}
+
+/// For systems that a program can ask. `None` when this one has no answer.
+pub fn arm64_sha1_probed(cpu: CpuBuild) -> Option<CpuRoutine> {
+    if arm64_level(cpu) is .Baseline || !eval_arm_crypto(cpu.attrs).sha1 || target_arm_feature(cpu.target, .Sha1).is_none() { return .None }
+    .Some(CpuRoutine { function: "@__blood_try_sha1", asks_cpu: true, declare: declare_sha1_arm_probed, define: no_definitions })
+}
+
+priv fn declare_sha1_arm(cpu: CpuBuild, mut set: Vec<EmitRow>) { push_sha1_arm_decls(cpu, mut set) }
+
+priv fn declare_sha1_arm_probed(cpu: CpuBuild, mut set: Vec<EmitRow>) {
+    let .Some(probe) = target_arm_feature(cpu.target, .Sha1) else { return }
+    push_c_decls(mut set, [probe.c_function.clone()], cpu.target)
+    push_sha1_arm_decls(cpu, mut set)
+    set.push(probe.flag_row())
+    set.push(probe.function_row())
+    set.push(text_def_row("@__blood_try_sha1", sha_arm_dispatch_ir("sha1", probe.has_fn), true))
+}
+
+priv fn sha1_k_splat(g: u64) -> str {
+    let v = LLVM_SHA1_K[g].to_i32()
+    "<i32 $v, i32 $v, i32 $v, i32 $v>"
+}
+
+/// `@__blood_sha1_arm(ptr state, ptr blocks, i64 nblocks)`: 20 four-round `sha1{c,p,m}`/`sha1h`
+/// steps per 64-byte block with a 4-register `<4 x i32>` rolling schedule (`sha1su0`/`sha1su1`).
+/// Carrying `e` across iterations in lane 0 of `<2 x i32>` (with `poison` in unused lane 1; `add`
+/// is per-lane and lane 1 is never read or stored) keeps the chaining addition in SIMD registers
+/// (`add.2s`, zero GPR/FPR `fmov` round-trips) and leaves zero stack schedule to wipe.
+priv fn sha1_arm_ir() -> str {
+    let out: str = "define internal fastcc void @__blood_sha1_arm(ptr %state, ptr %blocks, i64 %nblocks) #2 {\nentry:\n  %z = icmp eq i64 %nblocks, 0\n  br i1 %z, label %done, label %init\n"
+    out.push("init:\n  %ep = getelementptr inbounds i8, ptr %state, i64 16\n  %abcd0 = load <4 x i32>, ptr %state, align 4\n  %e0s = load i32, ptr %ep, align 4\n  %e0v = insertelement <2 x i32> poison, i32 %e0s, i64 0\n  br label %blk\n")
+    out.push("blk:\n  %bi = phi i64 [ 0, %init ], [ %bi1, %blk ]\n  %abcd_s = phi <4 x i32> [ %abcd0, %init ], [ %abcd_n, %blk ]\n  %ev_s = phi <2 x i32> [ %e0v, %init ], [ %ev_n, %blk ]\n")
+    out.push("  %e_s = extractelement <2 x i32> %ev_s, i64 0\n  %boff = shl i64 %bi, 6\n  %bp = getelementptr inbounds i8, ptr %blocks, i64 %boff\n")
+    let ws: [str; 4] = ["%w0", "%w1", "%w2", "%w3"]
+    for j in 0..4 {
+        let off = j * 16
+        out.push("  %bq_$j = getelementptr inbounds i8, ptr %bp, i64 $off\n  %raw_$j = load <4 x i32>, ptr %bq_$j, align 1\n  %w${j}_i = call <4 x i32> @llvm.bswap.v4i32(<4 x i32> %raw_$j)\n")
+        ws[j] = "%w${j}_i"
+    }
+    let ks: [str; 4] = [sha1_k_splat(0), sha1_k_splat(1), sha1_k_splat(2), sha1_k_splat(3)]
+    let ops: [str; 4] = ["sha1c", "sha1p", "sha1m", "sha1p"]
+    let abcd = "%abcd_s"
+    let e = "%e_s"
+    for s in 0..20 {
+        let g = s / 5
+        let idx = s & 3
+        out.push("  %wk_$s = add <4 x i32> ${ws[idx]}, ${ks[g]}\n  %a_$s = extractelement <4 x i32> $abcd, i64 0\n  %ne_$s = call i32 @llvm.aarch64.crypto.sha1h(i32 %a_$s)\n")
+        out.push("  %na_$s = call <4 x i32> @llvm.aarch64.crypto.${ops[g]}(<4 x i32> $abcd, i32 $e, <4 x i32> %wk_$s)\n")
+        abcd = "%na_$s"
+        e = "%ne_$s"
+        if s < 16 {
+            let w0 = ws[idx]; let w1 = ws[(idx + 1) & 3]; let w2 = ws[(idx + 2) & 3]; let w3 = ws[(idx + 3) & 3]
+            out.push("  %u0_$s = call <4 x i32> @llvm.aarch64.crypto.sha1su0(<4 x i32> $w0, <4 x i32> $w1, <4 x i32> $w2)\n  %u1_$s = call <4 x i32> @llvm.aarch64.crypto.sha1su1(<4 x i32> %u0_$s, <4 x i32> $w3)\n")
+            ws[idx] = "%u1_$s"
+        }
+    }
+    out.push("  %abcd_n = add <4 x i32> $abcd, %abcd_s\n  %ev_e = insertelement <2 x i32> poison, i32 $e, i64 0\n  %ev_n = add <2 x i32> %ev_e, %ev_s\n")
+    out.push("  %bi1 = add i64 %bi, 1\n  %more = icmp ult i64 %bi1, %nblocks\n  br i1 %more, label %blk, label %fin\n")
+    out.push("fin:\n  store <4 x i32> %abcd_n, ptr %state, align 4\n  %ef = extractelement <2 x i32> %ev_n, i64 0\n  store i32 %ef, ptr %ep, align 4\n  br label %done\n")
+    out.push("done:\n  ret void\n}\n")
+    out
+}
+
+priv fn push_sha1_arm_decls(cpu: CpuBuild, mut set: Vec<EmitRow>) {
+    set.push(c_decl("llvm.bswap.v4i32", DECL_BSWAP_V4I32))
+    set.push(c_decl("llvm.aarch64.crypto.sha1c", "declare <4 x i32> @llvm.aarch64.crypto.sha1c(<4 x i32>, i32, <4 x i32>) nounwind readnone"))
+    set.push(c_decl("llvm.aarch64.crypto.sha1p", "declare <4 x i32> @llvm.aarch64.crypto.sha1p(<4 x i32>, i32, <4 x i32>) nounwind readnone"))
+    set.push(c_decl("llvm.aarch64.crypto.sha1m", "declare <4 x i32> @llvm.aarch64.crypto.sha1m(<4 x i32>, i32, <4 x i32>) nounwind readnone"))
+    set.push(c_decl("llvm.aarch64.crypto.sha1h", "declare i32 @llvm.aarch64.crypto.sha1h(i32) nounwind readnone"))
+    set.push(c_decl("llvm.aarch64.crypto.sha1su0", "declare <4 x i32> @llvm.aarch64.crypto.sha1su0(<4 x i32>, <4 x i32>, <4 x i32>) nounwind readnone"))
+    set.push(c_decl("llvm.aarch64.crypto.sha1su1", "declare <4 x i32> @llvm.aarch64.crypto.sha1su1(<4 x i32>, <4 x i32>) nounwind readnone"))
+    set.push(target_feature_attr_row("#2", "+sha2", cpu))
+    set.push(text_def_row("@__blood_sha1_arm", sha1_arm_ir(), true))
+}

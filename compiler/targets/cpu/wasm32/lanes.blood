@@ -1,0 +1,106 @@
+/// WebAssembly's instructions for vector operations.
+namespace compiler;
+
+pub fn wasm32_lane_op(cpu: CpuBuild, shape: LaneShape) -> Option<LaneCode> {
+    if !(wasm32_level(cpu) is .Simd128) { return .None }
+    match shape.kind {
+        .Swizzle => if shape.width >= 16 { .Some(LaneCode { declare: declare_wasm32_swizzle, write: write_wasm32_swizzle }) } else { .None }
+        .Madd => if shape.width == 4 || shape.width == 8 { .Some(LaneCode { declare: declare_wasm32_madd, write: write_wasm32_madd }) } else { .None }
+        .Compress => if shape.scalar is .U8 { .Some(LaneCode { declare: declare_wasm32_compress, write: write_wasm32_compress }) } else { .None }
+        .Movemask => if shape.width == 16 || shape.width == 32 || shape.width == 64 { .Some(LaneCode { declare: declare_wasm32_mask, write: write_wasm32_mask }) } else { .None }
+        _ => .None
+    }
+}
+
+priv const WASM32_SWIZZLE: str = "llvm.wasm.swizzle"
+priv const WASM32_DOT: str = "llvm.wasm.dot"
+
+priv fn declare_wasm32_swizzle(cpu: CpuBuild, shape: LaneShape, mut set: Vec<EmitRow>) { push_swizzle128_decl(mut set, WASM32_SWIZZLE) }
+
+priv fn write_wasm32_swizzle(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, d: u32, n: u64, v: [str]) -> str {
+    swizzle_in_chunks(mut out, mut fe, ctx, v, 16, write_wasm32_swizzle_16)
+}
+
+priv fn write_wasm32_swizzle_16(mut out: str, mut fe: FnEmitter, w: u64, table: str, indexes: str) -> str {
+    let n = fresh_tmp(mut fe)
+    emit_ir3(mut out, fe, "  %sw_r_~n = call <16 x i8> @~0(<16 x i8> ~1, <16 x i8> ~2)\n", n, WASM32_SWIZZLE, table, indexes)
+    "%sw_r_$n"
+}
+
+priv fn declare_wasm32_madd(cpu: CpuBuild, shape: LaneShape, mut set: Vec<EmitRow>) { push_madd_decl(mut set, WASM32_DOT, 4) }
+
+priv fn write_wasm32_madd(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, d: u32, n: u64, v: [str]) -> str {
+    emit_lane_madd_chunks(mut out, fe, n, "lmadd", (WASM32_DOT, 4), ctx.w, v[0], v[1])
+    "%lmadd_r_$n"
+}
+
+priv fn declare_wasm32_compress(cpu: CpuBuild, shape: LaneShape, mut set: Vec<EmitRow>) { declare_compress_by_table(mut set, WASM32_SWIZZLE) }
+
+priv fn write_wasm32_compress(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, d: u32, n: u64, v: [str]) -> str {
+    compress_by_table(mut out, mut fe, ctx, d, n, v, WASM32_SWIZZLE)
+}
+
+priv fn declare_wasm32_mask(cpu: CpuBuild, shape: LaneShape, mut set: Vec<EmitRow>) {
+    set.push(c_decl("llvm.wasm.bitmask.v16i8", "declare i32 @llvm.wasm.bitmask.v16i8(<16 x i8>) nounwind readnone"))
+}
+
+/// Writes a mask of 16, 32 or 64 lanes.
+priv fn write_wasm32_mask(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, dst: u32, n: u64, v: [str]) -> str {
+    let w = ctx.w
+    let mv = v[0].clone()
+    let vt = "<$w x i8>"
+    let dreg = reg_ssa(fe, dst)
+    let pred = movemask_pred_mode(mut fe, ctx.c.f, dst, w)
+    // LLVM 21-22's WebAssembly `performAnyAllCombine` (llvm/llvm-project#144741, fixed in LLVM 23
+    // by #183866) runs without an `isBeforeLegalize()` guard and matches bare `setcc(x, 0, eq/ne)`
+    // directly inside `llvm.wasm.{anytrue,alltrue}`. Splitting `<32 x i1>`/`<64 x i1>` during type
+    // legalization exposes a bare post-legalize `setcc` when chunks are sign-extended, causing the
+    // combine to emit illegal `MVT::i1` nodes and abort instruction selection. Predicate intrinsics
+    // only test non-zero, so `zext` (lowering to `and(..., 1)` under WebAssembly's
+    // `ZeroOrNegativeOneBooleanContent`) keeps exact semantics while avoiding that combine across
+    // LLVM 18-23; `Full` keeps `sext` because `i8x16.bitmask` reads each lane's sign bit.
+    let ext = if pred is MovemaskPredMode.Full { "sext" } else { "zext" }
+    if w == 16 {
+        emit_ir2(mut out, fe, "  %lmm_b0_~n = trunc <16 x i8> ~0 to <16 x i1>\n  %lmm_s0_~n = ~1 <16 x i1> %lmm_b0_~n to <16 x i8>\n", n, mv, ext)
+    } else {
+        let chunks = w / 16
+        for ci in 0..chunks {
+            let mask = lane_range_mask(ci * 16, 16)
+            emit_ir3(mut out, fe, "  %lmm_c~0_~n = shufflevector ~1 ~2, ~1 poison, <16 x i32> ", n, "$ci", vt, mv)
+            out.push(mask); push_inst_end(mut out, fe)
+            emit_ir2(mut out, fe, "  %lmm_b~0_~n = trunc <16 x i8> %lmm_c~0_~n to <16 x i1>\n  %lmm_s~0_~n = ~1 <16 x i1> %lmm_b~0_~n to <16 x i8>\n", n, "$ci", ext)
+        }
+    }
+    match pred {
+        MovemaskPredMode.ZeroTest => {
+            fe.traps.sites.push(c_decl("llvm.wasm.anytrue.v16i8", "declare i32 @llvm.wasm.anytrue.v16i8(<16 x i8>) nounwind readnone"))
+            if w == 16 {
+                emit_ir1(mut out, fe, "  ~0 = call i32 @llvm.wasm.anytrue.v16i8(<16 x i8> %lmm_s0_~n)\n", n, dreg)
+            } else if w == 32 {
+                emit_ir1(mut out, fe, "  %lmm_o0_~n = or <16 x i8> %lmm_s0_~n, %lmm_s1_~n\n  ~0 = call i32 @llvm.wasm.anytrue.v16i8(<16 x i8> %lmm_o0_~n)\n", n, dreg)
+            } else {
+                emit_ir1(mut out, fe, "  %lmm_o0_~n = or <16 x i8> %lmm_s0_~n, %lmm_s1_~n\n  %lmm_o1_~n = or <16 x i8> %lmm_s2_~n, %lmm_s3_~n\n  %lmm_o2_~n = or <16 x i8> %lmm_o0_~n, %lmm_o1_~n\n  %lmm_at_~n = call i32 @llvm.wasm.anytrue.v16i8(<16 x i8> %lmm_o2_~n)\n  ~0 = zext i32 %lmm_at_~n to i64\n", n, dreg)
+            }
+        }
+        MovemaskPredMode.AllOnesTest => {
+            fe.traps.sites.push(c_decl("llvm.wasm.alltrue.v16i8", "declare i32 @llvm.wasm.alltrue.v16i8(<16 x i8>) nounwind readnone"))
+            if w == 16 {
+                emit_ir1(mut out, fe, "  %lmm_all_~n = call i32 @llvm.wasm.alltrue.v16i8(<16 x i8> %lmm_s0_~n)\n  %lmm_allb_~n = icmp ne i32 %lmm_all_~n, 0\n  ~0 = select i1 %lmm_allb_~n, i32 65535, i32 0\n", n, dreg)
+            } else if w == 32 {
+                emit_ir1(mut out, fe, "  %lmm_a0_~n = and <16 x i8> %lmm_s0_~n, %lmm_s1_~n\n  %lmm_all_~n = call i32 @llvm.wasm.alltrue.v16i8(<16 x i8> %lmm_a0_~n)\n  %lmm_allb_~n = icmp ne i32 %lmm_all_~n, 0\n  ~0 = select i1 %lmm_allb_~n, i32 -1, i32 0\n", n, dreg)
+            } else {
+                emit_ir1(mut out, fe, "  %lmm_a0_~n = and <16 x i8> %lmm_s0_~n, %lmm_s1_~n\n  %lmm_a1_~n = and <16 x i8> %lmm_s2_~n, %lmm_s3_~n\n  %lmm_a2_~n = and <16 x i8> %lmm_a0_~n, %lmm_a1_~n\n  %lmm_all_~n = call i32 @llvm.wasm.alltrue.v16i8(<16 x i8> %lmm_a2_~n)\n  %lmm_allb_~n = icmp ne i32 %lmm_all_~n, 0\n  ~0 = select i1 %lmm_allb_~n, i64 -1, i64 0\n", n, dreg)
+            }
+        }
+        MovemaskPredMode.Full => {
+            if w == 16 {
+                emit_ir1(mut out, fe, "  ~0 = call i32 @llvm.wasm.bitmask.v16i8(<16 x i8> %lmm_s0_~n)\n", n, dreg)
+            } else if w == 32 {
+                emit_ir1(mut out, fe, "  %lmm_m0_~n = call i32 @llvm.wasm.bitmask.v16i8(<16 x i8> %lmm_s0_~n)\n  %lmm_m1_~n = call i32 @llvm.wasm.bitmask.v16i8(<16 x i8> %lmm_s1_~n)\n  %lmm_s1s_~n = shl i32 %lmm_m1_~n, 16\n  ~0 = or i32 %lmm_m0_~n, %lmm_s1s_~n\n", n, dreg)
+            } else {
+                emit_ir1(mut out, fe, "  %lmm_m0_~n = call i32 @llvm.wasm.bitmask.v16i8(<16 x i8> %lmm_s0_~n)\n  %lmm_m1_~n = call i32 @llvm.wasm.bitmask.v16i8(<16 x i8> %lmm_s1_~n)\n  %lmm_m2_~n = call i32 @llvm.wasm.bitmask.v16i8(<16 x i8> %lmm_s2_~n)\n  %lmm_m3_~n = call i32 @llvm.wasm.bitmask.v16i8(<16 x i8> %lmm_s3_~n)\n  %lmm_m1s_~n = shl i32 %lmm_m1_~n, 16\n  %lmm_lo32_~n = or i32 %lmm_m0_~n, %lmm_m1s_~n\n  %lmm_m3s_~n = shl i32 %lmm_m3_~n, 16\n  %lmm_hi32_~n = or i32 %lmm_m2_~n, %lmm_m3s_~n\n  %lmm_lo64_~n = zext i32 %lmm_lo32_~n to i64\n  %lmm_hi64_~n = zext i32 %lmm_hi32_~n to i64\n  %lmm_his_~n = shl i64 %lmm_hi64_~n, 32\n  ~0 = or i64 %lmm_lo64_~n, %lmm_his_~n\n", n, dreg)
+            }
+        }
+    }
+    dreg
+}

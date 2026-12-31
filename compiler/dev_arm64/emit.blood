@@ -184,10 +184,10 @@ priv fn emit_far_veneer(
     pc: u64,
     target: u64,
 ) fails { blood.dev.BackendFault } {
-    let a = compiler.a64_new()
+    let a = compiler.CodeBuffer.new()
     address(mut a, pc, .X16, target)?
     compiler.br(mut a, .X16)
-    out.copy_from_slice(dst, compiler.a64_code(a), 0, FAR_VENEER_BYTES)
+    out.copy_from_slice(dst, a.code(), 0, FAR_VENEER_BYTES)
 }
 
 /// Resolve every branch against an immutable entry or an import stub, never against another body's

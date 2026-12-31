@@ -1288,7 +1288,7 @@ priv fn np_plan_target_triple(plan: NativePlan) -> str {
 /// Whether `triple` resolves to a supported Windows MSVC target (blank selects the host target;
 /// unrecognized and non-MSVC triples fail closed to `false`).
 priv fn np_is_windows_target_triple(triple: str) -> bool {
-    cc_target_resolved(triple.trim()) is .Some(t) && t.is_windows() && t.env() is .Msvc
+    cc_target_resolved(triple.trim()) is .Some(t) && t.toolchain().ms_extensions
 }
 
 /// Whether `plan` compiles for a Windows MSVC target (native or cross-compiled from Unix).
@@ -1431,7 +1431,7 @@ priv fn np_system_header_roots(plan: NativePlan, mut memo: NativeProbeMemo) -> (
         }
     }
     let is_musl_target = false
-    if cc_target_resolved(np_plan_target_triple(plan)) is .Some(pt) && pt.is_musl() {
+    if cc_target_resolved(np_plan_target_triple(plan)) is .Some(pt) && pt.toolchain().musl {
         is_musl_target = true
         // Use the effective validated `--sysroot` override when present (untrimmed, never falling
         // through to generic `np_push_sysroot_headers`), otherwise the `BLOOD_MUSL_SYSROOT` / host layout.

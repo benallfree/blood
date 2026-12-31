@@ -12,12 +12,12 @@ test "native homes: a chain of 6001 temporaries needs three words on both target
     }
     let f = xt_fn(0, .None, [], 1, [], Vec.filled(6001, 1u32), [xt_res(move rows, 6000)])
     let memo = abi_memo(m)
-    let homes = native_homes(m, mut memo, f, [], .None)?
+    let homes = native_homes(m, mut memo, f, [], .None, arm64_frame())?
     assert homes.used == 24
     let sites = NativeProgram { owner: "chain" }
     m.functions.push(BirFunctionEntry { def: 0, function: f })
-    assert lower_dev_arm64(m, 0, [], sites.clone())?.text.len() > 6000
-    assert lower_dev_x64(move m, 0, [], move sites, .X86_64Linux)?.text.len() > 6000
+    assert lower_dev(m, 0, [], sites.clone(), .Aarch64MacOs)?.text.len() > 6000
+    assert lower_dev(m, 0, [], move sites, .X86_64Linux)?.text.len() > 6000
 }
 
 test "native homes: a back edge keeps both a temporary and the contents of a local alive" {
@@ -29,7 +29,7 @@ test "native homes: a back edge keeps both a temporary and the contents of a loc
     let exit = xt_block(3, [xt_const(5, .U64, 9)], .Return { value: 5, origin: .None })
     let slots: Vec<BirSlot> = [xt_slot(0, "carried", 1, .Local), xt_slot(1, "scratch", 1, .Temp)]
     let f = xt_fn(0, .None, [], 1, move slots, [1, 1, 1, 2, 1, 1], [entry, head, body, exit])
-    let h = native_homes(m, mut memo, f, [false, false], .None)?.cells
+    let h = native_homes(m, mut memo, f, [false, false], .None, arm64_frame())?.cells
     for j in [4u64, 7] { assert h[0].depth != h[j].depth && h[6].depth != h[j].depth }
     assert h[4].depth != h[7].depth
     assert h[0].depth == h[5].depth
@@ -47,7 +47,7 @@ test "native homes: deferred check operands and an erased DropValue survive past
     let f = xt_fn(0, .None, [], 1, [], [1, 1, 2, 1, 1], [block])
     let s = NativeProgram { owner: "check" }
     s.checks.state.insert(CheckKey { block: 0, index: 5 }, .Full { arm: CheckFull { site: 4, ty: 1, l: 0, r: 1, op: .Eq } })
-    let h = native_homes(m, mut memo, f, [], .Some(s))?
+    let h = native_homes(m, mut memo, f, [], .Some(s), arm64_frame())?
     assert h.used == 40
 }
 
@@ -63,7 +63,7 @@ test "native homes: a stack closure and a lend outlive their source operands" {
         xt_const(3, .U64, 42),
     ], 3)
     let f = xt_fn(0, .None, [], 1, [xt_slot(0, "lender", 1, .Local)], [1, 4, 3, 1], [block])
-    let h = native_homes(m, mut memo, f, [false], .None)?.cells
+    let h = native_homes(m, mut memo, f, [false], .None, arm64_frame())?.cells
     for i in 1..4 { assert h[0].depth != h[i].depth && h[4].depth != h[i].depth }
 }
 
@@ -78,7 +78,7 @@ test "native homes: counted holes take no space or entry writes, but an implicit
     own.regs[4].needs_zero = true
     own.blocks.push(BlockOwnership { dead_on_entry: [4], entry: [], insts: [] })
     f.counted = .Some(own)
-    let h = native_homes(m, mut memo, f, [], .None)?
+    let h = native_homes(m, mut memo, f, [], .None, arm64_frame())?
     assert h.used == 16 && h.cells[3].depth == 0 && h.cells[4].depth != 0
     assert h.cells[0].depth != h.cells[4].depth
 }
@@ -97,7 +97,7 @@ test "native homes: a cleared aggregate can reuse two expired words and split ag
     own.regs[3].needs_zero = true
     own.blocks[0].insts[3].unused_def = .Some(3)
     f.counted = .Some(own)
-    let h = native_homes(m, mut memo, f, [], .None)?
+    let h = native_homes(m, mut memo, f, [], .None, arm64_frame())?
     assert h.used == 24 && h.cells[3].depth == 16 && h.cells[2].depth == 24
 }
 
@@ -109,7 +109,7 @@ test "native homes: the scratch limit counts active bytes, not the number of nam
     for dst: u32 in 1..9 { rows.push(xt_inst(.MakeArrayRepeat { dst, elem_ty: 1, len: 1024, elem: 0 })) }
     for src: u32 in 1..9 { rows.push(xt_inst(.Copy { dst: src + 8, src })) }
     let f = xt_fn(0, .None, [], 1, [], [1, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3], [xt_res(move rows, 0)])
-    let h = native_homes(m, mut memo, f, [], .None)?
+    let h = native_homes(m, mut memo, f, [], .None, arm64_frame())?
     assert h.peak == 9 * 8192 + 8 && h.used == h.peak
     assert h.limit() == h.peak + 32768
 }
@@ -131,8 +131,8 @@ test "native code: a budgeted arena links initialized owners and restores both l
     m.functions.push(BirFunctionEntry { def: 0, function: f })
     let sites = NativeProgram { owner: "budget", steps: .Own(6) }
     sites.glue.insert(1, "probe")
-    let arm = lower_dev_arm64(m, 0, [], sites.clone())?
-    let x = lower_dev_x64(move m, 0, [], move sites, .X86_64Linux)?
+    let arm = lower_dev(m, 0, [], sites.clone(), .Aarch64MacOs)?
+    let x = lower_dev(m, 0, [], move sites, .X86_64Linux)?
     for image in [move arm, move x] {
         let calls = [r.symbol.clone() for r in image.relocs]
         let prefix = if image.target is .Aarch64 { "_" } else { "" }
@@ -319,6 +319,13 @@ test "native trap: every BirTrapKind maps to trap_name and BoundsWithIndex stays
     assert NativeTrap.BoundsWithIndex.symbol() != NativeTrap.Kind(.BoundsCheck).symbol()
 }
 
+priv fn finish_for_test(mut c: NativeCode) -> bool {
+    if c.on is .X86_64Linux { x64_finish(mut c.code) } else { a64_finish(mut c.code) }
+}
+priv fn machine_for_test(on: LlvmTarget) -> Machine {
+    match on { .X86_64Linux => linux_x64_machine(), .Aarch64MacOs => macos_arm64_machine(), _ => linux_arm64_machine() }
+}
+
 priv fn native_find_bytes(hay: [u8], needle: [u8]) -> Option<u64> {
     if needle.len == 0 || needle.len > hay.len { return Option<u64>.None }
     for i in 0..=(hay.len - needle.len) {
@@ -406,37 +413,37 @@ test "native buffer allocation boundary checks precede filled and raw-parts head
         let defs: Vec<u32> = []
         let b = NativeBody { m, f, sites, frame, syms, entries, defs, dev: true }
         for on in [LlvmTarget.X86_64Linux, .Aarch64MacOs] {
-            let raw = NativeCode { on, memo: abi_memo(m) }
+            let raw = NativeCode { on, machine: machine_for_test(on), memo: abi_memo(m) }
             raw.trap = raw.label()
             raw.from_parts(b, 3, elem, 0, 1, .Some(2))?
-            let guard = NativeCode { on, memo: abi_memo(m) }
+            let guard = NativeCode { on, machine: machine_for_test(on), memo: abi_memo(m) }
             guard.imm(.Tmp, CAP_LIMIT)
             guard.cmp(.A2, .Tmp)
-            let cap_store = NativeCode { on, memo: abi_memo(m) }
+            let cap_store = NativeCode { on, machine: machine_for_test(on), memo: abi_memo(m) }
             cap_store.st(.Fp, -32, .A2)
-            let raw_text = if raw.x86() { raw.x.bytes } else { raw.a.bytes }
-            let guard_text = if guard.x86() { guard.x.bytes } else { guard.a.bytes }
-            let store_text = if cap_store.x86() { cap_store.x.bytes } else { cap_store.a.bytes }
+            let raw_text = raw.code.bytes
+            let guard_text = guard.code.bytes
+            let store_text = cap_store.code.bytes
             let .Some(guard_at) = native_find_bytes(raw_text.view_of(), guard_text.view_of()) else { return assert false }
             let .Some(store_at) = native_find_bytes(raw_text.view_of(), store_text.view_of()) else { return assert false }
             assert guard_at + guard_text.len() < store_at
 
-            let fill = NativeCode { on, memo: abi_memo(m) }
+            let fill = NativeCode { on, machine: machine_for_test(on), memo: abi_memo(m) }
             let l = b.layout(mut fill.memo, elem)?
             fill.fill(b, SliceFillSpec { arena: false, saved: -80, dst: -48, count: -8, init: -16, ty: elem, size: l.size, align: l.align })
-            let relocs = if fill.x86() { fill.x.relocs } else { fill.a.relocs }
+            let relocs = fill.code.relocs
             let call = for r in relocs {
                 if r.symbol.ends_with("blood_dev_buf_alloc_exact_buf_aligned") { break Option<u64>.Some(r.at) }
             } else { Option<u64>.None }
             let .Some(call_at) = call else { return assert false }
-            let header = NativeCode { on, memo: abi_memo(m) }
+            let header = NativeCode { on, machine: machine_for_test(on), memo: abi_memo(m) }
             let ret = header.result()
             header.st(.Fp, -48, ret)
             header.ld(.Tmp, .Fp, -8)
             header.st(.Fp, -40, .Tmp)
             header.st(.Fp, -32, .Tmp)
-            let fill_text = if fill.x86() { fill.x.bytes } else { fill.a.bytes }
-            let header_text = if header.x86() { header.x.bytes } else { header.a.bytes }
+            let fill_text = fill.code.bytes
+            let header_text = header.code.bytes
             let .Some(header_at) = native_find_bytes(fill_text.view_of(), header_text.view_of()) else { return assert false }
             assert call_at < header_at
         }
@@ -472,8 +479,8 @@ test "native arena_space: ArenaAllocSlice guards CAP_LIMIT to arena_out_of_memor
         let sites = NativeProgram { owner: "arena_cap" }
         // Register glue even on the ZST to verify `NativeCode.fill` skips drop-node and retain work for size 0.
         if zst { sites.glue.insert(3, "probe") }
-        let arm = lower_dev_arm64(m, 0, [], sites.clone())?
-        let x64 = lower_dev_x64(move m, 0, [], move sites, .X86_64Linux)?
+        let arm = lower_dev(m, 0, [], sites.clone(), .Aarch64MacOs)?
+        let x64 = lower_dev(m, 0, [], move sites, .X86_64Linux)?
         if zst {
             zst_x_len = x64.text.len()
             zst_a_len = arm.text.len()
@@ -565,7 +572,7 @@ test "native gap: one typed renderer formats numeric, reason, dynamic, and targe
     assert NativeGap.text(NativeGap.Layout(7u32), .X86_64Linux) == "x64: type 7 has no native layout"
     assert NativeGap.text(NativeGap.Local(3u32), .Aarch64MacOs) == "arm64: operand 3 out of range"
     assert NativeGap.text(NativeGap.Extent(40016u64), .Aarch64Linux) == "arm64: frame needs 40016 bytes"
-    assert NativeGap.text(NativeGap.Target(.LinuxX64Only), .Aarch64MacOs) == "arm64: this lowerer emits Linux x86-64 SysV only"
+    assert NativeGap.text(NativeGap.Target(.NoMachine), .Aarch64MacOs) == "arm64: only LLVM writes code for this CPU"
     assert NativeGap.text(NativeGap.Inst(.Elf64WriteRefused), .X86_64Linux) == "x64: the ELF64 writer refused the image"
     assert NativeGap.text(NativeGap.Call(.Align16CRecordArg), .Aarch64MacOs) == "arm64: align >= 16 C record argument"
     assert NativeGap.text(NativeGap.Call(.MarshalledCArg("cb")), .X86_64Linux) == "x64: marshalled C argument cb"
@@ -583,15 +590,15 @@ test "the arm64 export gate leaves a signal_safe @c_fn to LLVM" {
     let m = xt_base()
     let memo = abi_memo(m)
     let f = xt_fn(0, .Some("demo_sig"), [], 1, [], [1], [xt_res([xt_const(0, .U64, 1)], 0)])
-    a64l_export_gate(m, mut memo, f, "demo_sig", .Aapcs64)?
+    a64l_export_gate(m, mut memo, f, "demo_sig", .Aarch64Linux)?
     f.signal_safe = true
-    assert try { a64l_export_gate(m, mut memo, f, "demo_sig", .Aapcs64)?; false } catch { NativeGap.Call(.ExportGate(why)) => why.contains("signal_safe"), other => fail other }
+    assert try { a64l_export_gate(m, mut memo, f, "demo_sig", .Aarch64Linux)?; false } catch { NativeGap.Call(.ExportGate(why)) => why.contains("signal_safe"), other => fail other }
 }
 
-priv fn linear_ext_sym_lookup(defs: Vec<u32>, syms: Vec<AsmSymbol>, target: Arm64Target, def: u32) -> Option<str> {
+priv fn linear_ext_sym_lookup(defs: Vec<u32>, syms: Vec<AsmSymbol>, prefix: str, def: u32) -> Option<str> {
     if defs.contains(def) { return .None }
     match asm_symbol_lookup(syms, def) {
-        .Some(name) => .Some(arm64_symbol(target, name))
+        .Some(name) => .Some("$prefix$name")
         .None => .None
     }
 }
@@ -620,10 +627,10 @@ priv fn native_test_lit_eq(a: Option<BirLiteral>, b: Option<BirLiteral>) -> bool
 test "native symbol index and arm64 ext_syms match linear first-match scan" {
     let empty_syms: Vec<AsmSymbol> = []
     let empty_defs: Vec<u32> = []
-    let c_empty = NativeCode { on: .X86_64Linux, memo: abi_memo(empty_module()) }
+    let c_empty = NativeCode { on: .X86_64Linux, machine: linux_x64_machine(), memo: abi_memo(empty_module()) }
     assert native_lookup_sym(mut c_empty, empty_syms, 0) is .None
     assert c_empty.sym_index is .None
-    assert native_ext_syms(empty_defs, empty_syms, .AppleArm64).len() == 0
+    assert native_ext_syms(empty_defs, empty_syms, "_").len() == 0
 
     let syms: Vec<AsmSymbol> = [
         AsmSymbol { def: 1, symbol: "local_first" }
@@ -641,7 +648,7 @@ test "native symbol index and arm64 ext_syms match linear first-match scan" {
     syms.push(AsmSymbol { def: 150u32, symbol: "sym_150_dup" })
 
     // Verify native_lookup_sym matches asm_symbol_lookup across duplicates, missing keys, and rehash.
-    let c = NativeCode { on: .X86_64Linux, memo: abi_memo(empty_module()) }
+    let c = NativeCode { on: .X86_64Linux, machine: linux_x64_machine(), memo: abi_memo(empty_module()) }
     for probe in [0u32, 1, 2, 3, 4, 5, 100, 150, 259, 260, 0xFFFF_FFFEu32, 0xFFFF_FFFFu32] {
         assert native_lookup_sym(mut c, syms, probe) == asm_symbol_lookup(syms, probe)
     }
@@ -649,12 +656,12 @@ test "native symbol index and arm64 ext_syms match linear first-match scan" {
 
     // Verify native_ext_syms for 0, 1 (fast path), and multiple (Set path, including duplicate) local defs.
     for defs in [empty_defs, [1u32], [1u32, 3u32, 1u32]] {
-        for target in [Arm64Target.AppleArm64, .Aapcs64] {
-            let ext_a = native_ext_syms(defs, syms, target)
-            let ext_b = native_ext_syms(defs, syms, target)
+        for prefix in ["_", ""] {
+            let ext_a = native_ext_syms(defs, syms, prefix)
+            let ext_b = native_ext_syms(defs, syms, prefix)
             assert ext_a.len() == ext_b.len()
             for probe in [0u32, 1, 2, 3, 4, 5, 100, 150, 259, 260, 0xFFFF_FFFEu32, 0xFFFF_FFFFu32] {
-                let want = linear_ext_sym_lookup(defs, syms, target, probe)
+                let want = linear_ext_sym_lookup(defs, syms, prefix, probe)
                 assert ext_a.get_cloned(probe) == want
                 assert ext_b.get_cloned(probe) == want
             }
@@ -1066,7 +1073,7 @@ test "SpillLife.extend and spill_lives stop at other_defs without dirtying seen 
     let bb4 = xt_block(4, [xt_store(1, 3)], .Return { value: 3, origin: .None })
     let slots: Vec<BirSlot> = [xt_slot(0, "s0", 1, .Local), xt_slot(1, "s1", 1, .Local)]
     let f = xt_fn(0, .None, [], 1, move slots, [1, 1, 1, 1], [bb0, bb1, bb2, bb3, bb4])
-    let lives = spill_lives(m, mut memo, f, .None)?
+    let lives = spill_lives(m, mut memo, f, .None, arm64_frame())?
     assert lives[4].other_defs == [1u64] && lives[5].other_defs == [3u64]
     assert lives[4].first is .Some(4) && lives[5].first is .Some(0)
 }
@@ -1201,9 +1208,9 @@ test "native buf_slice: null guard, alignment sentinel, and empty-array parity a
             dm.functions[0].function.counted = .Some(nt_counts(dm.functions[0].function))
             let sites = NativeProgram { owner: "bs_dev" }
             sites.glue.insert(src_ty, "probe")
-            let dx = lower_dev_x64(dm.clone(), 0, [], sites.clone(), .X86_64Linux)?
+            let dx = lower_dev(dm, 0, [], sites.clone(), .X86_64Linux)?
             assert nt_has_reloc(dx, "__blood_buf_empty") == want_dev_sym
-            let da = lower_dev_arm64(dm, 0, [], sites)?
+            let da = lower_dev(dm, 0, [], sites, .Aarch64MacOs)?
             assert !nt_has_reloc(da, "__blood_buf_empty") && native_find_bytes(da.text.view_of(), a_adr) is .Some
         }
     }
@@ -1220,7 +1227,7 @@ test "native buf_slice: null guard, alignment sentinel, and empty-array parity a
         let zx = native_image(zm, [0], syms, .X86_64Linux, .None)?
         assert native_find_bytes(zx.text.view_of(), x_null) is .None
         assert native_find_bytes(zx.text.view_of(), x_lea) is .Some
-        let dz = lower_dev_x64(zm, 0, [], NativeProgram { owner: "bs_zarr" }, .X86_64Linux)?
+        let dz = lower_dev(zm, 0, [], NativeProgram { owner: "bs_zarr" }, .X86_64Linux)?
         assert nt_has_reloc(dz, "__blood_buf_empty")
     }
 
@@ -1229,7 +1236,7 @@ test "native buf_slice: null guard, alignment sentinel, and empty-array parity a
     let ax = native_image(am, [0], syms, .X86_64Linux, .None)?
     assert native_find_bytes(ax.text.view_of(), x_null) is .None
     assert native_find_bytes(ax.text.view_of(), x_lea) is .None
-    let dax = lower_dev_x64(am, 0, [], NativeProgram { owner: "bs_arr" }, .X86_64Linux)?
+    let dax = lower_dev(am, 0, [], NativeProgram { owner: "bs_arr" }, .X86_64Linux)?
     assert !nt_has_reloc(dax, "__blood_buf_empty")
 
     // `Slice` place (`BirTypeNode.Slice`) also guards a null backing pointer with a sentinel.
@@ -1381,7 +1388,7 @@ test "native buf_slice: empty sentinel, live offset, traps, alias, and FFI Slice
     dm.functions[0].function.counted = .Some(nt_counts(dm.functions[0].function))
     let dsites = NativeProgram { owner: "bs_dev_run" }
     dsites.glue.insert(dm_src, "probe")
-    let dev_obj = elf64_object(lower_dev_x64(dm, 0, [AsmSymbol { def: 0, symbol: "bs_dev_u8_w" }], dsites, .X86_64Linux)?)?
+    let dev_obj = elf64_object(lower_dev(dm, 0, [AsmSymbol { def: 0, symbol: "bs_dev_u8_w" }], dsites, .X86_64Linux)?)?
 
     let cc_src = """
         #include <signal.h>
@@ -1528,7 +1535,7 @@ test "native buf_slice: ARM64 1 MiB aligned sentinel stays outside Cond19 branch
     dm1.functions[0].function.counted = .Some(nt_counts(dm1.functions[0].function))
     let s1 = NativeProgram { owner: "bs_mib" }
     s1.glue.insert(src1, "probe")
-    let da1 = lower_dev_arm64(dm1, 0, [AsmSymbol { def: 0, symbol: "bs_mib" }], s1)?
+    let da1 = lower_dev(dm1, 0, [AsmSymbol { def: 0, symbol: "bs_mib" }], s1, .Aarch64MacOs)?
     nt_check_dev_arm64_image(da1)
     assert da1.text.len() < mib.to_u64() + 4096 && nt_arm64_stub_at(da1.text.view_of(), mib.to_u64()) is .Some
 
@@ -1684,7 +1691,7 @@ test "native x64: closures, drop_slice, and FFI address emit GotPcRel, never Abs
     let csites = NativeProgram { owner: "closure_got" }
     csites.thunks.insert(1, .Adapter("heap_thunk"))
     csites.disposers.insert(1, "heap_dispose")
-    let cimg = lower_dev_x64(move cm, 0, [], move csites, .X86_64Linux)?
+    let cimg = lower_dev(cm, 0, [], move csites, .X86_64Linux)?
     nt_assert_no_text_abs64(cimg)
     nt_assert_got_mov(cimg, "heap_thunk", b"\x48\x8b\x05")
     nt_assert_got_mov(cimg, "heap_dispose", b"\x4c\x8b\x1d")
@@ -1708,7 +1715,7 @@ test "native x64: closures, drop_slice, and FFI address emit GotPcRel, never Abs
     dm.functions.push(BirFunctionEntry { def: 0, function: df })
     let dsites = NativeProgram { owner: "drop_got" }
     dsites.glue.insert(1, "probe")
-    let dimg = lower_dev_x64(move dm, 0, [], move dsites, .X86_64Linux)?
+    let dimg = lower_dev(dm, 0, [], move dsites, .X86_64Linux)?
     nt_assert_no_text_abs64(dimg)
     nt_assert_got_mov(dimg, "__blood_drop_slice_probe", b"\x4c\x8b\x05")
 
@@ -1731,7 +1738,7 @@ test "native x64: closures, drop_slice, and FFI address emit GotPcRel, never Abs
     nt_assert_no_text_abs64(fobj_img)
     nt_assert_got_mov(fobj_img, "c_target", b"\x48\x8b\x05")
 
-    let fdev_img = lower_dev_x64(move fm, 0, [AsmSymbol { def: 0, symbol: "get_c_target" }], NativeProgram { owner: "ffi_got" }, .X86_64Linux)?
+    let fdev_img = lower_dev(fm, 0, [AsmSymbol { def: 0, symbol: "get_c_target" }], NativeProgram { owner: "ffi_got" }, .X86_64Linux)?
     nt_assert_no_text_abs64(fdev_img)
     nt_assert_got_mov(fdev_img, "${X64_C_IMPORT}c_target", b"\x48\x8b\x05")
 
@@ -1789,33 +1796,33 @@ test "NativeCode.check_call interns file:line cstrings on dev_x64 and dev_arm64 
 
     // 1. Full + Miss with origin location intern "src/helper.blood:19" on both x64 rodata and arm64 text.
     let (mf, sf) = nt_check_case(0u8, .Some(5u32), "src/helper.blood:19", "src/fallback.blood:8")
-    let xf = lower_dev_x64(mf.clone(), 0, syms.clone(), sf.clone(), .X86_64Linux)?
-    let af = lower_dev_arm64(mf, 0, syms, sf)?
+    let xf = lower_dev(mf, 0, syms, sf.clone(), .X86_64Linux)?
+    let af = lower_dev(mf, 0, syms, sf, .Aarch64MacOs)?
     assert nt_contains_cstr(xf.rodata.view_of(), "src/helper.blood:19")
     assert nt_contains_cstr(af.text.view_of(), "src/helper.blood:19")
 
     let (mm, sm) = nt_check_case(1u8, .Some(5u32), "src/miss.blood:23", "")
-    let xm = lower_dev_x64(mm.clone(), 0, syms.clone(), sm.clone(), .X86_64Linux)?
-    let am = lower_dev_arm64(mm, 0, syms, sm)?
+    let xm = lower_dev(mm, 0, syms, sm.clone(), .X86_64Linux)?
+    let am = lower_dev(mm, 0, syms, sm, .Aarch64MacOs)?
     assert nt_contains_cstr(xm.rodata.view_of(), "src/miss.blood:23")
     assert nt_contains_cstr(am.text.view_of(), "src/miss.blood:23")
 
     // 2. Missing origin falls back to NativeProgram.fallback.
     let (mfb, sfb) = nt_check_case(0u8, .None, "src/unused.blood:99", "src/fallback.blood:8")
-    let xfb = lower_dev_x64(mfb.clone(), 0, syms.clone(), sfb.clone(), .X86_64Linux)?
-    let afb = lower_dev_arm64(mfb, 0, syms, sfb)?
+    let xfb = lower_dev(mfb, 0, syms, sfb.clone(), .X86_64Linux)?
+    let afb = lower_dev(mfb, 0, syms, sfb, .Aarch64MacOs)?
     assert nt_contains_cstr(xfb.rodata.view_of(), "src/fallback.blood:8")
     assert nt_contains_cstr(afb.text.view_of(), "src/fallback.blood:8")
 
     // 3. Unlocated Full/Miss and Prop (even with location) emit no location cstring.
     let (mu, su) = nt_check_case(0u8, .Some(5u32), "", "")
-    let xu = lower_dev_x64(mu.clone(), 0, syms.clone(), su.clone(), .X86_64Linux)?
-    let au = lower_dev_arm64(mu, 0, syms, su)?
+    let xu = lower_dev(mu, 0, syms, su.clone(), .X86_64Linux)?
+    let au = lower_dev(mu, 0, syms, su, .Aarch64MacOs)?
     assert !nt_contains_bytes(xu.rodata.view_of(), ".blood:")
     assert !nt_contains_bytes(au.text.view_of(), ".blood:")
     let (mp, sp) = nt_check_case(2u8, .Some(5u32), "src/prop.blood:11", "src/prop_fb.blood:4")
-    let xp = lower_dev_x64(mp.clone(), 0, syms.clone(), sp.clone(), .X86_64Linux)?
-    let ap = lower_dev_arm64(mp, 0, syms, sp)?
+    let xp = lower_dev(mp, 0, syms, sp.clone(), .X86_64Linux)?
+    let ap = lower_dev(mp, 0, syms, sp, .Aarch64MacOs)?
     assert !nt_contains_cstr(xp.rodata.view_of(), "src/prop.blood:11")
     assert !nt_contains_cstr(ap.text.view_of(), "src/prop.blood:11")
     assert !nt_contains_cstr(xp.rodata.view_of(), "src/prop_fb.blood:4")
@@ -1841,16 +1848,16 @@ test "NativeCode.check_call interns file:line cstrings on dev_x64 and dev_arm64 
 /// C035: `x64_finish` returns `false` on an out-of-range label instead of trapping OOB,
 /// both with an empty label table and alongside a valid bound fixup that still patches.
 test "x64_finish rejects out-of-range labels without trapping" {
-    let empty: X64Asm = x64_new()
+    let empty: CodeBuffer = CodeBuffer.new()
     jmp(mut empty, Label { raw: 9u32 })
     assert !x64_finish(mut empty)
 
-    let a: X64Asm = x64_new()
-    let target: Label = x64_label(mut a)
+    let a: CodeBuffer = CodeBuffer.new()
+    let target: Label = a.label()
     jmp(mut a, Label { raw: 1u32 })
     jmp(mut a, target)
-    let target_at: u64 = x64_len(a)
-    x64_bind(mut a, target)
+    let target_at: u64 = a.len()
+    a.bind(target)
     ret(mut a)
     assert !x64_finish(mut a)
     // Second `jmp` starts at offset 5 (rel32 at 6..10, next ip at 10).
@@ -1881,8 +1888,8 @@ test "native fill: zero-length owned ArenaAllocSlice skips arena_space and drop-
     let sites = NativeProgram { owner: "arena_empty" }
     sites.glue.insert(1, "probe")
     let syms: Vec<AsmSymbol> = [AsmSymbol { def: 0, symbol: "probe" }]
-    let arm = lower_dev_arm64(m, 0, syms, sites.clone())?
-    let x64 = lower_dev_x64(move m, 0, syms, move sites, .X86_64Linux)?
+    let arm = lower_dev(m, 0, syms, sites.clone(), .Aarch64MacOs)?
+    let x64 = lower_dev(m, 0, syms, move sites, .X86_64Linux)?
     // Both targets still emit the slow-path `CAP_LIMIT` guard and two `arena_alloc` calls.
     let aguard: [u8; 8] = [0x2Au8, 0x00u8, 0xE0u8, 0xD2u8, 0x3Fu8, 0x01u8, 0x0Au8, 0xEBu8]
     assert native_find_bytes(arm.text.view_of(), aguard) is .Some
@@ -1937,21 +1944,21 @@ test "NativeCode.take_field refuses non-cell and non-tagged variants with CellVa
 
     // Inline (non-cell) variant of a tagged recursive enum fails with CellVariant.
     let m_leaf = nt_take_rec_module(tree_variants.clone(), 0, 0, 1)
-    let leaf_x = try { let _ = lower_dev_x64(m_leaf.clone(), 1, [], sites.clone(), .X86_64Linux)?; "ok" } catch { g => g.text(.X86_64Linux) }
-    let leaf_a = try { let _ = lower_dev_arm64(m_leaf, 1, [], sites.clone())?; "ok" } catch { g => g.text(.Aarch64Linux) }
+    let leaf_x = try { let _ = lower_dev(m_leaf, 1, [], sites.clone(), .X86_64Linux)?; "ok" } catch { g => g.text(.X86_64Linux) }
+    let leaf_a = try { let _ = lower_dev(m_leaf, 1, [], sites.clone(), .Aarch64MacOs)?; "ok" } catch { g => g.text(.Aarch64Linux) }
     assert leaf_x == "x64: cell variant"
     assert leaf_a == "arm64: cell variant"
 
     // Recursive cell variant succeeds for an in-bounds field and fails with CellFieldIndex when out of bounds.
     let m_node = nt_take_rec_module(tree_variants.clone(), 1, 0, 1)
-    let node_x = try { if lower_dev_x64(m_node.clone(), 1, [], sites.clone(), .X86_64Linux)?.text.len() > 0 { "ok" } else { "empty" } } catch { g => g.text(.X86_64Linux) }
-    let node_a = try { if lower_dev_arm64(m_node, 1, [], sites.clone())?.text.len() > 0 { "ok" } else { "empty" } } catch { g => g.text(.Aarch64Linux) }
+    let node_x = try { if lower_dev(m_node, 1, [], sites.clone(), .X86_64Linux)?.text.len() > 0 { "ok" } else { "empty" } } catch { g => g.text(.X86_64Linux) }
+    let node_a = try { if lower_dev(m_node, 1, [], sites.clone(), .Aarch64MacOs)?.text.len() > 0 { "ok" } else { "empty" } } catch { g => g.text(.Aarch64Linux) }
     assert node_x == "ok"
     assert node_a == "ok"
 
     let m_oob = nt_take_rec_module(move tree_variants, 1, 2, 1)
-    let oob_x = try { let _ = lower_dev_x64(m_oob.clone(), 1, [], sites.clone(), .X86_64Linux)?; "ok" } catch { g => g.text(.X86_64Linux) }
-    let oob_a = try { let _ = lower_dev_arm64(m_oob, 1, [], sites.clone())?; "ok" } catch { g => g.text(.Aarch64Linux) }
+    let oob_x = try { let _ = lower_dev(m_oob, 1, [], sites.clone(), .X86_64Linux)?; "ok" } catch { g => g.text(.X86_64Linux) }
+    let oob_a = try { let _ = lower_dev(m_oob, 1, [], sites.clone(), .Aarch64MacOs)?; "ok" } catch { g => g.text(.Aarch64Linux) }
     assert oob_x == "x64: cell field index"
     assert oob_a == "arm64: cell field index"
 
@@ -1961,8 +1968,8 @@ test "NativeCode.take_field refuses non-cell and non-tagged variants with CellVa
         BirVariantDef { name: "B", fields: [BirField { name: "y", ty: 1 }], field_ranges: [.None] },
     ]
     let m_plain = nt_take_rec_module(move plain_variants, 0, 0, 1)
-    let plain_x = try { let _ = lower_dev_x64(m_plain.clone(), 1, [], sites.clone(), .X86_64Linux)?; "ok" } catch { g => g.text(.X86_64Linux) }
-    let plain_a = try { let _ = lower_dev_arm64(m_plain, 1, [], sites.clone())?; "ok" } catch { g => g.text(.Aarch64Linux) }
+    let plain_x = try { let _ = lower_dev(m_plain, 1, [], sites.clone(), .X86_64Linux)?; "ok" } catch { g => g.text(.X86_64Linux) }
+    let plain_a = try { let _ = lower_dev(m_plain, 1, [], sites.clone(), .Aarch64MacOs)?; "ok" } catch { g => g.text(.Aarch64Linux) }
     assert plain_x == "x64: cell variant"
     assert plain_a == "arm64: cell variant"
 
@@ -1974,8 +1981,8 @@ test "NativeCode.take_field refuses non-cell and non-tagged variants with CellVa
     let m_niche = nt_take_rec_module(move niche_variants, 1, 0, 2)
     let memo = abi_memo(m_niche)
     assert enum_layout(m_niche, mut memo, 0) is .Some(l) && l.encoding is .Niche
-    let niche_x = try { let _ = lower_dev_x64(m_niche.clone(), 1, [], sites.clone(), .X86_64Linux)?; "ok" } catch { g => g.text(.X86_64Linux) }
-    let niche_a = try { let _ = lower_dev_arm64(m_niche, 1, [], move sites)?; "ok" } catch { g => g.text(.Aarch64Linux) }
+    let niche_x = try { let _ = lower_dev(m_niche, 1, [], sites.clone(), .X86_64Linux)?; "ok" } catch { g => g.text(.X86_64Linux) }
+    let niche_a = try { let _ = lower_dev(m_niche, 1, [], move sites, .Aarch64MacOs)?; "ok" } catch { g => g.text(.Aarch64Linux) }
     assert niche_x == "x64: cell variant"
     assert niche_a == "arm64: cell variant"
 }
@@ -1985,52 +1992,48 @@ priv fn nt_has_bytes(hay: Vec<u8>, needle: Vec<u8>) -> bool {
 }
 
 priv fn nt_zero_bytes(on: LlvmTarget, off: i32, size: u64) -> Vec<u8> {
-    let c = NativeCode { on, memo: abi_memo(empty_module()) }
+    let c = NativeCode { on, machine: machine_for_test(on), memo: abi_memo(empty_module()) }
     c.zero(.Ptr, off, size)
-    if c.x86() { c.x.bytes } else { c.a.bytes }
+    c.code.bytes
 }
 
 priv fn nt_alloc_args_bytes(on: LlvmTarget, size: u64, align: u64) -> Vec<u8> {
-    let c = NativeCode { on, memo: abi_memo(empty_module()) }
+    let c = NativeCode { on, machine: machine_for_test(on), memo: abi_memo(empty_module()) }
     c.imm(.A0, size)
     c.imm(.A1, align)
-    if c.x86() { c.x.bytes } else { c.a.bytes }
+    c.code.bytes
 }
 
 priv fn nt_rc1_bytes(on: LlvmTarget) -> Vec<u8> {
-    let c = NativeCode { on, memo: abi_memo(empty_module()) }
+    let c = NativeCode { on, machine: machine_for_test(on), memo: abi_memo(empty_module()) }
     c.imm(.Tmp, 1)
     c.st(.Acc, 0, .Tmp)
-    if c.x86() { c.x.bytes } else { c.a.bytes }
+    c.code.bytes
 }
 
 priv fn nt_rc1_disp_bytes(on: LlvmTarget) -> Vec<u8> {
-    let c = NativeCode { on, memo: abi_memo(empty_module()) }
+    let c = NativeCode { on, machine: machine_for_test(on), memo: abi_memo(empty_module()) }
     c.imm(.Tmp, 1)
     c.st(.Acc, 0, .Tmp)
     c.st(.Acc, 8, .Ptr)
-    if c.x86() { c.x.bytes } else { c.a.bytes }
+    c.code.bytes
 }
 
 priv fn nt_rc1_result_bytes(on: LlvmTarget) -> Vec<u8> {
-    let c = NativeCode { on, memo: abi_memo(empty_module()) }
+    let c = NativeCode { on, machine: machine_for_test(on), memo: abi_memo(empty_module()) }
     c.imm(.Tmp, 1)
     c.st(c.result(), 0, .Tmp)
-    if c.x86() { c.x.bytes } else { c.a.bytes }
+    c.code.bytes
 }
 
 priv fn nt_mov_bytes(on: LlvmTarget, d: G, s: G) -> Vec<u8> {
-    let c = NativeCode { on, memo: abi_memo(empty_module()) }
+    let c = NativeCode { on, machine: machine_for_test(on), memo: abi_memo(empty_module()) }
     c.mov(d, s)
-    if c.x86() { c.x.bytes } else { c.a.bytes }
+    c.code.bytes
 }
 
 priv fn nt_lower_on(move m: BirModule, def: u32, move sites: NativeProgram, on: LlvmTarget) -> ObjImage fails { NativeGap } {
-    if on is .X86_64Linux {
-        lower_dev_x64(move m, def, [], move sites, on)?
-    } else {
-        lower_dev_arm64(m, def, [], sites)?
-    }
+    lower_dev(m, def, [], move sites, on)?
 }
 
 priv fn nt_make_fn_module(capture: bool) -> BirModule {
@@ -2135,17 +2138,13 @@ priv fn assert_box_alloc_cell_call(
     } else {
         "_blood_dev_box_alloc_cell"
     }
-    let c = NativeCode { on, memo: abi_memo(empty_module()) }
+    let c = NativeCode { on, machine: machine_for_test(on), memo: abi_memo(empty_module()) }
     c.imm(.A0, 0)
     c.imm(.A1, size)
     c.imm(.A2, align)
     c.site(NativeProgram { owner: owner.clone() }, .A3)
-    let want: Vec<u8> = if c.x86() {
-        c.x.bytes
-    } else {
-        assert a64_finish_status(mut c.a) is .Ok
-        c.a.bytes
-    }
+    if !(on is .X86_64Linux) { assert finish_for_test(mut c) }
+    let want: Vec<u8> = c.code.bytes
     let call_at: Option<u64> = .None
     for r in img.relocs {
         if r.symbol == box_sym {
@@ -2324,13 +2323,13 @@ test "native QuoteDef lowers to quote_def_host_id in dev mode and refuses non-de
     // Valid dev lowering: x64 emits movabs with the LE host id; arm64 succeeds with code.
     let m = nt_quote_module(lin, 1u32)
     let sites = NativeProgram { owner: "quote_dev" }
-    let x = lower_dev_x64(m.clone(), 0, [], sites.clone(), .X86_64Linux)?
+    let x = lower_dev(m, 0, [], sites.clone(), .X86_64Linux)?
     assert nt_has_bytes(x.text, want_bytes.clone())
-    let a = lower_dev_arm64(m, 0, [], sites.clone())?
+    let a = lower_dev(m, 0, [], sites.clone(), .Aarch64MacOs)?
     assert a.text.len() > 0
 
     // A distinct lineage lowers to its own host id, not lin's.
-    let x2 = lower_dev_x64(nt_quote_module(lin2, 1u32), 0, [], NativeProgram { owner: "quote_dev2" }, .X86_64Linux)?
+    let x2 = lower_dev(nt_quote_module(lin2, 1u32), 0, [], NativeProgram { owner: "quote_dev2" }, .X86_64Linux)?
     assert nt_has_bytes(x2.text, id2_bytes)
     assert !nt_has_bytes(x2.text, want_bytes.clone())
 
@@ -2342,8 +2341,8 @@ test "native QuoteDef lowers to quote_def_host_id in dev mode and refuses non-de
     // A non-8-byte destination is a layout refusal, not a truncating store.
     let u32_ty = 3u32
     let mw = nt_quote_module(lin, u32_ty)
-    assert (try lower_dev_x64(mw.clone(), 0, [], sites.clone(), .X86_64Linux)) is .Err(.Layout(ty)) && ty == u32_ty
-    assert (try lower_dev_arm64(mw, 0, [], sites.clone())) is .Err(.Layout(ty)) && ty == u32_ty
+    assert (try lower_dev(mw, 0, [], sites.clone(), .X86_64Linux)) is .Err(.Layout(ty)) && ty == u32_ty
+    assert (try lower_dev(mw, 0, [], sites.clone(), .Aarch64MacOs)) is .Err(.Layout(ty)) && ty == u32_ty
 
     // Non-lineage refs and out-of-range ref ids refuse as QuoteDef gaps.
     let ml_raw = xt_base()
@@ -2351,14 +2350,14 @@ test "native QuoteDef lowers to quote_def_host_id in dev mode and refuses non-de
     ml_raw.refs.push(.Layout { id: LayoutHash { a: 1, b: 0, c: 0, d: 0 } })
     ml_raw.refs.push(.Layout { id: LayoutHash { a: 9, b: 0, c: 0, d: 0 } })
     let ml = nt_quote_module_with(move ml_raw, 1u32, 1u32)
-    assert (try lower_dev_x64(ml, 0, [], sites.clone(), .X86_64Linux)) is .Err(.Op(.QuoteDef))
+    assert (try lower_dev(ml, 0, [], sites.clone(), .X86_64Linux)) is .Err(.Op(.QuoteDef))
 
     let moob_raw = xt_base()
     moob_raw.types.push(.Scalar { scalar: .U32 })
     moob_raw.refs.push(.Layout { id: LayoutHash { a: 1, b: 0, c: 0, d: 0 } })
     moob_raw.refs.push(.Lineage { lin })
     let moob = nt_quote_module_with(move moob_raw, 1u32, 99u32)
-    assert (try lower_dev_x64(moob, 0, [], sites, .X86_64Linux)) is .Err(.Op(.QuoteDef))
+    assert (try lower_dev(moob, 0, [], sites, .X86_64Linux)) is .Err(.Op(.QuoteDef))
 }
 
 priv fn nt_reloc_count(img: ObjImage, sym: str) -> u64 {
@@ -2449,8 +2448,8 @@ priv fn nt_assert_unit_cmp_lowered(
 ) -> (ObjImage, ObjImage) needs { std.test.Asserts } fails { NativeGap } {
     let m = nt_unit_cmp_module(op, mode)
     let sites = NativeProgram { owner: "unit_cmp" }
-    let arm = lower_dev_arm64(m, 0, syms, sites.clone())?
-    let x64 = lower_dev_x64(move m, 0, syms.clone(), move sites, .X86_64Linux)?
+    let arm = lower_dev(m, 0, syms, sites.clone(), .Aarch64MacOs)?
+    let x64 = lower_dev(m, 0, syms, move sites, .X86_64Linux)?
     let calls: u64 = if mode is .InoutTwo { 2u64 } else { 1u64 }
     assert arm.text.len() > 0u64 && x64.text.len() > 0u64
     assert nt_reloc_count(arm, "_nt_unit_callee") == calls
@@ -2463,12 +2462,12 @@ priv fn nt_assert_unit_cmp_lowered(
 
 test "native Unit Eq/Ne lowers to constant bool without comparing operand homes or dropping calls" {
     let syms: Vec<AsmSymbol> = [AsmSymbol { def: 1, symbol: "nt_unit_callee" }]
-    let cx = NativeCode { on: .X86_64Linux, memo: abi_memo(empty_module()) }
+    let cx = NativeCode { on: .X86_64Linux, machine: linux_x64_machine(), memo: abi_memo(empty_module()) }
     cx.cmp(.Acc, .A3)
-    let x64_cmp = cx.x.bytes
-    let ca = NativeCode { on: .Aarch64MacOs, memo: abi_memo(empty_module()) }
+    let x64_cmp = cx.code.bytes
+    let ca = NativeCode { on: .Aarch64MacOs, machine: macos_arm64_machine(), memo: abi_memo(empty_module()) }
     ca.cmp(.Acc, .A3)
-    let a64_cmp = nft_a64_word(ca.a.bytes, 0u64)
+    let a64_cmp = nft_a64_word(ca.code.bytes, 0u64)
 
     for mode in [NtUnitCmpMode.Direct, .Named, .InoutOne, .InoutTwo, .Branch] {
         let (arm_eq, x64_eq) = nt_assert_unit_cmp_lowered(.Eq, mode, syms, x64_cmp, a64_cmp)?
@@ -2481,8 +2480,8 @@ test "native Unit Eq/Ne lowers to constant bool without comparing operand homes 
     let sites = NativeProgram { owner: "unit_cmp" }
     for bad in [BirBinOp.IntAddWrap, BirBinOp.Lt] {
         let m_bad = nt_unit_cmp_module(bad, .Direct)
-        assert (try lower_dev_arm64(m_bad, 0, syms, sites.clone())) is .Err(.Op(.IntBinary))
-        assert (try lower_dev_x64(move m_bad, 0, syms.clone(), sites.clone(), .X86_64Linux)) is .Err(.Op(.IntBinary))
+        assert (try lower_dev(m_bad, 0, syms, sites.clone(), .Aarch64MacOs)) is .Err(.Op(.IntBinary))
+        assert (try lower_dev(m_bad, 0, syms, sites.clone(), .X86_64Linux)) is .Err(.Op(.IntBinary))
     }
 }
 
@@ -2844,15 +2843,15 @@ test "native backend masks bool ABI lanes to bit 0 without masking Option or wor
     assert return_abi(m, mut memo, 12) == .Scalar { value: .Words { lanes: [.Int] } }
     assert param_abi(m, mut memo, 12, .Move) == .Scalar { value: .Words { lanes: [.Int] } }
 
-    let cx = NativeCode { on: .X86_64Linux, memo: abi_memo(empty_module()) }
+    let cx = NativeCode { on: .X86_64Linux, machine: linux_x64_machine(), memo: abi_memo(empty_module()) }
     cx.mask(.Acc, 1)
-    let x64_mask = cx.x.bytes
-    let ca0 = NativeCode { on: .Aarch64Linux, memo: abi_memo(empty_module()) }
+    let x64_mask = cx.code.bytes
+    let ca0 = NativeCode { on: .Aarch64Linux, machine: linux_arm64_machine(), memo: abi_memo(empty_module()) }
     ca0.mask(.A0, 1)
-    let a64_mask_a0 = nft_a64_word(ca0.a.bytes, 0)
-    let ca9 = NativeCode { on: .Aarch64Linux, memo: abi_memo(empty_module()) }
+    let a64_mask_a0 = nft_a64_word(ca0.code.bytes, 0)
+    let ca9 = NativeCode { on: .Aarch64Linux, machine: linux_arm64_machine(), memo: abi_memo(empty_module()) }
     ca9.mask(.Acc, 1)
-    let a64_mask_acc = nft_a64_word(ca9.a.bytes, 0)
+    let a64_mask_acc = nft_a64_word(ca9.code.bytes, 0)
 
     let targets: Vec<LlvmTarget> = [.Aarch64Linux, .Aarch64MacOs]
     let a0_defs: Vec<u32> = [0, 2, 7, 12, 13]

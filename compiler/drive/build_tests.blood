@@ -1222,7 +1222,7 @@ test "@c_fn rejects NULL for CStr before the body and accepts it for Option<CStr
         assert found
 
         let host = blood.drive_core.host_target()
-        if !blood.drive_core.link_is_apple_arm64(host) && !blood.drive_core.link_is_linux_elf(host) { return }
+        if !blood.drive_core.link_is_apple_arm64(host) && !(host.system().os is .Linux) { return }
         let native = Command.Build { entry: "app", out: "$dir/libapp.a", kind: .StaticLib }
         k2_build_expect_ok_std(dir, "$dir/db", native, mut lib, id)?
         tgt_write("$dir/host.c", """

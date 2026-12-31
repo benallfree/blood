@@ -15,6 +15,7 @@ Repository verification scripts, conformance harnesses, fuzzers, release helpers
 | [`install/`](install/) | POSIX and Windows installer, uninstaller, and Windows packaging scripts |
 | [`mcp-conformance/`](mcp-conformance/) | MCP server and client harness for `@modelcontextprotocol/conformance` |
 | [`prof/`](prof/) | Lightweight Linux `LD_PRELOAD` profiling helpers |
+| [`svd-registers/`](svd-registers/) | Generates a chip's register package, such as `pkg/nrf52840`, from its SVD file |
 | [`tls-bogo/`](tls-bogo/) | BoringSSL BoGo TLS 1.3 protocol conformance shim for `pkg/tls` |
 | [`tls-limbo/`](tls-limbo/) | Pure-Blood verifier for pinned C2SP `x509-limbo` vectors |
 | [`ui-preview/`](ui-preview/) | Stages a single-file `ui.App` preview in the browser |

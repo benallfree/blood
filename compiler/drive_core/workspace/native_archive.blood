@@ -29,7 +29,7 @@ priv enum NativeArchiveFormat {
 /// Canonical short target spelling for `Ffi.archives` entries (distinguishing Linux musl from GNU).
 pub fn native_archive_target_name(t: Target) -> str {
     let base = t.profile().spelling()
-    if t.is_musl() { "$base-musl" } else { base }
+    if t.toolchain().musl { "$base-musl" } else { base }
 }
 
 /// Whether `s` is an exact 64-character lowercase ASCII hexadecimal SHA-256 digest.

@@ -1,0 +1,207 @@
+/// Xcode's tools: Apple's clang, `ld` and SDKs.
+namespace blood.drive_core;
+
+pub fn apple_toolchain() -> Toolchain {
+    Toolchain {
+        link_triple: apple_versioned_triple, missing_sdk: apple_missing_sdk, sdk_flags: apple_sdk_flags, in_process_llvm: true, release_in_process_llvm: true,
+        link_driver: apple_link_driver, links_directly: always_links_directly,
+        platform_args: apple_platform_args, kind_args: apple_kind_args, alias_args: apple_alias_args,
+        lto: LtoLinker {
+            reads_bitcode: always_reads_bitcode, cdylib_default: true, level: driver_lto_level,
+            cache_dir: apple_lto_cache_dir, cpu: driver_lto_cpu, features: driver_lto_features,
+            ..no_lto_linker()
+        },
+        refuse: apple_refuse, script: apple_script, stage_out: apple_stage_out,
+        direct_command: apple_direct_command, driver_args: apple_driver_args, finish: apple_finish,
+        archive: .Some(ArchiveWriter {
+            limit: apple_archive_limit, refuse: apple_archive_refuse, write: apple_archive_write,
+            objects_command: apple_archive_objects_command,
+        }),
+        companion_paths: apple_companion_paths, library_files: apple_library_files, dsym: true, link_proof: true,
+        address_significance: false, hides_c_symbols: true, line_tables: true, std_comp_dir: ".",
+        refuse_kind: apple_refuse_kind, profiles_asm: true,
+        ..plain_toolchain(.AppleLd)
+    }
+}
+
+/// `ld` has no `:name` form, and it looks for a name that ends with `.o` as it is. Both get no files, so
+/// that the link proof gives up.
+priv fn apple_library_files(name: str) -> Vec<str> {
+    if name.starts_with(":") || name.ends_with(".o") { return [] }
+    ["lib$name${compiler.MACHO_FILES.library_ext}", "lib$name.tbd", "lib$name.so", "lib$name.a"]
+}
+
+priv fn apple_refuse_kind(target: Target, kind: LinkKind, shown: str) -> Option<str> {
+    if !link_is_apple_app(target) || link_is_archive(kind) { return .None }
+    .Some("Apple app targets build static archives only: pass --staticlib")
+}
+
+/// The triple with the oldest system version the image runs on.
+priv fn apple_versioned_triple(target: Target) -> str { compiler.apple_link_triple(target.llvm_target()) }
+
+/// macOS builds find their SDK through clang. The others name theirs, so it has to be installed.
+priv fn apple_missing_sdk(target: Target, links: bool) -> Option<str> {
+    provide { std.os.Libc } {
+        if link_is_apple_app(target) && apple_sdk_path(target) is .None { .Some(apple_sdk_missing_message(target)) } else { .None }
+    }
+}
+
+priv fn apple_sdk_flags(move flags: Vec<str>, target: Target, found_cc: str, asked_cc: str) -> Vec<str> {
+    if !target.uses_macos_sdk() { return flags }
+    provide { std.os.Libc } { cc_flags_with_apple_sysroot(move flags, macos_link_sdk_for(asked_cc)) }
+}
+
+/// Apple's clang links shared libraries whatever `BLOOD_CC` names, except bitcode, which the
+/// `libLTO.dylib` of the compiler that wrote it has to read.
+priv fn apple_link_driver(kind: LinkKind, cc_path: str, lto: LtoMode) -> str {
+    if link_is_shared(kind) && lto is .Off { "/usr/bin/clang" } else { cc_path.clone() }
+}
+
+priv fn always_links_directly(lld: LinkLld) -> bool { true }
+priv fn always_reads_bitcode(lld: LinkLld) -> bool { true }
+
+/// `-dead_strip` on Release (skipped on `HostExport`/`Dylib`) and `-no_deduplicate` on Dev/Test,
+/// never `-no_uuid`, because Apple `dyld` aborts on executables missing `LC_UUID` and `ld64`'s
+/// default `LC_UUID` is already content-hashed.
+priv fn apple_platform_args(on: PlatformLink) -> Vec<str> {
+    let out: Vec<str> = []
+    if !(on.purpose is .Release) {
+        out.push("-Wl,-no_deduplicate")
+    } else if !link_keeps_unreached(on.kind) {
+        out.push("-Wl,-dead_strip")
+    }
+    // Only a macOS image may search the host's desktop frameworks. An app slice gets its
+    // frameworks from its own SDK or the linking Xcode project, never from macOS AppKit.
+    if on.target.uses_macos_sdk() {
+        for d in DARWIN_FRAMEWORK_DIRS { out.push("-F$d") }
+    }
+    let keep = on.keep_syms || !link_release_strips(on.kind)
+    for a in link_flags_target(on.target, on.purpose, .Apple) {
+        if !(keep && a == "-Wl,-x") { out.push(a.clone()) }
+    }
+    out
+}
+
+priv fn apple_kind_args(plan: LinkPlan, tmp: str, script: str, lld: LinkLld) -> Vec<str> {
+    let out: Vec<str> = []
+    match plan.kind {
+        .Executable | .StaticLib => return out
+        .HostExport => {
+            out.push("-Wl,-export_dynamic")
+            return out
+        }
+        .Dylib | .CDylib => ()
+    }
+    out.push("-dynamiclib")
+    let base = path_basename(plan.out_path)
+    if base != "" { out.push("-Wl,-install_name,@rpath/$base") }
+    if plan.kind is .Dylib {
+        out.push("-Wl,-undefined,dynamic_lookup")
+    } else if plan.export_symbols is .Some {
+        out.push("-Xlinker")
+        out.push("-exported_symbols_list")
+        out.push("-Xlinker")
+        out.push(safe_arg_path(script))
+    } else {
+        for sym in cdylib_hidden_syms() { out.push("-Wl,-unexported_symbol,_$sym") }
+    }
+    out
+}
+
+priv fn apple_alias_args(old: str, new: str) -> Vec<str> { ["-Wl,-alias,_${old},_${new}"] }
+
+priv fn apple_lto_cache_dir(dir: str) -> Vec<str> { ["-Xlinker", "-cache_path_lto", "-Xlinker", safe_arg_path(dir)] }
+
+/// Refuses frameworks from outside the system's folders, and names that clang would expand or split.
+priv fn apple_refuse(plan: LinkPlan, inputs: LinkInputs) -> Option<str> {
+    if link_first_bad_framework_flag(inputs.ld_flags) is .Some(bad) {
+        return .Some("unpinned macOS framework search path `$bad`: only /System/Library/Frameworks and /Library/Frameworks are allowed")
+    }
+    if refuse_rpath(inputs, .MachO) is .Some(why) { return .Some(why) }
+    provide { std.os.Libc } {
+        for tok in link_at_rpath_tokens(inputs.ld_flags) {
+            let rel = tok[1..tok.len()].clone()
+            if link_response_file_present(rel) {
+                return .Some("refused rpath `$tok`: collides with existing path `$rel` in cwd")
+            }
+        }
+        if !link_is_shared(plan.kind) { return .None }
+        let base = path_basename(plan.out_path)
+        if base.contains(",") { return .Some("refused Mach-O dylib name `$base`: comma splits -Wl,-install_name") }
+        if base != "" && link_response_file_present("rpath/$base") {
+            return .Some("refused install name `@rpath/$base`: collides with `rpath/$base`")
+        }
+    }
+    .None
+}
+
+priv fn apple_script(plan: LinkPlan, inputs: LinkInputs) -> Option<str> {
+    if !(plan.kind is .CDylib) { return .None }
+    let .Some(exports) = plan.export_symbols else { return .None }
+    .Some(cdylib_apple_export_list_for(exports, plan.rt_prefix))
+}
+
+/// The linker hashes the image's file name into its `LC_UUID`, so the staged file has the final one.
+priv fn apple_stage_out(scratch: LinkScratch, scratch_dir: str, out_path: str) -> Result<str, LinkStop> {
+    provide { std.os.Libc } {
+        try { .Ok(link_apple_stage_out(scratch.tmp, out_path)?) } catch { std.os.Errno { code } => .Err(.Io { code }) }
+    }
+}
+
+priv fn apple_direct_command(link: PreparedLink, paths: DirectLinkPaths) -> Option<(std.sys.Command, bool)> {
+    provide { std.os.Libc } {
+        let target = link.plan.target
+        if !direct_ld_enabled() || !link_can_use_direct_ld(target, paths.cc_prog, link.lld) { return .None }
+        let filelist = "${paths.rsp}.filelist"
+        if !(std.os.target() is .MacOs) || !write_darwin_filelist(filelist, link.plan, link.inputs) { return .None }
+        let .Some(tc) = discover_darwin_ld_toolchain_cached(toolchain_cache_dir(), paths.cc_prog, target) else { return .None }
+        let .Some(argv) = darwin_direct_ld_argv(tc, link.plan, link.inputs, filelist, paths.link_out, paths.ver_path) else { return .None }
+        .Some((link_cc_command(tc.ld, argv, false), false))
+    }
+}
+
+priv fn apple_driver_args(link: PreparedLink, paths: DirectLinkPaths) -> Vec<str> {
+    let argv = clang_driver_args(link, paths)
+    if !link_cc_is_clang(link.program) || !link.plan.target.uses_macos_sdk() || cc_flags_have_apple_sysroot(link.inputs.ld_flags) { return argv }
+    provide { std.os.Libc } { cc_flags_with_apple_sysroot(move argv, macos_link_sdk_for(link.program)) }
+}
+
+priv fn apple_companion_paths(out_path: str, kind: LinkKind) -> Vec<str> { ["$out_path.dSYM"] }
+
+/// Signs the image, which macOS requires before it runs, then collects its debug symbols.
+priv fn apple_finish(plan: LinkPlan, inputs: LinkInputs, image: str, tmp: str) -> Result<FinishedLink, LinkStop> {
+    if !link_is_image(plan.kind) { return .Ok(FinishedLink {}) }
+    provide { std.os.Libc } {
+        try { link_sign_apple(plan, image)? } catch { fault => return .Err(.Fault { fault }) }
+        if !plan.debug_symbols || !(std.os.target() is .MacOs) { return .Ok(FinishedLink {}) }
+        let (dsym_stage, warning) = link_stage_dsym_apple(image)
+        let warnings: Vec<str> = match warning { .Some(text) => [text], .None => [] }
+        .Ok(FinishedLink { dsym_stage, warnings })
+    }
+}
+
+priv fn apple_archive_limit(target: Target) -> Option<str> {
+    if link_is_apple_arm64(target) { return .None }
+    .Some("Blood's arm64 Apple slices only (macos-arm64, ios-arm64, ios-sim-arm64, maccatalyst-arm64, tvos-arm64, tvos-sim-arm64, visionos-arm64, visionos-sim-arm64, watchos-arm64, watchos-sim-arm64)")
+}
+
+/// Apple's `ld -r` drops DWARF from LTO inputs, leaving `N_OSO` entries that name deleted files.
+priv fn apple_archive_refuse(plan: LinkPlan) -> Option<str> {
+    if !plan.debug_symbols || !staticlib_needs_lto_prelink(plan) { return .None }
+    .Some("--symbols cannot preserve DWARF in an Apple LTO static archive; use --lto off")
+}
+
+priv fn apple_archive_objects_command(cc_path: str, rsp: str, out: str) -> std.sys.Command {
+    let cmd = provide { std.os.Libc } { std.sys.command(apple_xcrun_find("libtool", "/usr/bin/libtool")) }
+    for a in ["-static", "-D", "-no_warning_for_no_symbols", "-filelist", rsp.clone(), "-o", out.clone()] { std.sys.arg(mut cmd, a) }
+    cmd
+}
+
+priv fn apple_archive_write(plan: LinkPlan, inputs: LinkInputs, cc_path: str, scratch: LinkScratch, started_ns: u64) -> Result<LinkReceipt, LinkStop> {
+    provide { std.os.Libc } {
+        try { .Ok(link_apple_static_archive(plan, inputs, cc_path, scratch, started_ns)?) } catch {
+            std.os.Errno { code } => .Err(.Io { code })
+            fault => .Err(.Fault { fault })
+        }
+    }
+}

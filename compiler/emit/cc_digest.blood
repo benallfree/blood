@@ -103,7 +103,7 @@ priv enum InProcessMode { Off, Auto, Explicit }
 /// (such as `"DEV_CC"` or `"TEST_CC"`).
 priv fn build_in_process_for(target: str, knob_suffix: str) -> InProcessMode needs { std.os.Libc } {
     let .Some(pt) = cc_target_resolved(target) else { return .Off }
-    if std.os.windows() || pt.is_coff() || pt.is_android() { return .Off }
+    if std.os.windows() || !pt.toolchain().in_process_llvm { return .Off }
     let knob = provide { std.sys.SystemEnv } { std.sys.env_knob(knob_suffix) } ?? ""
     if knob == "libllvm" { return .Explicit }
     if !std.os.linux() || blood.drive_core.env_text("BLOOD_CC") != "" { return .Off }
@@ -136,10 +136,10 @@ priv fn release_build_in_process_with(target: str, lto: blood.drive_core.LtoMode
     // A target naming no supported machine has no measured in-process path: keep clang.
     let .Some(pt) = cc_target_resolved(target) else { return false }
     // COFF targets link through lld-link and this path is unmeasured there: keep clang.
-    if std.os.windows() || pt.is_coff() { return false }
+    if std.os.windows() || !pt.toolchain().release_in_process_llvm { return false }
     // Wasm Release is a ThinLTO link of clang bitcode and Android targets compile through the NDK
-    // clang matching its sibling ld.lld; keep clang instead of host libLLVM.
-    if pt.is_wasm() || pt.is_android() { return false }
+    // clang matching its sibling ld.lld, and bare-metal images need static code where the libLLVM
+    // path always asks for PIC; keep clang instead of host libLLVM.
     // `BLOOD_LTO` (thin or full) emits bitcode for the LTO link; libLLVM writes objects, so keep clang.
     if !(lto is blood.drive_core.LtoMode.Off) { return false }
     // PGO instruments or reads a profile in clang's own pipeline; libLLVM runs neither, so keep clang.
@@ -187,13 +187,13 @@ priv fn emit_cc_digest_libllvm_with(cc_path: str, target: str, purpose: blood.dr
     // Automatic Linux wasm32 selection falls back to clang before cache lookup when the located
     // libLLVM omits the host target (registered by libllvm_load) or WebAssembly. Explicit
     // `=libllvm` skips this gate, matching macOS and keeping DT_NEEDED wrappers and load errors.
-    if std.os.linux() && cc_target_resolved(target) is .Some(pt) && pt.is_wasm() {
+    if std.os.linux() && cc_target_resolved(target) is .Some(pt) && pt.toolchain().unsupported_compiler is .Some {
         let mode = match purpose {
             .Dev => build_in_process_for(target, "DEV_CC")
             .Test => build_in_process_for(target, "TEST_CC")
             .Release => InProcessMode.Off
         }
-        if !(mode is .Explicit) && !libllvm_elf_exports_arches(loc.path, [libllvm_arch(""), compiler.TargetArch.Wasm32]) {
+        if !(mode is .Explicit) && !libllvm_elf_exports_arches(loc.path, [libllvm_arch(""), pt.arch()]) {
             return .None
         }
     }
@@ -258,7 +258,7 @@ priv fn emit_cc_clang_identity_for_host(cc_path: str, target: str, purpose: bloo
     let cache_dir = emit_toolchain_cache_dir()
     let norm = cc_target_normalized(target)
     let target_info = cc_target_resolved(norm)
-    let eff_cc = if target_info is .Some(pt) && pt.is_android() {
+    let eff_cc = if target_info is .Some(pt) {
         blood.drive_core.cc_resolve_for_target(cc_path, pt)
     } else { cc_path.clone() }
     let target_flag = cc_compile_target_flag_with(norm, blood.drive_core.env_text(MACOS_DEPLOYMENT_TARGET_ENV))
@@ -299,14 +299,12 @@ priv fn emit_cc_clang_identity_for_host(cc_path: str, target: str, purpose: bloo
     let resolved = cc_resolve_cpu_override_for_host(path, norm, cc_cpu_override(), host)
     let gnu2 = cc_tls_gnu2_supported_version(version)
     let base_flags = emit_cc_flags_with_opt(cc_target_flags_for_kind_resolved(purpose, norm, resolved, cc_lto_policy_with_raw(cc_path, path, norm, purpose, kind, knobs.lto), pgo, kind, gnu2), knobs.opt)
-    let sysroot: Option<str> = if target_info is .Some(pt) && pt.is_android() {
-        blood.drive_core.android_ndk_sysroot_for(path)
-    } else {
-        Option.None
-    }
-    let flags = cc_flags_with_android_sysroot(move base_flags, sysroot)
-    if target_info is .Some(pt) && pt.os() is compiler.TargetOsKind.MacOs {
-        flags = blood.drive_core.cc_flags_with_apple_sysroot(move flags, blood.drive_core.macos_link_sdk_for(eff_cc))
+    let flags: Vec<str> = match target_info {
+        .Some(pt) => {
+            let sdk_flags = pt.toolchain().sdk_flags
+            sdk_flags(move base_flags, pt, path, eff_cc).clone()
+        }
+        .None => base_flags
     }
     CcIdentity { version, target: norm, flags, trust }
 }

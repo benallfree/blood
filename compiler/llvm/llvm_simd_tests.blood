@@ -1,4 +1,4 @@
-/// Outside-judge clang-23 tests for SimdIsa targeting, direct <N x T> emission, LaneOp lowering,
+/// Outside-judge clang-23 tests for CpuLevel targeting, direct <N x T> emission, LaneOp lowering,
 /// RtSliceFromParts, and zero-SIGILL SHA-256 (x86-64 CPUID-guarded SHA-NI + ARMv8 FEAT_SHA256 + scalar).
 namespace compiler;
 
@@ -191,7 +191,7 @@ priv fn simd_probe_nibble_swizzle_wire() -> BirWire {
     BirWire { target: "x86_64-unknown-linux-gnu", entry_abi: EntryAbi.Program, arena_capacity_bytes: 65536, unchecked_bounds: false, module: m, library: Option<AbiPlan>.None }
 }
 
-test "simd_isa_for maps target triples and clang CPU flags accurately" {
+test "cpu_level_for maps target triples and clang CPU flags accurately" {
     let empty: Vec<str> = []
     let v2: Vec<str> = ["-march=x86-64-v2"]
     let v3: Vec<str> = ["-march=x86-64-v3"]
@@ -213,43 +213,43 @@ test "simd_isa_for maps target triples and clang CPU flags accurately" {
     let neo_v2: Vec<str> = ["-mcpu=neoverse-v2"]
     let neo_v2c: Vec<str> = ["-mcpu=neoverse-v2+crypto"]
     let m3: Vec<str> = ["-mcpu=apple-m3"]
-    assert simd_isa_for(LlvmTarget.X86_64Linux, empty.view_of()) == SimdIsa.Generic
-    assert simd_isa_for(LlvmTarget.X86_64Linux, v2.view_of()) == SimdIsa.X86Ssse3
-    assert simd_isa_for(LlvmTarget.X86_64Linux, v3.view_of()) == SimdIsa.X86Avx2
-    assert simd_isa_for(LlvmTarget.X86_64Linux, z4.view_of()) == SimdIsa.X86Avx512Bw
-    assert simd_isa_for(LlvmTarget.X86_64Linux, v4.view_of()) == SimdIsa.X86Avx512Bw
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, empty.view_of()) == SimdIsa.Neon
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, arm8.view_of()) == SimdIsa.Neon
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, armc.view_of()) == SimdIsa.NeonCrypto
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, arms.view_of()) == SimdIsa.Neon
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, arma.view_of()) == SimdIsa.Neon
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, arm_as.view_of()) == SimdIsa.NeonCrypto
+    assert cpu_level_for(LlvmTarget.X86_64Linux, empty.view_of()) == BASELINE_LEVEL
+    assert cpu_level_for(LlvmTarget.X86_64Linux, v2.view_of()) == X64Level.Ssse3.level()
+    assert cpu_level_for(LlvmTarget.X86_64Linux, v3.view_of()) == X64Level.Avx2.level()
+    assert cpu_level_for(LlvmTarget.X86_64Linux, z4.view_of()) == X64Level.Avx512Bw.level()
+    assert cpu_level_for(LlvmTarget.X86_64Linux, v4.view_of()) == X64Level.Avx512Bw.level()
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, empty.view_of()) == Arm64Level.Neon.level()
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, arm8.view_of()) == Arm64Level.Neon.level()
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, armc.view_of()) == Arm64Level.NeonCrypto.level()
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, arms.view_of()) == Arm64Level.Neon.level()
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, arma.view_of()) == Arm64Level.Neon.level()
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, arm_as.view_of()) == Arm64Level.NeonCrypto.level()
     // Left-to-right last-flag-wins matching Clang: later +crypto re-enables AES and SHA2.
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, arm_noaes_c.view_of()) == SimdIsa.NeonCrypto
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, arm_noaes_c.view_of()) == Arm64Level.NeonCrypto.level()
     // Bare armv9-a leaves crypto/PMULL optional in Clang; explicit +crypto opts in.
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, arm9.view_of()) == SimdIsa.Neon
-    assert simd_isa_for(LlvmTarget.Aarch64Windows, arm9.view_of()) == SimdIsa.Neon
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, arm9c.view_of()) == SimdIsa.NeonCrypto
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, arm9.view_of()) == Arm64Level.Neon.level()
+    assert cpu_level_for(LlvmTarget.Aarch64Windows, arm9.view_of()) == Arm64Level.Neon.level()
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, arm9c.view_of()) == Arm64Level.NeonCrypto.level()
     let no_attrs = TargetCpuAttrs {}
-    assert clmul_u64_mode(.Aarch64Linux, simd_isa_for(.Aarch64Linux, arm9.view_of()), no_attrs) is .ArmPmullLinuxProbe
-    assert clmul_u64_mode(.Aarch64Linux, simd_isa_for(.Aarch64Linux, arm9c.view_of()), no_attrs) is .ArmPmull
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, neo.view_of()) == SimdIsa.NeonCrypto
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, neono.view_of()) == SimdIsa.Neon
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, neonoa.view_of()) == SimdIsa.Neon
+    assert clmul_lowering(.Aarch64Linux, cpu_level_for(.Aarch64Linux, arm9.view_of()), no_attrs) == "@__blood_clmul_u64_arm"
+    assert clmul_lowering(.Aarch64Linux, cpu_level_for(.Aarch64Linux, arm9c.view_of()), no_attrs) == "@__blood_clmul_u64_pmull"
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, neo.view_of()) == Arm64Level.NeonCrypto.level()
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, neono.view_of()) == Arm64Level.Neon.level()
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, neonoa.view_of()) == Arm64Level.Neon.level()
     // Armv9 Neoverse leaves crypto/PMULL optional in Clang; bare n2/v2 stay Neon, +crypto opts in.
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, neo_n2.view_of()) == SimdIsa.Neon
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, neo_v2.view_of()) == SimdIsa.Neon
-    assert clmul_u64_mode(.Aarch64Linux, simd_isa_for(.Aarch64Linux, neo_n2.view_of()), no_attrs) is .ArmPmullLinuxProbe
-    assert clmul_u64_mode(.Aarch64Linux, simd_isa_for(.Aarch64Linux, neo_v2.view_of()), no_attrs) is .ArmPmullLinuxProbe
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, neo_n2c.view_of()) == SimdIsa.NeonCrypto
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, neo_v2c.view_of()) == SimdIsa.NeonCrypto
-    assert clmul_u64_mode(.Aarch64Linux, simd_isa_for(.Aarch64Linux, neo_n2c.view_of()), no_attrs) is .ArmPmull
-    assert clmul_u64_mode(.Aarch64Linux, simd_isa_for(.Aarch64Linux, neo_v2c.view_of()), no_attrs) is .ArmPmull
-    assert simd_isa_for(LlvmTarget.Aarch64MacOs, empty.view_of()) == SimdIsa.NeonCrypto
-    assert simd_isa_for(LlvmTarget.Aarch64MacOs, m3.view_of()) == SimdIsa.NeonCrypto
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, neo_n2.view_of()) == Arm64Level.Neon.level()
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, neo_v2.view_of()) == Arm64Level.Neon.level()
+    assert clmul_lowering(.Aarch64Linux, cpu_level_for(.Aarch64Linux, neo_n2.view_of()), no_attrs) == "@__blood_clmul_u64_arm"
+    assert clmul_lowering(.Aarch64Linux, cpu_level_for(.Aarch64Linux, neo_v2.view_of()), no_attrs) == "@__blood_clmul_u64_arm"
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, neo_n2c.view_of()) == Arm64Level.NeonCrypto.level()
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, neo_v2c.view_of()) == Arm64Level.NeonCrypto.level()
+    assert clmul_lowering(.Aarch64Linux, cpu_level_for(.Aarch64Linux, neo_n2c.view_of()), no_attrs) == "@__blood_clmul_u64_pmull"
+    assert clmul_lowering(.Aarch64Linux, cpu_level_for(.Aarch64Linux, neo_v2c.view_of()), no_attrs) == "@__blood_clmul_u64_pmull"
+    assert cpu_level_for(LlvmTarget.Aarch64MacOs, empty.view_of()) == Arm64Level.NeonCrypto.level()
+    assert cpu_level_for(LlvmTarget.Aarch64MacOs, m3.view_of()) == Arm64Level.NeonCrypto.level()
     // Unprobed literal -march=native stays at conservative baseline (matching LLVM fallback).
     let nat_x64: Vec<str> = ["-march=native"]
-    assert simd_isa_for(LlvmTarget.X86_64Linux, nat_x64.view_of()) == SimdIsa.Generic
+    assert cpu_level_for(LlvmTarget.X86_64Linux, nat_x64.view_of()) == BASELINE_LEVEL
     // Explicit -mcpu=...+crypto stays NeonCrypto; native -target-feature promotion requires both
     // +aes and +sha2 (or +crypto), and later negative toggles downgrade back to Neon.
     let genc: Vec<str> = ["-mcpu=generic+crypto"]
@@ -260,40 +260,40 @@ test "simd_isa_for maps target triples and clang CPU flags accurately" {
     let arm_aes_off: Vec<str> = ["-mcpu=generic", "-Xclang", "-target-feature", "-Xclang", "+aes", "-Xclang", "-target-feature", "-Xclang", "+sha2", "-Xclang", "-target-feature", "-Xclang", "-aes"]
     let arm_sha2_off: Vec<str> = ["-mcpu=generic", "-Xclang", "-target-feature", "-Xclang", "+aes", "-Xclang", "-target-feature", "-Xclang", "+sha2", "-Xclang", "-target-feature", "-Xclang", "-sha2"]
     let arm_crypto_off: Vec<str> = ["-mcpu=generic", "-Xclang", "-target-feature", "-Xclang", "+aes", "-Xclang", "-target-feature", "-Xclang", "+sha2", "-Xclang", "-target-feature", "-Xclang", "-crypto"]
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, genc.view_of()) == SimdIsa.NeonCrypto
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, arm_sha2_only.view_of()) == SimdIsa.Neon
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, arm_aes_only.view_of()) == SimdIsa.Neon
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, arm_aes_sha2.view_of()) == SimdIsa.NeonCrypto
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, arm_crypto.view_of()) == SimdIsa.NeonCrypto
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, arm_aes_off.view_of()) == SimdIsa.Neon
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, arm_sha2_off.view_of()) == SimdIsa.Neon
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, arm_crypto_off.view_of()) == SimdIsa.Neon
-    assert simd_isa_for(LlvmTarget.Aarch64Windows, arm_sha2_only.view_of()) == SimdIsa.Neon
-    assert simd_isa_for(LlvmTarget.Aarch64Windows, arm_aes_sha2.view_of()) == SimdIsa.NeonCrypto
-    // Apple arm64 clmul_u64_mode respects masked-off ISA tiers instead of assuming pmull.
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, genc.view_of()) == Arm64Level.NeonCrypto.level()
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, arm_sha2_only.view_of()) == Arm64Level.Neon.level()
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, arm_aes_only.view_of()) == Arm64Level.Neon.level()
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, arm_aes_sha2.view_of()) == Arm64Level.NeonCrypto.level()
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, arm_crypto.view_of()) == Arm64Level.NeonCrypto.level()
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, arm_aes_off.view_of()) == Arm64Level.Neon.level()
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, arm_sha2_off.view_of()) == Arm64Level.Neon.level()
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, arm_crypto_off.view_of()) == Arm64Level.Neon.level()
+    assert cpu_level_for(LlvmTarget.Aarch64Windows, arm_sha2_only.view_of()) == Arm64Level.Neon.level()
+    assert cpu_level_for(LlvmTarget.Aarch64Windows, arm_aes_sha2.view_of()) == Arm64Level.NeonCrypto.level()
+    // Apple arm64 clmul_lowering respects masked-off ISA tiers instead of assuming pmull.
     let mac_no_aes: Vec<str> = ["-mcpu=apple-m1", "-Xclang", "-target-feature", "-Xclang", "-aes"]
     let mac_no_neon: Vec<str> = ["-mcpu=apple-m1", "-Xclang", "-target-feature", "-Xclang", "-neon"]
-    assert simd_isa_for(LlvmTarget.Aarch64MacOs, mac_no_aes.view_of()) == SimdIsa.Neon
-    assert simd_isa_for(LlvmTarget.Aarch64MacOs, mac_no_neon.view_of()) == SimdIsa.Generic
-    assert clmul_u64_mode(.X86_64Linux, .X86Avx2, no_attrs) is .X86Pclmul
-    assert clmul_u64_mode(.X86_64Linux, .X86Avx512Bw, no_attrs) is .X86Pclmul
-    assert clmul_u64_mode(.X86_64MacOs, .X86Avx2, no_attrs) is .X86Pclmul
-    assert clmul_u64_mode(.X86_64Windows, .X86Avx512Bw, no_attrs) is .X86Pclmul
-    assert clmul_u64_mode(.X86_64Linux, .Generic, no_attrs) is .X86Pclmul
-    assert clmul_u64_mode(.X86_64Linux, .X86Ssse3, no_attrs) is .X86Pclmul
-    assert clmul_u64_mode(.Aarch64MacOs, .NeonCrypto, no_attrs) is .ArmPmull
-    assert clmul_u64_mode(.Aarch64MacOs, .Neon, no_attrs) is .Software
-    assert clmul_u64_mode(.Aarch64MacOs, .Generic, no_attrs) is .Software
-    assert clmul_u64_mode(.Aarch64Linux, .NeonCrypto, no_attrs) is .ArmPmull
-    assert clmul_u64_mode(.Aarch64Linux, .Neon, no_attrs) is .ArmPmullLinuxProbe
-    assert clmul_u64_mode(.Aarch64Linux, .Generic, no_attrs) is .Software
-    assert clmul_u64_mode(.Aarch64Windows, .NeonCrypto, no_attrs) is .ArmPmull
-    assert clmul_u64_mode(.Aarch64Windows, .Neon, no_attrs) is .ArmPmullWinProbe
-    assert clmul_u64_mode(.Aarch64Windows, .Generic, no_attrs) is .Software
-    assert clmul_u64_mode(.Wasm32Unknown, .WasmSimd128, no_attrs) is .Software
-    assert clmul_u64_mode(.Wasm32Unknown, .X86Avx2, no_attrs) is .Software
-    assert clmul_u64_mode(.Wasm32Wasi, .Generic, no_attrs) is .Software
-    assert clmul_u64_mode(.Wasm32Wasi, .NeonCrypto, no_attrs) is .Software
+    assert cpu_level_for(LlvmTarget.Aarch64MacOs, mac_no_aes.view_of()) == Arm64Level.Neon.level()
+    assert cpu_level_for(LlvmTarget.Aarch64MacOs, mac_no_neon.view_of()) == BASELINE_LEVEL
+    assert clmul_lowering(.X86_64Linux, X64Level.Avx2.level(), no_attrs) == "@__blood_clmul_u64_x86"
+    assert clmul_lowering(.X86_64Linux, X64Level.Avx512Bw.level(), no_attrs) == "@__blood_clmul_u64_x86"
+    assert clmul_lowering(.X86_64MacOs, X64Level.Avx2.level(), no_attrs) == "@__blood_clmul_u64_x86"
+    assert clmul_lowering(.X86_64Windows, X64Level.Avx512Bw.level(), no_attrs) == "@__blood_clmul_u64_x86"
+    assert clmul_lowering(.X86_64Linux, BASELINE_LEVEL, no_attrs) == "@__blood_clmul_u64_x86"
+    assert clmul_lowering(.X86_64Linux, X64Level.Ssse3.level(), no_attrs) == "@__blood_clmul_u64_x86"
+    assert clmul_lowering(.Aarch64MacOs, Arm64Level.NeonCrypto.level(), no_attrs) == "@__blood_clmul_u64_pmull"
+    assert clmul_lowering(.Aarch64MacOs, Arm64Level.Neon.level(), no_attrs) == "software"
+    assert clmul_lowering(.Aarch64MacOs, BASELINE_LEVEL, no_attrs) == "software"
+    assert clmul_lowering(.Aarch64Linux, Arm64Level.NeonCrypto.level(), no_attrs) == "@__blood_clmul_u64_pmull"
+    assert clmul_lowering(.Aarch64Linux, Arm64Level.Neon.level(), no_attrs) == "@__blood_clmul_u64_arm"
+    assert clmul_lowering(.Aarch64Linux, BASELINE_LEVEL, no_attrs) == "software"
+    assert clmul_lowering(.Aarch64Windows, Arm64Level.NeonCrypto.level(), no_attrs) == "@__blood_clmul_u64_pmull"
+    assert clmul_lowering(.Aarch64Windows, Arm64Level.Neon.level(), no_attrs) == "@__blood_clmul_u64_arm"
+    assert clmul_lowering(.Aarch64Windows, BASELINE_LEVEL, no_attrs) == "software"
+    assert clmul_lowering(.Wasm32Unknown, Wasm32Level.Simd128.level(), no_attrs) == "software"
+    assert clmul_lowering(.Wasm32Unknown, X64Level.Avx2.level(), no_attrs) == "software"
+    assert clmul_lowering(.Wasm32Wasi, BASELINE_LEVEL, no_attrs) == "software"
+    assert clmul_lowering(.Wasm32Wasi, Arm64Level.NeonCrypto.level(), no_attrs) == "software"
 
     // Exact flag tokens and left-to-right last-flag-wins ordering on x86-64, ARM64, and wasm32.
     let x_avx2_off: Vec<str> = ["-mavx2", "-mno-avx2"]
@@ -311,21 +311,21 @@ test "simd_isa_for maps target triples and clang CPU flags accurately" {
     let x_noise: Vec<str> = ["-I/opt/znver4/include", "-DCPU=haswell", "-mtune=znver4", "-Xclang", "-mavx2"]
     let x_xclang_skip: Vec<str> = ["-march=x86-64-v3", "-Xclang", "-mno-avx2"]
     let x_icl_srv: Vec<str> = ["-march=icelake-server"]
-    assert simd_isa_for(LlvmTarget.X86_64Linux, x_avx2_off.view_of()) == SimdIsa.Generic
-    assert simd_isa_for(LlvmTarget.X86_64Linux, x_avx2_on.view_of()) == SimdIsa.X86Avx2
-    assert simd_isa_for(LlvmTarget.X86_64Linux, x_ssse3_off.view_of()) == SimdIsa.Generic
-    assert simd_isa_for(LlvmTarget.X86_64Linux, x_ssse3_on.view_of()) == SimdIsa.X86Ssse3
-    assert simd_isa_for(LlvmTarget.X86_64Linux, x_avx512_off.view_of()) == SimdIsa.Generic
-    assert simd_isa_for(LlvmTarget.X86_64Linux, x_avx512_on.view_of()) == SimdIsa.X86Avx512Bw
-    assert simd_isa_for(LlvmTarget.X86_64Linux, x_sse42_off.view_of()) == SimdIsa.Generic
-    assert simd_isa_for(LlvmTarget.X86_64Linux, x_v4_no_bw.view_of()) == SimdIsa.X86Avx2
-    assert simd_isa_for(LlvmTarget.X86_64Linux, x_v4_v2.view_of()) == SimdIsa.X86Ssse3
-    assert simd_isa_for(LlvmTarget.X86_64Linux, x_v3_no_pclmul.view_of()) == SimdIsa.X86Ssse3
-    assert simd_isa_for(LlvmTarget.X86_64Linux, x_v3_no_sse42.view_of()) == SimdIsa.X86Ssse3
-    assert simd_isa_for(LlvmTarget.X86_64Linux, x_v3_no_ssse3.view_of()) == SimdIsa.Generic
-    assert simd_isa_for(LlvmTarget.X86_64Linux, x_noise.view_of()) == SimdIsa.Generic
-    assert simd_isa_for(LlvmTarget.X86_64Linux, x_xclang_skip.view_of()) == SimdIsa.X86Avx2
-    assert simd_isa_for(LlvmTarget.X86_64Linux, x_icl_srv.view_of()) == SimdIsa.X86Avx512Bw
+    assert cpu_level_for(LlvmTarget.X86_64Linux, x_avx2_off.view_of()) == BASELINE_LEVEL
+    assert cpu_level_for(LlvmTarget.X86_64Linux, x_avx2_on.view_of()) == X64Level.Avx2.level()
+    assert cpu_level_for(LlvmTarget.X86_64Linux, x_ssse3_off.view_of()) == BASELINE_LEVEL
+    assert cpu_level_for(LlvmTarget.X86_64Linux, x_ssse3_on.view_of()) == X64Level.Ssse3.level()
+    assert cpu_level_for(LlvmTarget.X86_64Linux, x_avx512_off.view_of()) == BASELINE_LEVEL
+    assert cpu_level_for(LlvmTarget.X86_64Linux, x_avx512_on.view_of()) == X64Level.Avx512Bw.level()
+    assert cpu_level_for(LlvmTarget.X86_64Linux, x_sse42_off.view_of()) == BASELINE_LEVEL
+    assert cpu_level_for(LlvmTarget.X86_64Linux, x_v4_no_bw.view_of()) == X64Level.Avx2.level()
+    assert cpu_level_for(LlvmTarget.X86_64Linux, x_v4_v2.view_of()) == X64Level.Ssse3.level()
+    assert cpu_level_for(LlvmTarget.X86_64Linux, x_v3_no_pclmul.view_of()) == X64Level.Ssse3.level()
+    assert cpu_level_for(LlvmTarget.X86_64Linux, x_v3_no_sse42.view_of()) == X64Level.Ssse3.level()
+    assert cpu_level_for(LlvmTarget.X86_64Linux, x_v3_no_ssse3.view_of()) == BASELINE_LEVEL
+    assert cpu_level_for(LlvmTarget.X86_64Linux, x_noise.view_of()) == BASELINE_LEVEL
+    assert cpu_level_for(LlvmTarget.X86_64Linux, x_xclang_skip.view_of()) == X64Level.Avx2.level()
+    assert cpu_level_for(LlvmTarget.X86_64Linux, x_icl_srv.view_of()) == X64Level.Avx512Bw.level()
 
     let a_crypto_off: Vec<str> = ["-march=armv8-a+crypto+nocrypto"]
     let a_crypto_on: Vec<str> = ["-march=armv8-a+nocrypto+crypto"]
@@ -337,16 +337,16 @@ test "simd_isa_for maps target triples and clang CPU flags accurately" {
     let m_aes_off: Vec<str> = ["-mcpu=apple-m1+aes+noaes"]
     let m_sha2_off: Vec<str> = ["-mcpu=apple-m1+sha2+nosha2"]
     let m_nosimd: Vec<str> = ["-mcpu=apple-m1+nosimd"]
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, a_crypto_off.view_of()) == SimdIsa.Neon
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, a_crypto_on.view_of()) == SimdIsa.NeonCrypto
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, a_aes_off.view_of()) == SimdIsa.Neon
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, a_aes_pair_off.view_of()) == SimdIsa.Neon
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, a_sha2_pair_off.view_of()) == SimdIsa.Neon
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, a_nosimd.view_of()) == SimdIsa.Generic
-    assert simd_isa_for(LlvmTarget.Aarch64MacOs, m_crypto_off.view_of()) == SimdIsa.Neon
-    assert simd_isa_for(LlvmTarget.Aarch64MacOs, m_aes_off.view_of()) == SimdIsa.Neon
-    assert simd_isa_for(LlvmTarget.Aarch64MacOs, m_sha2_off.view_of()) == SimdIsa.Neon
-    assert simd_isa_for(LlvmTarget.Aarch64MacOs, m_nosimd.view_of()) == SimdIsa.Generic
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, a_crypto_off.view_of()) == Arm64Level.Neon.level()
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, a_crypto_on.view_of()) == Arm64Level.NeonCrypto.level()
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, a_aes_off.view_of()) == Arm64Level.Neon.level()
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, a_aes_pair_off.view_of()) == Arm64Level.Neon.level()
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, a_sha2_pair_off.view_of()) == Arm64Level.Neon.level()
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, a_nosimd.view_of()) == BASELINE_LEVEL
+    assert cpu_level_for(LlvmTarget.Aarch64MacOs, m_crypto_off.view_of()) == Arm64Level.Neon.level()
+    assert cpu_level_for(LlvmTarget.Aarch64MacOs, m_aes_off.view_of()) == Arm64Level.Neon.level()
+    assert cpu_level_for(LlvmTarget.Aarch64MacOs, m_sha2_off.view_of()) == Arm64Level.Neon.level()
+    assert cpu_level_for(LlvmTarget.Aarch64MacOs, m_nosimd.view_of()) == BASELINE_LEVEL
 
     // x86-64 cascading disables (ClearImpliedBits) and driver-before-Xclang ordering.
     let x_v3_noavx_avx: Vec<str> = ["-march=x86-64-v3", "-mno-avx", "-mavx"]
@@ -368,25 +368,25 @@ test "simd_isa_for maps target triples and clang CPU flags accurately" {
     let x_xc_before_drv: Vec<str> = ["-Xclang", "-target-feature", "-Xclang", "-avx2", "-mavx2"]
     let x_v3_xc_noavx_avx: Vec<str> = ["-march=x86-64-v3", "-Xclang", "-target-feature", "-Xclang", "-avx", "-Xclang", "-target-feature", "-Xclang", "+avx"]
     let x_v4_xc_noavx2_avx2: Vec<str> = ["-march=x86-64-v4", "-Xclang", "-target-feature", "-Xclang", "-avx2", "-Xclang", "-target-feature", "-Xclang", "+avx2"]
-    assert simd_isa_for(LlvmTarget.X86_64Linux, x_v3_noavx_avx.view_of()) == SimdIsa.X86Ssse3
-    assert simd_isa_for(LlvmTarget.X86_64Linux, x_v4_noavx_avx2.view_of()) == SimdIsa.X86Avx2
-    assert simd_isa_for(LlvmTarget.X86_64Linux, x_v4_noavx2_avx2.view_of()) == SimdIsa.X86Avx2
-    assert simd_isa_for(LlvmTarget.X86_64Linux, x_v3_nosse42_sse42.view_of()) == SimdIsa.X86Ssse3
-    assert simd_isa_for(LlvmTarget.X86_64Linux, x_v3_nosse3.view_of()) == SimdIsa.Generic
-    assert simd_isa_for(LlvmTarget.X86_64Linux, x_v3_nosse2.view_of()) == SimdIsa.Generic
-    assert simd_isa_for(LlvmTarget.X86_64Linux, x_v3_nosse.view_of()) == SimdIsa.Generic
-    assert simd_isa_for(LlvmTarget.X86_64Linux, x_v4_nofma.view_of()) == SimdIsa.X86Avx2
-    assert simd_isa_for(LlvmTarget.X86_64Linux, x_v4_nof16c.view_of()) == SimdIsa.X86Avx2
-    assert simd_isa_for(LlvmTarget.X86_64Linux, x_v3_nofma.view_of()) == SimdIsa.X86Avx2
-    assert simd_isa_for(LlvmTarget.X86_64Linux, x_avx2_noavx_avx.view_of()) == SimdIsa.X86Ssse3
-    assert simd_isa_for(LlvmTarget.X86_64Linux, x_inc_payload.view_of()) == SimdIsa.Generic
-    assert simd_isa_for(LlvmTarget.X86_64Linux, x_v3_noavx2.view_of()) == SimdIsa.X86Ssse3
-    assert simd_isa_for(LlvmTarget.X86_64Linux, x_v3_noavx.view_of()) == SimdIsa.X86Ssse3
-    assert simd_isa_for(LlvmTarget.X86_64Linux, x_v3_xc_noavx2.view_of()) == SimdIsa.X86Ssse3
-    assert simd_isa_for(LlvmTarget.X86_64Linux, x_v3_xc_before_drv.view_of()) == SimdIsa.X86Ssse3
-    assert simd_isa_for(LlvmTarget.X86_64Linux, x_xc_before_drv.view_of()) == SimdIsa.X86Ssse3
-    assert simd_isa_for(LlvmTarget.X86_64Linux, x_v3_xc_noavx_avx.view_of()) == SimdIsa.X86Ssse3
-    assert simd_isa_for(LlvmTarget.X86_64Linux, x_v4_xc_noavx2_avx2.view_of()) == SimdIsa.X86Avx2
+    assert cpu_level_for(LlvmTarget.X86_64Linux, x_v3_noavx_avx.view_of()) == X64Level.Ssse3.level()
+    assert cpu_level_for(LlvmTarget.X86_64Linux, x_v4_noavx_avx2.view_of()) == X64Level.Avx2.level()
+    assert cpu_level_for(LlvmTarget.X86_64Linux, x_v4_noavx2_avx2.view_of()) == X64Level.Avx2.level()
+    assert cpu_level_for(LlvmTarget.X86_64Linux, x_v3_nosse42_sse42.view_of()) == X64Level.Ssse3.level()
+    assert cpu_level_for(LlvmTarget.X86_64Linux, x_v3_nosse3.view_of()) == BASELINE_LEVEL
+    assert cpu_level_for(LlvmTarget.X86_64Linux, x_v3_nosse2.view_of()) == BASELINE_LEVEL
+    assert cpu_level_for(LlvmTarget.X86_64Linux, x_v3_nosse.view_of()) == BASELINE_LEVEL
+    assert cpu_level_for(LlvmTarget.X86_64Linux, x_v4_nofma.view_of()) == X64Level.Avx2.level()
+    assert cpu_level_for(LlvmTarget.X86_64Linux, x_v4_nof16c.view_of()) == X64Level.Avx2.level()
+    assert cpu_level_for(LlvmTarget.X86_64Linux, x_v3_nofma.view_of()) == X64Level.Avx2.level()
+    assert cpu_level_for(LlvmTarget.X86_64Linux, x_avx2_noavx_avx.view_of()) == X64Level.Ssse3.level()
+    assert cpu_level_for(LlvmTarget.X86_64Linux, x_inc_payload.view_of()) == BASELINE_LEVEL
+    assert cpu_level_for(LlvmTarget.X86_64Linux, x_v3_noavx2.view_of()) == X64Level.Ssse3.level()
+    assert cpu_level_for(LlvmTarget.X86_64Linux, x_v3_noavx.view_of()) == X64Level.Ssse3.level()
+    assert cpu_level_for(LlvmTarget.X86_64Linux, x_v3_xc_noavx2.view_of()) == X64Level.Ssse3.level()
+    assert cpu_level_for(LlvmTarget.X86_64Linux, x_v3_xc_before_drv.view_of()) == X64Level.Ssse3.level()
+    assert cpu_level_for(LlvmTarget.X86_64Linux, x_xc_before_drv.view_of()) == X64Level.Ssse3.level()
+    assert cpu_level_for(LlvmTarget.X86_64Linux, x_v3_xc_noavx_avx.view_of()) == X64Level.Ssse3.level()
+    assert cpu_level_for(LlvmTarget.X86_64Linux, x_v4_xc_noavx2_avx2.view_of()) == X64Level.Avx2.level()
 
     // ARM64: later `-march=`/`-mcpu=` drops prior `+ext` modifiers; `+noaes`/`+nosha2` clear paired crypto.
     let a_c_reset: Vec<str> = ["-march=armv8-a+crypto", "-march=armv8-a"]
@@ -404,21 +404,21 @@ test "simd_isa_for maps target triples and clang CPU flags accurately" {
     let a_nofp_fp: Vec<str> = ["-mcpu=neoverse-n1+nofp+fp"]
     let a_nofp_simd: Vec<str> = ["-mcpu=neoverse-n1+nofp+simd"]
     let a_nosimd_crypto: Vec<str> = ["-march=armv8-a+nosimd+crypto"]
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, a_c_reset.view_of()) == SimdIsa.Neon
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, a_n2_reset.view_of()) == SimdIsa.Neon
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, a_aes_then_sha2.view_of()) == SimdIsa.Neon
-    assert simd_isa_for(LlvmTarget.Aarch64MacOs, m_reset.view_of()) == SimdIsa.NeonCrypto
-    assert simd_isa_for(LlvmTarget.Aarch64MacOs, m_march_override.view_of()) == SimdIsa.Neon
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, a_nosimd_reset.view_of()) == SimdIsa.Neon
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, a_c_noaes_aes.view_of()) == SimdIsa.Neon
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, a_c_nosha2_sha2.view_of()) == SimdIsa.Neon
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, a_c_xc_nosha2.view_of()) == SimdIsa.Neon
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, a_xc_before_march.view_of()) == SimdIsa.Neon
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, a_c_xc_nofarmv8.view_of()) == SimdIsa.Generic
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, a_march_beats_mcpu.view_of()) == SimdIsa.Neon
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, a_nofp_fp.view_of()) == SimdIsa.Generic
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, a_nofp_simd.view_of()) == SimdIsa.Neon
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, a_nosimd_crypto.view_of()) == SimdIsa.NeonCrypto
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, a_c_reset.view_of()) == Arm64Level.Neon.level()
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, a_n2_reset.view_of()) == Arm64Level.Neon.level()
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, a_aes_then_sha2.view_of()) == Arm64Level.Neon.level()
+    assert cpu_level_for(LlvmTarget.Aarch64MacOs, m_reset.view_of()) == Arm64Level.NeonCrypto.level()
+    assert cpu_level_for(LlvmTarget.Aarch64MacOs, m_march_override.view_of()) == Arm64Level.Neon.level()
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, a_nosimd_reset.view_of()) == Arm64Level.Neon.level()
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, a_c_noaes_aes.view_of()) == Arm64Level.Neon.level()
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, a_c_nosha2_sha2.view_of()) == Arm64Level.Neon.level()
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, a_c_xc_nosha2.view_of()) == Arm64Level.Neon.level()
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, a_xc_before_march.view_of()) == Arm64Level.Neon.level()
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, a_c_xc_nofarmv8.view_of()) == BASELINE_LEVEL
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, a_march_beats_mcpu.view_of()) == Arm64Level.Neon.level()
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, a_nofp_fp.view_of()) == BASELINE_LEVEL
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, a_nofp_simd.view_of()) == Arm64Level.Neon.level()
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, a_nosimd_crypto.view_of()) == Arm64Level.NeonCrypto.level()
 
     // ARM64 ASCII case-insensitivity in `-march=`/`-mcpu=` (x86-64 stays case-sensitive).
     let a_upper_nosimd: Vec<str> = ["-march=armv8-a+crypto+NOSIMD"]
@@ -427,12 +427,12 @@ test "simd_isa_for maps target triples and clang CPU flags accurately" {
     let a_upper_nocrypto: Vec<str> = ["-march=armv8-a+crypto+NOCRYPTO"]
     let a_upper_n1: Vec<str> = ["-mcpu=NEOVERSE-N1"]
     let x_upper_v3: Vec<str> = ["-march=X86-64-V3"]
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, a_upper_nosimd.view_of()) == SimdIsa.Generic
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, a_upper_nofp.view_of()) == SimdIsa.Generic
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, a_upper_noaes.view_of()) == SimdIsa.Neon
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, a_upper_nocrypto.view_of()) == SimdIsa.Neon
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, a_upper_n1.view_of()) == SimdIsa.NeonCrypto
-    assert simd_isa_for(LlvmTarget.X86_64Linux, x_upper_v3.view_of()) == SimdIsa.Generic
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, a_upper_nosimd.view_of()) == BASELINE_LEVEL
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, a_upper_nofp.view_of()) == BASELINE_LEVEL
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, a_upper_noaes.view_of()) == Arm64Level.Neon.level()
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, a_upper_nocrypto.view_of()) == Arm64Level.Neon.level()
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, a_upper_n1.view_of()) == Arm64Level.NeonCrypto.level()
+    assert cpu_level_for(LlvmTarget.X86_64Linux, x_upper_v3.view_of()) == BASELINE_LEVEL
 
     // ARM64 `-target-feature` Enable does not undo explicit disables or accept driver aliases `+fp`/`+simd`.
     let a_nosimd_xc_c: Vec<str> = ["-march=armv8-a+nosimd", "-Xclang", "-target-feature", "-Xclang", "+crypto"]
@@ -442,13 +442,13 @@ test "simd_isa_for maps target triples and clang CPU flags accurately" {
     let a_nosimd_xc_s: Vec<str> = ["-march=armv8-a+nosimd", "-Xclang", "-target-feature", "-Xclang", "+simd"]
     let a_c_xc_noaes_c: Vec<str> = ["-march=armv8-a+crypto", "-Xclang", "-target-feature", "-Xclang", "-aes", "-Xclang", "-target-feature", "-Xclang", "+crypto"]
     let a_noaes_xc_c: Vec<str> = ["-march=armv8-a+noaes", "-Xclang", "-target-feature", "-Xclang", "+crypto"]
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, a_nosimd_xc_c.view_of()) == SimdIsa.Generic
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, a_nofp_xc_n.view_of()) == SimdIsa.Generic
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, a_nofp_xc_fp_n.view_of()) == SimdIsa.Generic
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, a_nofp_xc_fp8_n.view_of()) == SimdIsa.Neon
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, a_nosimd_xc_s.view_of()) == SimdIsa.Generic
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, a_c_xc_noaes_c.view_of()) == SimdIsa.Neon
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, a_noaes_xc_c.view_of()) == SimdIsa.Neon
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, a_nosimd_xc_c.view_of()) == BASELINE_LEVEL
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, a_nofp_xc_n.view_of()) == BASELINE_LEVEL
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, a_nofp_xc_fp_n.view_of()) == BASELINE_LEVEL
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, a_nofp_xc_fp8_n.view_of()) == Arm64Level.Neon.level()
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, a_nosimd_xc_s.view_of()) == BASELINE_LEVEL
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, a_c_xc_noaes_c.view_of()) == Arm64Level.Neon.level()
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, a_noaes_xc_c.view_of()) == Arm64Level.Neon.level()
 
     // `-mgeneral-regs-only` on x86-64 and AArch64 in both orders.
     let x_avx_gro: Vec<str> = ["-mavx", "-mgeneral-regs-only"]
@@ -458,13 +458,13 @@ test "simd_isa_for maps target triples and clang CPU flags accurately" {
     let a_c_gro: Vec<str> = ["-march=armv8-a+crypto", "-mgeneral-regs-only"]
     let a_gro_c: Vec<str> = ["-mgeneral-regs-only", "-march=armv8-a+crypto"]
     let m_gro: Vec<str> = ["-mgeneral-regs-only", "-mcpu=apple-m1"]
-    assert simd_isa_for(LlvmTarget.X86_64Linux, x_avx_gro.view_of()) == SimdIsa.Generic
-    assert simd_isa_for(LlvmTarget.X86_64Linux, x_v3_gro.view_of()) == SimdIsa.Generic
-    assert simd_isa_for(LlvmTarget.X86_64Linux, x_gro_v3.view_of()) == SimdIsa.Generic
-    assert simd_isa_for(LlvmTarget.X86_64Linux, x_gro_avx.view_of()) == SimdIsa.X86Ssse3
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, a_c_gro.view_of()) == SimdIsa.Generic
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, a_gro_c.view_of()) == SimdIsa.Generic
-    assert simd_isa_for(LlvmTarget.Aarch64MacOs, m_gro.view_of()) == SimdIsa.Generic
+    assert cpu_level_for(LlvmTarget.X86_64Linux, x_avx_gro.view_of()) == BASELINE_LEVEL
+    assert cpu_level_for(LlvmTarget.X86_64Linux, x_v3_gro.view_of()) == BASELINE_LEVEL
+    assert cpu_level_for(LlvmTarget.X86_64Linux, x_gro_v3.view_of()) == BASELINE_LEVEL
+    assert cpu_level_for(LlvmTarget.X86_64Linux, x_gro_avx.view_of()) == X64Level.Ssse3.level()
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, a_c_gro.view_of()) == BASELINE_LEVEL
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, a_gro_c.view_of()) == BASELINE_LEVEL
+    assert cpu_level_for(LlvmTarget.Aarch64MacOs, m_gro.view_of()) == BASELINE_LEVEL
 
     // Comma-separated `-target-feature` payloads and truncated flag boundaries.
     let x_comma: Vec<str> = ["-march=x86-64-v3", "-Xclang", "-target-feature", "-Xclang", "-avx2,-avx"]
@@ -473,12 +473,12 @@ test "simd_isa_for maps target triples and clang CPU flags accurately" {
     let x_trunc2: Vec<str> = ["-Xclang", "-target-feature"]
     let x_trunc3: Vec<str> = ["-Xclang", "-target-feature", "-Xclang"]
     let x_trunc4: Vec<str> = ["-target-feature"]
-    assert simd_isa_for(LlvmTarget.X86_64Linux, x_comma.view_of()) == SimdIsa.X86Ssse3
-    assert simd_isa_for(LlvmTarget.X86_64Linux, x_comma_ssse3.view_of()) == SimdIsa.Generic
-    assert simd_isa_for(LlvmTarget.X86_64Linux, x_trunc1.view_of()) == SimdIsa.Generic
-    assert simd_isa_for(LlvmTarget.X86_64Linux, x_trunc2.view_of()) == SimdIsa.Generic
-    assert simd_isa_for(LlvmTarget.X86_64Linux, x_trunc3.view_of()) == SimdIsa.Generic
-    assert simd_isa_for(LlvmTarget.X86_64Linux, x_trunc4.view_of()) == SimdIsa.Generic
+    assert cpu_level_for(LlvmTarget.X86_64Linux, x_comma.view_of()) == X64Level.Ssse3.level()
+    assert cpu_level_for(LlvmTarget.X86_64Linux, x_comma_ssse3.view_of()) == BASELINE_LEVEL
+    assert cpu_level_for(LlvmTarget.X86_64Linux, x_trunc1.view_of()) == BASELINE_LEVEL
+    assert cpu_level_for(LlvmTarget.X86_64Linux, x_trunc2.view_of()) == BASELINE_LEVEL
+    assert cpu_level_for(LlvmTarget.X86_64Linux, x_trunc3.view_of()) == BASELINE_LEVEL
+    assert cpu_level_for(LlvmTarget.X86_64Linux, x_trunc4.view_of()) == BASELINE_LEVEL
 
     let w_base: Vec<str> = ["-O3", "-flto=thin", "-mbulk-memory", "-mmutable-globals", "-msign-ext", "-mnontrapping-fptoint"]
     let w_gen: Vec<str> = ["-mcpu=generic"]
@@ -491,54 +491,54 @@ test "simd_isa_for maps target triples and clang CPU flags accurately" {
     let w_xc_off: Vec<str> = ["-Xclang", "-target-feature", "-Xclang", "-simd128"]
     let w_xc_before_drv: Vec<str> = ["-Xclang", "-target-feature", "-Xclang", "-simd128", "-msimd128"]
     for wt in [LlvmTarget.Wasm32Unknown, LlvmTarget.Wasm32Wasi] {
-        assert simd_isa_for(wt, empty.view_of()) == SimdIsa.Generic
-        assert simd_isa_for(wt, w_base.view_of()) == SimdIsa.Generic
-        assert simd_isa_for(wt, w_gen.view_of()) == SimdIsa.Generic
-        assert simd_isa_for(wt, w_mvp.view_of()) == SimdIsa.Generic
-        assert simd_isa_for(wt, w_simd.view_of()) == SimdIsa.WasmSimd128
-        assert simd_isa_for(wt, w_xc_on.view_of()) == SimdIsa.WasmSimd128
-        assert simd_isa_for(wt, w_off_xc_on.view_of()) == SimdIsa.WasmSimd128
+        assert cpu_level_for(wt, empty.view_of()) == BASELINE_LEVEL
+        assert cpu_level_for(wt, w_base.view_of()) == BASELINE_LEVEL
+        assert cpu_level_for(wt, w_gen.view_of()) == BASELINE_LEVEL
+        assert cpu_level_for(wt, w_mvp.view_of()) == BASELINE_LEVEL
+        assert cpu_level_for(wt, w_simd.view_of()) == Wasm32Level.Simd128.level()
+        assert cpu_level_for(wt, w_xc_on.view_of()) == Wasm32Level.Simd128.level()
+        assert cpu_level_for(wt, w_off_xc_on.view_of()) == Wasm32Level.Simd128.level()
     }
-    assert simd_isa_for(LlvmTarget.Wasm32Unknown, w_off.view_of()) == SimdIsa.Generic
-    assert simd_isa_for(LlvmTarget.Wasm32Unknown, w_on.view_of()) == SimdIsa.WasmSimd128
-    assert simd_isa_for(LlvmTarget.Wasm32Unknown, w_xc_off.view_of()) == SimdIsa.Generic
-    assert simd_isa_for(LlvmTarget.Wasm32Unknown, w_xc_before_drv.view_of()) == SimdIsa.Generic
+    assert cpu_level_for(LlvmTarget.Wasm32Unknown, w_off.view_of()) == BASELINE_LEVEL
+    assert cpu_level_for(LlvmTarget.Wasm32Unknown, w_on.view_of()) == Wasm32Level.Simd128.level()
+    assert cpu_level_for(LlvmTarget.Wasm32Unknown, w_xc_off.view_of()) == BASELINE_LEVEL
+    assert cpu_level_for(LlvmTarget.Wasm32Unknown, w_xc_before_drv.view_of()) == BASELINE_LEVEL
 
     // `-target-feature -crypto` followed by `+crypto` stays `Neon` (does not clear `aes_off`/`sha2_off`).
     let a_c_xc_noc_c: Vec<str> = ["-march=armv8-a+crypto", "-Xclang", "-target-feature", "-Xclang", "-crypto", "-Xclang", "-target-feature", "-Xclang", "+crypto"]
-    assert simd_isa_for(LlvmTarget.Aarch64Linux, a_c_xc_noc_c.view_of()) == SimdIsa.Neon
+    assert cpu_level_for(LlvmTarget.Aarch64Linux, a_c_xc_noc_c.view_of()) == Arm64Level.Neon.level()
 
     // Comma-separated `-target-feature` payloads validate each segment and skip empty/invalid ones.
     let x_comma_empty: Vec<str> = ["-march=x86-64-v3", "-Xclang", "-target-feature", "-Xclang", "-avx2,,+avx"]
     let x_comma_direct: Vec<str> = ["-march=x86-64-v3", "-target-feature", "-avx2,-ssse3"]
     let x_comma_bad: Vec<str> = ["-march=x86-64", "-Xclang", "-target-feature", "-Xclang", "+avx2+fma"]
-    assert simd_isa_for(LlvmTarget.X86_64Linux, x_comma_empty.view_of()) == SimdIsa.X86Ssse3
-    assert simd_isa_for(LlvmTarget.X86_64Linux, x_comma_direct.view_of()) == SimdIsa.Generic
-    assert simd_isa_for(LlvmTarget.X86_64Linux, x_comma_bad.view_of()) == SimdIsa.Generic
+    assert cpu_level_for(LlvmTarget.X86_64Linux, x_comma_empty.view_of()) == X64Level.Ssse3.level()
+    assert cpu_level_for(LlvmTarget.X86_64Linux, x_comma_direct.view_of()) == BASELINE_LEVEL
+    assert cpu_level_for(LlvmTarget.X86_64Linux, x_comma_bad.view_of()) == BASELINE_LEVEL
 
-    // `target_has_dotprod` lowercases CPU names and drops dotprod whenever FP or NEON is disabled.
-    assert target_has_dotprod(LlvmTarget.Aarch64Linux, TargetCpuAttrs { cpu: "NEOVERSE-N1", features: "" })
-    assert !target_has_dotprod(LlvmTarget.Aarch64Linux, TargetCpuAttrs { cpu: "generic", features: "+v8.2a,+dotprod,-neon" })
-    assert !target_has_dotprod(LlvmTarget.Aarch64Linux, TargetCpuAttrs { cpu: "generic", features: "+v8.2a,+dotprod,-neon,+neon" })
-    assert !target_has_dotprod(LlvmTarget.Aarch64Linux, TargetCpuAttrs { cpu: "generic", features: "+v8.2a,+dotprod,-fp-armv8" })
-    assert !target_has_dotprod(LlvmTarget.Aarch64Linux, TargetCpuAttrs { cpu: "generic", features: "+v8.2a,+dotprod,+nosimd" })
-    assert !target_has_dotprod(LlvmTarget.Aarch64Linux, TargetCpuAttrs { cpu: "generic", features: "+v8.2a,+dotprod,+nofp" })
-    assert !target_has_dotprod(LlvmTarget.Aarch64Linux, TargetCpuAttrs { cpu: "generic", features: "+v9a,-neon" })
-    assert !target_has_dotprod(LlvmTarget.Aarch64MacOs, TargetCpuAttrs { cpu: "apple-m1", features: "-fp-armv8,-neon" })
-    assert !target_has_dotprod(LlvmTarget.Aarch64Linux, TargetCpuAttrs { cpu: "neoverse-n1+NOFP", features: "" })
+    // `arm64_has_dotprod` lowercases CPU names and drops dotprod whenever FP or NEON is disabled.
+    assert arm64_has_dotprod(TargetCpuAttrs { cpu: "NEOVERSE-N1", features: "" })
+    assert !arm64_has_dotprod(TargetCpuAttrs { cpu: "generic", features: "+v8.2a,+dotprod,-neon" })
+    assert !arm64_has_dotprod(TargetCpuAttrs { cpu: "generic", features: "+v8.2a,+dotprod,-neon,+neon" })
+    assert !arm64_has_dotprod(TargetCpuAttrs { cpu: "generic", features: "+v8.2a,+dotprod,-fp-armv8" })
+    assert !arm64_has_dotprod(TargetCpuAttrs { cpu: "generic", features: "+v8.2a,+dotprod,+nosimd" })
+    assert !arm64_has_dotprod(TargetCpuAttrs { cpu: "generic", features: "+v8.2a,+dotprod,+nofp" })
+    assert !arm64_has_dotprod(TargetCpuAttrs { cpu: "generic", features: "+v9a,-neon" })
+    assert !arm64_has_dotprod(TargetCpuAttrs { cpu: "apple-m1", features: "-fp-armv8,-neon" })
+    assert !arm64_has_dotprod(TargetCpuAttrs { cpu: "neoverse-n1+NOFP", features: "" })
 
     // Only exact lowercase LLVM v9 subtarget feature tokens re-enable dotprod; standalone `+v9` is preserved.
-    assert !target_has_dotprod(LlvmTarget.Aarch64Linux, TargetCpuAttrs { cpu: "generic", features: "-dotprod,+v9.5A" })
-    assert !target_has_dotprod(LlvmTarget.Aarch64MacOs, TargetCpuAttrs { cpu: "apple-m1", features: "-dotprod,+v9.5A" })
-    assert !target_has_dotprod(LlvmTarget.Aarch64Linux, TargetCpuAttrs { cpu: "generic", features: "-dotprod,+v9bogus" })
-    assert !target_has_dotprod(LlvmTarget.Aarch64Linux, TargetCpuAttrs { cpu: "generic", features: "+v9.99a" })
-    assert !target_has_dotprod(LlvmTarget.Aarch64Linux, TargetCpuAttrs { cpu: "generic", features: "-dotprod,+v9" })
-    assert !target_has_dotprod(LlvmTarget.Aarch64Linux, TargetCpuAttrs { cpu: "generic", features: "+v9-a" })
-    assert target_has_dotprod(LlvmTarget.Aarch64Linux, TargetCpuAttrs { cpu: "generic", features: "-dotprod,+v9.5a" })
-    assert target_has_dotprod(LlvmTarget.Aarch64Linux, TargetCpuAttrs { cpu: "generic", features: "+v9.7a" })
-    assert target_has_dotprod(LlvmTarget.Aarch64Linux, TargetCpuAttrs { cpu: "generic", features: "+v9a" })
-    assert target_has_dotprod(LlvmTarget.Aarch64Linux, TargetCpuAttrs { cpu: "generic", features: "-dotprod,+v9a" })
-    assert target_has_dotprod(LlvmTarget.Aarch64Linux, TargetCpuAttrs { cpu: "generic", features: "+v9" })
+    assert !arm64_has_dotprod(TargetCpuAttrs { cpu: "generic", features: "-dotprod,+v9.5A" })
+    assert !arm64_has_dotprod(TargetCpuAttrs { cpu: "apple-m1", features: "-dotprod,+v9.5A" })
+    assert !arm64_has_dotprod(TargetCpuAttrs { cpu: "generic", features: "-dotprod,+v9bogus" })
+    assert !arm64_has_dotprod(TargetCpuAttrs { cpu: "generic", features: "+v9.99a" })
+    assert !arm64_has_dotprod(TargetCpuAttrs { cpu: "generic", features: "-dotprod,+v9" })
+    assert !arm64_has_dotprod(TargetCpuAttrs { cpu: "generic", features: "+v9-a" })
+    assert arm64_has_dotprod(TargetCpuAttrs { cpu: "generic", features: "-dotprod,+v9.5a" })
+    assert arm64_has_dotprod(TargetCpuAttrs { cpu: "generic", features: "+v9.7a" })
+    assert arm64_has_dotprod(TargetCpuAttrs { cpu: "generic", features: "+v9a" })
+    assert arm64_has_dotprod(TargetCpuAttrs { cpu: "generic", features: "-dotprod,+v9a" })
+    assert arm64_has_dotprod(TargetCpuAttrs { cpu: "generic", features: "+v9" })
 
     // `sse4` is a Clang driver alias only; LLVM `-target-feature` ignores `+sse4`/`+sse4_1`/`+sse4_2`.
     let x_xc_sse4: Vec<str> = ["-Xclang", "-target-feature", "-Xclang", "+sse4"]
@@ -548,13 +548,13 @@ test "simd_isa_for maps target triples and clang CPU flags accurately" {
     let x_drv_sse4: Vec<str> = ["-msse4"]
     let x_drv_nosse4: Vec<str> = ["-march=x86-64-v3", "-mno-sse4"]
     let x_tf_sse41: Vec<str> = ["-target-feature", "+sse4.1"]
-    assert simd_isa_for(LlvmTarget.X86_64Linux, x_xc_sse4.view_of()) == SimdIsa.Generic
-    assert simd_isa_for(LlvmTarget.X86_64Linux, x_tf_sse4_1.view_of()) == SimdIsa.Generic
-    assert simd_isa_for(LlvmTarget.X86_64Linux, x_tf_sse4_2.view_of()) == SimdIsa.Generic
-    assert simd_isa_for(LlvmTarget.X86_64Linux, x_xc_nosse4.view_of()) == SimdIsa.X86Avx2
-    assert simd_isa_for(LlvmTarget.X86_64Linux, x_drv_sse4.view_of()) == SimdIsa.X86Ssse3
-    assert simd_isa_for(LlvmTarget.X86_64Linux, x_drv_nosse4.view_of()) == SimdIsa.X86Ssse3
-    assert simd_isa_for(LlvmTarget.X86_64Linux, x_tf_sse41.view_of()) == SimdIsa.X86Ssse3
+    assert cpu_level_for(LlvmTarget.X86_64Linux, x_xc_sse4.view_of()) == BASELINE_LEVEL
+    assert cpu_level_for(LlvmTarget.X86_64Linux, x_tf_sse4_1.view_of()) == BASELINE_LEVEL
+    assert cpu_level_for(LlvmTarget.X86_64Linux, x_tf_sse4_2.view_of()) == BASELINE_LEVEL
+    assert cpu_level_for(LlvmTarget.X86_64Linux, x_xc_nosse4.view_of()) == X64Level.Avx2.level()
+    assert cpu_level_for(LlvmTarget.X86_64Linux, x_drv_sse4.view_of()) == X64Level.Ssse3.level()
+    assert cpu_level_for(LlvmTarget.X86_64Linux, x_drv_nosse4.view_of()) == X64Level.Ssse3.level()
+    assert cpu_level_for(LlvmTarget.X86_64Linux, x_tf_sse41.view_of()) == X64Level.Ssse3.level()
 }
 
 test "shared AArch64 flag helpers parse march, mcpu, precedence, and UTF-8 boundaries" {
@@ -608,7 +608,7 @@ test "shared AArch64 flag helpers parse march, mcpu, precedence, and UTF-8 bound
     assert arm_driver_feature_attrs(f_skip.view_of()) == "-fp-armv8"
 
     // Trailing `+` on `attrs.cpu` drops implicit CPU dotprod just like explicit modifiers.
-    assert !target_has_dotprod(LlvmTarget.Aarch64MacOs, TargetCpuAttrs { cpu: "apple-m1+", features: "" })
+    assert !arm64_has_dotprod(TargetCpuAttrs { cpu: "apple-m1+", features: "" })
 
     // `stack_cap_slot_name` keeps cell, live, head, and unwind slot prefixes consistent.
     assert stack_cap_slot_name(StackCapSlotKind.Cell, 2, 1, 0) == "%scap_2_1_0"
@@ -623,7 +623,7 @@ test "clang-23 lowers SIMD LaneOp and SHA-256 across x86-64-v3, v2, generic -O0,
         assert cc != ""
         // x86-64-v3 (AVX2 + CPUID-guarded SHA-NI via per-fn target-features)
         let u_v3 = ir_probe_unit(simd_probe_swizzle_sha_wire("x86_64-unknown-linux-gnu"), [])?
-        u_v3.simd_isa = SimdIsa.X86Avx2
+        u_v3.cpu_level = X64Level.Avx2.level()
         let ir_v3 = emit_fn_unit(u_v3)?
         assert ir_v3.contains("attributes #2 = { nounwind \"target-features\"=\"+sha,+ssse3,+sse4.1\" }")
         assert ir_v3.contains("@__blood_buf_empty")
@@ -637,21 +637,21 @@ test "clang-23 lowers SIMD LaneOp and SHA-256 across x86-64-v3, v2, generic -O0,
         // SatAdd emits vpaddusb in the full probe; nibble-masked swizzle alone emits ZERO vpaddusb under LLVM 23 KnownBits.
         assert asm_v3.contains("vpaddusb")
         let u_nib = ir_probe_unit(simd_probe_nibble_swizzle_wire(), [])?
-        u_nib.simd_isa = SimdIsa.X86Avx2
+        u_nib.cpu_level = X64Level.Avx2.level()
         let asm_nib = simd_compile_asm(cc, "simd_nib", "x86_64-unknown-linux-gnu", ["-O3", "-march=x86-64-v3"], emit_fn_unit(u_nib)?)?
         assert asm_nib.contains("vpshufb")
         assert !asm_nib.contains("vpaddusb")
 
         // x86-64-v2 (SSSE3 pshufb chunked)
         let u_v2 = ir_probe_unit(simd_probe_swizzle_sha_wire("x86_64-unknown-linux-gnu"), [])?
-        u_v2.simd_isa = SimdIsa.X86Ssse3
+        u_v2.cpu_level = X64Level.Ssse3.level()
         let ir_v2 = emit_fn_unit(u_v2)?
         let asm_v2 = simd_compile_asm(cc, "simd_v2", "x86_64-unknown-linux-gnu", ["-O3", "-march=x86-64-v2"], ir_v2)?
         assert asm_v2.contains("pshufb")
 
         // x86-64 generic -O0 (zero SelectionDAG crash, no AVX2/SSSE3 swizzle intrinsic)
         let u_gen = ir_probe_unit(simd_probe_swizzle_sha_wire("x86_64-unknown-linux-gnu"), [])?
-        u_gen.simd_isa = SimdIsa.Generic
+        u_gen.cpu_level = BASELINE_LEVEL
         let ir_gen = emit_fn_unit(u_gen)?
         assert !ir_gen.contains("llvm.x86.avx2.pshuf.b")
         // Generic swizzle must stay register-only (no index-dependent stack GEP/load).
@@ -659,7 +659,7 @@ test "clang-23 lowers SIMD LaneOp and SHA-256 across x86-64-v3, v2, generic -O0,
         assert !ir_gen.contains("= load i8, ptr %sw_")
         assert ir_gen.contains("shufflevector")
         let u_nib_gen = ir_probe_unit(simd_probe_nibble_swizzle_wire(), [])?
-        u_nib_gen.simd_isa = SimdIsa.Generic
+        u_nib_gen.cpu_level = BASELINE_LEVEL
         let ir_nib_gen = emit_fn_unit(u_nib_gen)?
         assert !ir_nib_gen.contains("getelementptr inbounds i8, ptr %areg_")
         assert !ir_nib_gen.contains("= load i8, ptr %sw_")
@@ -669,7 +669,7 @@ test "clang-23 lowers SIMD LaneOp and SHA-256 across x86-64-v3, v2, generic -O0,
 
         // aarch64-linux +crypto (explicit BLOOD_CPU -> direct FEAT_SHA256, no getauxval)
         let u_armc = ir_probe_unit(simd_probe_swizzle_sha_wire("aarch64-unknown-linux-gnu"), [])?
-        u_armc.simd_isa = SimdIsa.NeonCrypto
+        u_armc.cpu_level = Arm64Level.NeonCrypto.level()
         let ir_armc = emit_fn_unit(u_armc)?
         assert !ir_armc.contains("getauxval")
         assert !ir_armc.contains("@__blood_sha256_scalar")
@@ -684,7 +684,7 @@ test "clang-23 lowers SIMD LaneOp and SHA-256 across x86-64-v3, v2, generic -O0,
 
         // aarch64-linux baseline -march=armv8-a (runtime getauxval(16) & 64 dispatch; +sha2 isolated in __blood_sha256_arm)
         let u_arm = ir_probe_unit(simd_probe_swizzle_sha_wire("aarch64-unknown-linux-gnu"), [])?
-        u_arm.simd_isa = SimdIsa.Neon
+        u_arm.cpu_level = Arm64Level.Neon.level()
         let ir_arm = emit_fn_unit(u_arm)?
         assert ir_arm.contains("declare i64 @getauxval(i64) nounwind")
         assert ir_arm.contains("attributes #2 = { nounwind \"target-features\"=\"+sha2\" }")
@@ -706,7 +706,7 @@ test "clang-23 lowers SIMD LaneOp and SHA-256 across x86-64-v3, v2, generic -O0,
 
         // aarch64-apple-darwin (direct FEAT_SHA256 dispatch even at -O0 without -mcpu=, no getauxval)
         let u_mac = ir_probe_unit(simd_probe_swizzle_sha_wire("aarch64-apple-darwin"), [])?
-        u_mac.simd_isa = SimdIsa.NeonCrypto
+        u_mac.cpu_level = Arm64Level.NeonCrypto.level()
         let ir_mac = emit_fn_unit(u_mac)?
         assert !ir_mac.contains("getauxval")
         assert !ir_mac.contains("@__blood_sha256_scalar")
@@ -718,7 +718,7 @@ test "clang-23 lowers SIMD LaneOp and SHA-256 across x86-64-v3, v2, generic -O0,
 
         // aarch64-apple-darwin with crypto masked off stays on scalar SHA-256 (matching decls and callee)
         let u_mac_neon = ir_probe_unit(simd_probe_swizzle_sha_wire("aarch64-apple-darwin"), [])?
-        u_mac_neon.simd_isa = SimdIsa.Neon
+        u_mac_neon.cpu_level = Arm64Level.Neon.level()
         let ir_mac_neon = emit_fn_unit(u_mac_neon)?
         assert !ir_mac_neon.contains("@__blood_sha256_arm")
         assert !ir_mac_neon.contains("llvm.aarch64.crypto.sha256")
@@ -727,7 +727,7 @@ test "clang-23 lowers SIMD LaneOp and SHA-256 across x86-64-v3, v2, generic -O0,
 
         // aarch64-windows baseline NEON (runtime IsProcessorFeaturePresent(30) dispatch; +sha2 isolated in __blood_sha256_arm, no Linux getauxval)
         let u_win = ir_probe_unit(simd_probe_swizzle_sha_wire("aarch64-pc-windows-msvc"), [])?
-        u_win.simd_isa = SimdIsa.Neon
+        u_win.cpu_level = Arm64Level.Neon.level()
         let ir_win = emit_fn_unit(u_win)?
         assert !ir_win.contains("getauxval")
         assert ir_win.contains("declare i32 @IsProcessorFeaturePresent(i32) nounwind")
@@ -744,7 +744,7 @@ test "clang-23 lowers SIMD LaneOp and SHA-256 across x86-64-v3, v2, generic -O0,
 
 test "SSA lane registers: a chained lane op names the value a lane op bound, never its %areg_ cell" {
     let u_x = ir_probe_unit(simd_probe_swizzle_sha_wire("x86_64-unknown-linux-gnu"), [])?
-    u_x.simd_isa = SimdIsa.X86Avx2
+    u_x.cpu_level = X64Level.Avx2.level()
     let ir_x = emit_fn_unit(u_x)?
     // Register 11 (`r8 == r10`) has one definition, a `LaneBinary`, in block 0 instruction 11: the
     // `Movemask` that reads it names that value, so the `load <32 x i8>, ptr %areg_11` that
@@ -760,7 +760,7 @@ test "SSA lane registers: a chained lane op names the value a lane op bound, nev
     assert ir_x.contains("load <32 x i8>, ptr %areg_6,")
     // The aarch64 mask reads the same named value and packs it with one weight mask a chunk.
     let u_a = ir_probe_unit(simd_probe_swizzle_sha_wire("aarch64-unknown-linux-gnu"), [])?
-    u_a.simd_isa = SimdIsa.Neon
+    u_a.cpu_level = Arm64Level.Neon.level()
     let ir_a = emit_fn_unit(u_a)?
     assert ir_a.contains("trunc <32 x i8> %rl_11_0_11 to <32 x i1>")
     assert !ir_a.contains("load <32 x i8>, ptr %areg_11,")
@@ -773,7 +773,7 @@ test "clang-23 native SHA-256 dispatch matches FIPS 180-4 vectors for both SHA-N
         let cc = ir_judge_cc()
         assert cc != ""
         let u = ir_probe_unit(simd_probe_swizzle_sha_wire("x86_64-unknown-linux-gnu"), [])?
-        u.simd_isa = SimdIsa.X86Avx2
+        u.cpu_level = X64Level.Avx2.level()
         let ir = emit_fn_unit(u)?
         ir.push("\ndefine void @test_sha_dispatch(ptr %st, ptr %blk, i64 %n) {\n  call fastcc void @__blood_sha256_dispatch(ptr %st, ptr %blk, i64 %n)\n  ret void\n}\n")
         ir.push("define void @test_sha_scalar(ptr %st, ptr %blk, i64 %n) {\n  call fastcc void @__blood_sha256_scalar(ptr %st, ptr %blk, i64 %n)\n  ret void\n}\n")
@@ -933,7 +933,7 @@ test "llvm-as-23 and clang-23 accept CryptoSha256Blocks under LocateMode.Profile
     let last_idx = w.module.functions[0].function.blocks[0].insts.len() - 1
     w.module.functions[0].function.blocks[0].insts[last_idx].origin = Option.Some(0u32)
     let u_x64 = ir_probe_unit(w, [])?
-    u_x64.simd_isa = SimdIsa.X86Avx2
+    u_x64.cpu_level = X64Level.Avx2.level()
     let src = UnitSource { file: "std/crypto/sha256.blood", name: "std.crypto.sha256_probe", line: 10u32, expr_locs: [SourceLineCol { line: 14u32, col: 5u32 }] }
     u_x64.locate = LocateMode.Profile
     u_x64.source = Option.Some(src.clone())
@@ -941,7 +941,7 @@ test "llvm-as-23 and clang-23 accept CryptoSha256Blocks under LocateMode.Profile
     assert ir_x64.contains("sh_run_") && ir_x64.contains("sh_done_") && ir_x64.contains("!dbg !")
     assert !ir_x64.contains(":, !dbg")
     let u_arm = ir_probe_unit(simd_probe_swizzle_sha_wire("aarch64-unknown-linux-gnu"), [])?
-    u_arm.simd_isa = SimdIsa.Neon
+    u_arm.cpu_level = Arm64Level.Neon.level()
     u_arm.locate = LocateMode.Profile
     u_arm.source = Option.Some(src)
     let ir_arm = emit_fn_unit(u_arm)?
@@ -1157,7 +1157,7 @@ test "clang-23 lowers width-64 Movemask across struct SROA without vpinsrb on x8
         assert cc != ""
         // 1. x86-64-v3 (AVX2): 2x vpmovmskb per 64-lane mask + 1x 16-lane, ZERO vpinsrb across struct SROA!
         let u_v3 = simd_probe_movemask64_sroa_unit("x86_64-unknown-linux-gnu")?
-        u_v3.simd_isa = SimdIsa.X86Avx2
+        u_v3.cpu_level = X64Level.Avx2.level()
         let ir_v3 = emit_fn_unit(u_v3)?
         let asm_v3 = simd_compile_asm(cc, "mm64_v3", "x86_64-unknown-linux-gnu", ["-O3", "-march=x86-64-v3"], ir_v3.clone())?
         assert !asm_v3.contains("pinsrb")
@@ -1165,26 +1165,26 @@ test "clang-23 lowers width-64 Movemask across struct SROA without vpinsrb on x8
 
         // 2. x86-64-v2 (SSSE3) & generic -O0: ZERO pinsrb, ZERO SelectionDAG crashes
         let u_v2 = simd_probe_movemask64_sroa_unit("x86_64-unknown-linux-gnu")?
-        u_v2.simd_isa = SimdIsa.X86Ssse3
+        u_v2.cpu_level = X64Level.Ssse3.level()
         let ir_v2 = emit_fn_unit(u_v2)?
         let asm_v2 = simd_compile_asm(cc, "mm64_v2", "x86_64-unknown-linux-gnu", ["-O3", "-march=x86-64-v2"], ir_v2.clone())?
         assert !asm_v2.contains("pinsrb")
         assert simd_count_substr(asm_v2, "pmovmskb") >= 13
         let u_gen = simd_probe_movemask64_sroa_unit("x86_64-unknown-linux-gnu")?
-        u_gen.simd_isa = SimdIsa.Generic
+        u_gen.cpu_level = BASELINE_LEVEL
         let ir_gen = emit_fn_unit(u_gen)?
         let asm_gen = simd_compile_asm(cc, "mm64_o0", "x86_64-unknown-linux-gnu", ["-O0"], ir_gen.clone())?
         assert !asm_gen.contains("pinsrb")
 
         // 3. x86-64-v4 (AVX-512BW): direct <64 x i1> -> kmovq, ZERO pinsrb
         let u_v4 = simd_probe_movemask64_sroa_unit("x86_64-unknown-linux-gnu")?
-        u_v4.simd_isa = SimdIsa.X86Avx512Bw
+        u_v4.cpu_level = X64Level.Avx512Bw.level()
         let asm_v4 = simd_compile_asm(cc, "mm64_v4", "x86_64-unknown-linux-gnu", ["-O3", "-march=x86-64-v4"], emit_fn_unit(u_v4)?)?
         assert asm_v4.contains("kmovq") && !asm_v4.contains("pinsrb")
 
         // 4. aarch64-unknown-linux-gnu (-O0 & -O3) & arm64-apple-darwin (-O0 & -O3): addp.16b + fmov, ZERO umov
         let u_arm = simd_probe_movemask64_sroa_unit("aarch64-unknown-linux-gnu")?
-        u_arm.simd_isa = SimdIsa.Neon
+        u_arm.cpu_level = Arm64Level.Neon.level()
         let ir_arm = emit_fn_unit(u_arm)?
         let asm_arm = simd_compile_asm(cc, "mm64_arm_o3", "aarch64-unknown-linux-gnu", ["-O3", "-march=armv8-a"], ir_arm.clone())?
         assert asm_arm.contains("addp") && asm_arm.contains("fmov") && !asm_arm.contains("umov")
@@ -1193,7 +1193,7 @@ test "clang-23 lowers width-64 Movemask across struct SROA without vpinsrb on x8
         assert ir_arm.contains("and <16 x i8> %lmm_c3_") && ir_arm.contains("@llvm.aarch64.neon.addp.v16i8(<16 x i8> %lmm_a0_")
         let _ = simd_compile_asm(cc, "mm64_arm_o0", "aarch64-unknown-linux-gnu", ["-O0", "-march=armv8-a"], ir_arm)?
         let u_mac = simd_probe_movemask64_sroa_unit("aarch64-apple-darwin")?
-        u_mac.simd_isa = SimdIsa.NeonCrypto
+        u_mac.cpu_level = Arm64Level.NeonCrypto.level()
         let ir_mac = emit_fn_unit(u_mac)?
         let asm_mac = simd_compile_asm(cc, "mm64_mac_o3", "arm64-apple-darwin", ["-O3", "-mcpu=apple-m1"], ir_mac.clone())?
         assert asm_mac.contains("addp.16b") && asm_mac.contains("fmov") && !asm_mac.contains("umov")
@@ -1203,12 +1203,12 @@ test "clang-23 lowers width-64 Movemask across struct SROA without vpinsrb on x8
         // 5. LocateMode.Profile (!dbg) verification on both split-x86 and NEON-addp paths
         let src = UnitSource { file: "std/simd.blood", name: "std.simd.mm64_probe", line: 10u32, expr_locs: [SourceLineCol { line: 12u32, col: 5u32 }] }
         let u_px = simd_probe_movemask64_sroa_unit("x86_64-unknown-linux-gnu")?
-        u_px.simd_isa = SimdIsa.X86Avx2; u_px.locate = LocateMode.Profile; u_px.source = .Some(src.clone())
+        u_px.cpu_level = X64Level.Avx2.level(); u_px.locate = LocateMode.Profile; u_px.source = .Some(src.clone())
         u_px.function.blocks[3].insts[4].origin = .Some(0u32)
         u_px.leaves[0].function.blocks[0].insts[6].origin = .Some(0u32)
         verify_ir_llvm_as_and_clang("mm64_prof_x64", "x86_64-unknown-linux-gnu", "-march=x86-64-v3", emit_fn_unit(u_px)?)?
         let u_pa = simd_probe_movemask64_sroa_unit("aarch64-unknown-linux-gnu")?
-        u_pa.simd_isa = SimdIsa.Neon; u_pa.locate = LocateMode.Profile; u_pa.source = .Some(src)
+        u_pa.cpu_level = Arm64Level.Neon.level(); u_pa.locate = LocateMode.Profile; u_pa.source = .Some(src)
         u_pa.leaves[0].function.blocks[0].insts[6].origin = .Some(0u32)
         verify_ir_llvm_as_and_clang("mm64_prof_arm", "aarch64-unknown-linux-gnu", "-march=armv8-a", emit_fn_unit(u_pa)?)?
 
@@ -1252,7 +1252,7 @@ test "a4168b220 P2: __blood_sha256_scalar volatile-zeroes 256-byte %w schedule b
     provide { std.os.Libc } {
         let cc = ir_judge_cc(); assert cc != ""
         let rows: Vec<EmitRow> = Vec.new()
-        push_sha256_decls(LlvmTarget.Aarch64Windows, SimdIsa.Neon, TargetCpuAttrs {}, mut rows)
+        push_sha256_decls(CpuBuild { target: LlvmTarget.Aarch64Windows, level: Arm64Level.Neon.level(), attrs: TargetCpuAttrs {} }, mut rows)
         sort_and_dedup(mut rows)?
         let standalone = "target triple = \"x86_64-unknown-linux-gnu\"\n"
         push_rows_text(mut standalone, rows)
@@ -1367,7 +1367,7 @@ test "P0 SIMD to_array/from_array direct vector copy uses per-side alignment and
         let obj_files: Vec<str> = Vec.new()
         for ci in 0..cases.len() {
             let (name, lane, width, arr_al, vec_al, sid) = cases[ci]
-            let u_to = ir_probe_unit(simd_copy_probe_wire(lane, width, true, sid), [])?; u_to.simd_isa = SimdIsa.X86Avx2
+            let u_to = ir_probe_unit(simd_copy_probe_wire(lane, width, true, sid), [])?; u_to.cpu_level = X64Level.Avx2.level()
             let ir_to = std.text.replace(emit_fn_unit(u_to)?, " = external hidden constant i8", " = internal constant i8 0")
             let sym_to = fn_symbol(tsym(sid))
             let vt = "<${width} x ${llvm_scalar(lane)}>"
@@ -1392,7 +1392,7 @@ test "P0 SIMD to_array/from_array direct vector copy uses per-side alignment and
             shard_test_write("$dir/to_${name}.ll", ir_to)?
             obj_files.push("$dir/to_${name}.ll")
 
-            let u_fr = ir_probe_unit(simd_copy_probe_wire(lane, width, false, sid + 1u64), [])?; u_fr.simd_isa = SimdIsa.X86Avx2
+            let u_fr = ir_probe_unit(simd_copy_probe_wire(lane, width, false, sid + 1u64), [])?; u_fr.cpu_level = X64Level.Avx2.level()
             let ir_fr = std.text.replace(emit_fn_unit(u_fr)?, " = external hidden constant i8", " = internal constant i8 0")
             let sym_fr = fn_symbol(tsym(sid + 1u64))
             assert ir_fr.contains("  %cpv_") && ir_fr.contains(" = load ${vt}, ptr %arg_0, align ${arr_al}\n")
@@ -1469,7 +1469,7 @@ priv fn clmul_probe_wire(target: str, sym_id: u64) -> BirWire {
 test "clmul_u64 CPUID-gates PCLMULQDQ on x86-64, uses pmull direct on NeonCrypto and probed on ARM64 NEON, software elsewhere, and matches C oracle" {
     provide { std.os.Libc } {
         let cc = ir_judge_cc(); assert cc != ""
-        let u_x86 = ir_probe_unit(clmul_probe_wire("x86_64-unknown-linux-gnu", 0x8311u64), [])?; u_x86.simd_isa = SimdIsa.X86Avx2
+        let u_x86 = ir_probe_unit(clmul_probe_wire("x86_64-unknown-linux-gnu", 0x8311u64), [])?; u_x86.cpu_level = X64Level.Avx2.level()
         let ir_x86 = emit_fn_unit(u_x86)?
         assert ir_x86.contains("@llvm.x86.pclmulqdq")
         assert ir_x86.contains("@__blood_clmul_u64_pclmul")
@@ -1488,12 +1488,12 @@ test "clmul_u64 CPUID-gates PCLMULQDQ on x86-64, uses pmull direct on NeonCrypto
         let asm_x86_inl = simd_compile_asm(cc.clone(), "clmul_x86_inl", "x86_64-unknown-linux-gnu", ["-O3", "-march=x86-64-v3", "-mpclmul"], ir_x86.clone())?
         assert asm_x86_inl.contains("vpclmulqdq") && !asm_x86_inl.contains("__blood_clmul_u64_pclmul")
 
-        let u_x86_v4 = ir_probe_unit(clmul_probe_wire("x86_64-unknown-linux-gnu", 0x8318u64), [])?; u_x86_v4.simd_isa = SimdIsa.X86Avx512Bw
+        let u_x86_v4 = ir_probe_unit(clmul_probe_wire("x86_64-unknown-linux-gnu", 0x8318u64), [])?; u_x86_v4.cpu_level = X64Level.Avx512Bw.level()
         let ir_x86_v4 = emit_fn_unit(u_x86_v4)?
         assert ir_x86_v4.contains("@__blood_cpuid_pclmul") && ir_x86_v4.contains("@__blood_has_pclmul")
         assert ir_x86_v4.contains("@__blood_clmul_u64_x86")
 
-        let u_x86_gen = ir_probe_unit(clmul_probe_wire("x86_64-unknown-linux-gnu", 0x8312u64), [])?; u_x86_gen.simd_isa = SimdIsa.Generic
+        let u_x86_gen = ir_probe_unit(clmul_probe_wire("x86_64-unknown-linux-gnu", 0x8312u64), [])?; u_x86_gen.cpu_level = BASELINE_LEVEL
         let ir_x86_gen = emit_fn_unit(u_x86_gen)?
         assert ir_x86_gen.contains("@__blood_clmul_u64_x86") && ir_x86_gen.contains("@__blood_clmul_u64_sw") && ir_x86_gen.contains("@__blood_has_pclmul")
         let asm_x86_base = simd_compile_asm(cc.clone(), "clmul_x86_base", "x86_64-unknown-linux-gnu", ["-O3", "-march=x86-64"], ir_x86_gen.clone())?
@@ -1501,11 +1501,11 @@ test "clmul_u64 CPUID-gates PCLMULQDQ on x86-64, uses pmull direct on NeonCrypto
         assert_x86_pclmul_isolated(asm_x86_base.clone())
         assert !asm_x86_base.contains("%ymm") && !asm_x86_base.contains("%zmm")
 
-        let u_x86_ssse3 = ir_probe_unit(clmul_probe_wire("x86_64-unknown-linux-gnu", 0x8316u64), [])?; u_x86_ssse3.simd_isa = SimdIsa.X86Ssse3
+        let u_x86_ssse3 = ir_probe_unit(clmul_probe_wire("x86_64-unknown-linux-gnu", 0x8316u64), [])?; u_x86_ssse3.cpu_level = X64Level.Ssse3.level()
         let ir_x86_ssse3 = emit_fn_unit(u_x86_ssse3)?
         assert ir_x86_ssse3.contains("@__blood_clmul_u64_x86") && ir_x86_ssse3.contains("@__blood_has_pclmul")
 
-        let u_arm_lin = ir_probe_unit(clmul_probe_wire("aarch64-unknown-linux-gnu", 0x8319u64), [])?; u_arm_lin.simd_isa = SimdIsa.Neon
+        let u_arm_lin = ir_probe_unit(clmul_probe_wire("aarch64-unknown-linux-gnu", 0x8319u64), [])?; u_arm_lin.cpu_level = Arm64Level.Neon.level()
         let ir_arm_lin = emit_fn_unit(u_arm_lin)?
         assert ir_arm_lin.contains("@__blood_clmul_u64_arm") && ir_arm_lin.contains("@__blood_hwcap_pmull") && ir_arm_lin.contains("getauxval")
         assert ir_arm_lin.contains("define internal fastcc i64 @__blood_clmul_u64_pmull(i64 %a, i64 %b) nofree nosync memory(none) #3 {")
@@ -1513,18 +1513,18 @@ test "clmul_u64 CPUID-gates PCLMULQDQ on x86-64, uses pmull direct on NeonCrypto
         assert asm_arm_lin.contains("getauxval") && asm_arm_lin.contains("__blood_clmul_u64_pmull")
         assert_arm_pmull_isolated(asm_arm_lin)
 
-        let u_arm_win = ir_probe_unit(clmul_probe_wire("aarch64-pc-windows-msvc", 0x831au64), [])?; u_arm_win.simd_isa = SimdIsa.Neon
+        let u_arm_win = ir_probe_unit(clmul_probe_wire("aarch64-pc-windows-msvc", 0x831au64), [])?; u_arm_win.cpu_level = Arm64Level.Neon.level()
         let ir_arm_win = emit_fn_unit(u_arm_win)?
         assert ir_arm_win.contains("@__blood_clmul_u64_arm") && ir_arm_win.contains("@__blood_win_pmull") && ir_arm_win.contains("IsProcessorFeaturePresent")
         let asm_arm_win = simd_compile_asm(cc.clone(), "clmul_arm_win", "aarch64-pc-windows-msvc", ["-O3", "-march=armv8-a"], ir_arm_win)?
         assert asm_arm_win.contains("IsProcessorFeaturePresent") && asm_arm_win.contains("__blood_clmul_u64_pmull")
         assert_arm_pmull_isolated(asm_arm_win)
 
-        let u_arm_gen = ir_probe_unit(clmul_probe_wire("aarch64-unknown-linux-gnu", 0x831bu64), [])?; u_arm_gen.simd_isa = SimdIsa.Generic
+        let u_arm_gen = ir_probe_unit(clmul_probe_wire("aarch64-unknown-linux-gnu", 0x831bu64), [])?; u_arm_gen.cpu_level = BASELINE_LEVEL
         let ir_arm_gen = emit_fn_unit(u_arm_gen)?
         assert ir_arm_gen.contains("@__blood_clmul_u64_sw") && !ir_arm_gen.contains("pmull64") && !ir_arm_gen.contains("getauxval")
 
-        let u_arm = ir_probe_unit(clmul_probe_wire("aarch64-apple-darwin", 0x8313u64), [])?; u_arm.simd_isa = SimdIsa.NeonCrypto
+        let u_arm = ir_probe_unit(clmul_probe_wire("aarch64-apple-darwin", 0x8313u64), [])?; u_arm.cpu_level = Arm64Level.NeonCrypto.level()
         let ir_arm = emit_fn_unit(u_arm)?
         assert ir_arm.contains("@llvm.aarch64.neon.pmull64")
         assert ir_arm.contains("@__blood_clmul_u64_pmull")
@@ -1536,7 +1536,7 @@ test "clmul_u64 CPUID-gates PCLMULQDQ on x86-64, uses pmull direct on NeonCrypto
         let asm_arm_base = simd_compile_asm(cc.clone(), "clmul_arm_base", "aarch64-unknown-linux-gnu", ["-O3", "-march=armv8-a"], ir_arm.clone())?
         assert asm_arm_base.contains("pmull")
 
-        let u_arm_sw = ir_probe_unit(clmul_probe_wire("aarch64-apple-darwin", 0x8314u64), [])?; u_arm_sw.simd_isa = SimdIsa.Neon
+        let u_arm_sw = ir_probe_unit(clmul_probe_wire("aarch64-apple-darwin", 0x8314u64), [])?; u_arm_sw.cpu_level = Arm64Level.Neon.level()
         let ir_arm_sw = emit_fn_unit(u_arm_sw)?
         assert ir_arm_sw.contains("@__blood_clmul_u64_sw")
         assert !ir_arm_sw.contains("pmull64") && !ir_arm_sw.contains("@__blood_clmul_u64_pmull")
@@ -1544,7 +1544,7 @@ test "clmul_u64 CPUID-gates PCLMULQDQ on x86-64, uses pmull direct on NeonCrypto
         let asm_arm_sw = simd_compile_asm(cc.clone(), "clmul_arm_sw", "aarch64-apple-macosx15.0", ["-O3", "-mcpu=apple-m1"], ir_arm_sw.clone())?
         assert !asm_arm_sw.contains("pmull")
 
-        let u_w = ir_probe_unit(clmul_probe_wire("wasm32-unknown-unknown", 0x8315u64), [])?; u_w.simd_isa = SimdIsa.WasmSimd128
+        let u_w = ir_probe_unit(clmul_probe_wire("wasm32-unknown-unknown", 0x8315u64), [])?; u_w.cpu_level = Wasm32Level.Simd128.level()
         let ir_w = emit_fn_unit(u_w)?
         assert ir_w.contains("@__blood_clmul_u64_sw")
         assert !ir_w.contains("pclmulqdq") && !ir_w.contains("pmull64")
@@ -1558,7 +1558,7 @@ test "clmul_u64 CPUID-gates PCLMULQDQ on x86-64, uses pmull direct on NeonCrypto
         if x86_host {
             let ir_auto = std.text.replace(ir_x86.clone(), " = external hidden constant i8", " = internal constant i8 0")
             let ir_sw = std.text.replace(std.text.replace(ir_x86_gen.clone(), " = external hidden constant i8", " = internal constant i8 0"), "@__blood_cpuid_pclmul = internal global i8 0, align 1", "@__blood_cpuid_pclmul = internal global i8 1, align 1")
-            let u_x86_forced = ir_probe_unit(clmul_probe_wire("x86_64-unknown-linux-gnu", 0x8317u64), [])?; u_x86_forced.simd_isa = SimdIsa.X86Avx2
+            let u_x86_forced = ir_probe_unit(clmul_probe_wire("x86_64-unknown-linux-gnu", 0x8317u64), [])?; u_x86_forced.cpu_level = X64Level.Avx2.level()
             let ir_forced = std.text.replace(emit_fn_unit(u_x86_forced)?, " = external hidden constant i8", " = internal constant i8 0")
             assert ir_forced.contains("@__blood_cpuid_pclmul = internal global i8 0, align 1")
             ir_forced = std.text.replace(ir_forced, "@__blood_cpuid_pclmul = internal global i8 0, align 1", "@__blood_cpuid_pclmul = internal global i8 1, align 1")
@@ -1609,11 +1609,11 @@ test "clmul_u64 CPUID-gates PCLMULQDQ on x86-64, uses pmull direct on NeonCrypto
 }
 
 test "shift-XOR ladder stays normal shl/xor on AVX2 and NeonCrypto after removing the prefix_xor matcher" {
-    let u_x86 = ir_probe_unit(shift_xor_ladder_wire("x86_64-unknown-linux-gnu", 0x8321u64), [])?; u_x86.simd_isa = SimdIsa.X86Avx2
+    let u_x86 = ir_probe_unit(shift_xor_ladder_wire("x86_64-unknown-linux-gnu", 0x8321u64), [])?; u_x86.cpu_level = X64Level.Avx2.level()
     let ir_x86 = emit_fn_unit(u_x86)?
     assert ir_x86.contains("shl i64") && ir_x86.contains("xor i64")
     assert !ir_x86.contains("pclmulqdq") && !ir_x86.contains("__blood_prefix_xor") && !ir_x86.contains("__blood_clmul")
-    let u_arm = ir_probe_unit(shift_xor_ladder_wire("aarch64-apple-darwin", 0x8322u64), [])?; u_arm.simd_isa = SimdIsa.NeonCrypto
+    let u_arm = ir_probe_unit(shift_xor_ladder_wire("aarch64-apple-darwin", 0x8322u64), [])?; u_arm.cpu_level = Arm64Level.NeonCrypto.level()
     let ir_arm = emit_fn_unit(u_arm)?
     assert ir_arm.contains("shl i64") && ir_arm.contains("xor i64")
     assert !ir_arm.contains("pmull") && !ir_arm.contains("__blood_prefix_xor") && !ir_arm.contains("__blood_clmul")
@@ -1722,7 +1722,7 @@ test "u32x4/u32x8/u32x16 LoadSlice uses align 4, survives odd-index guard-page t
         defer { let _ = try { std.os.remove_all(dir)?; true } catch { std.os.Errno { .. } => false } }
         let widths: Vec<(u32, u64)> = [(4u32, 0x8501u64), (8u32, 0x8502u64), (16u32, 0x8503u64)]
         for (w, sid) in widths {
-            let u = ir_probe_unit(u32x_load_slice_wire(w, sid), [])?; u.simd_isa = SimdIsa.X86Avx2
+            let u = ir_probe_unit(u32x_load_slice_wire(w, sid), [])?; u.cpu_level = X64Level.Avx2.level()
             let ir = emit_fn_unit(u)?
             ir = std.text.replace(ir, " = external hidden constant i8", " = internal constant i8 0")
             assert ir.contains("load <${w} x i32>, ptr %lls_p_") && ir.contains(", align 4\n")
@@ -1814,24 +1814,24 @@ test "boolx4 movemask & u32x4.select compile cleanly on x86-64-v3, aarch64 NEON,
         let dir = std.os.temp_dir("/tmp", "blood-boolx4")?
         defer { let _ = try { std.os.remove_all(dir)?; true } catch { std.os.Errno { .. } => false } }
 
-        let targets: Vec<(str, str, str, SimdIsa, str)> = [
-            ("x64_v3", "x86_64-unknown-linux-gnu", "x86_64-unknown-linux-gnu", SimdIsa.X86Avx2, "-march=x86-64-v3"),
-            ("x64_gen", "x86_64-unknown-linux-gnu", "x86_64-unknown-linux-gnu", SimdIsa.Generic, "-march=x86-64"),
-            ("arm64", "aarch64-apple-darwin", "aarch64-apple-macosx15.0", SimdIsa.NeonCrypto, ""),
-            ("wasm_simd", "wasm32-unknown-unknown", "wasm32-unknown-unknown", SimdIsa.WasmSimd128, "-msimd128"),
-            ("wasm_gen", "wasm32-unknown-unknown", "wasm32-unknown-unknown", SimdIsa.Generic, ""),
+        let targets: Vec<(str, str, str, CpuLevel, str)> = [
+            ("x64_v3", "x86_64-unknown-linux-gnu", "x86_64-unknown-linux-gnu", X64Level.Avx2.level(), "-march=x86-64-v3"),
+            ("x64_gen", "x86_64-unknown-linux-gnu", "x86_64-unknown-linux-gnu", BASELINE_LEVEL, "-march=x86-64"),
+            ("arm64", "aarch64-apple-darwin", "aarch64-apple-macosx15.0", Arm64Level.NeonCrypto.level(), ""),
+            ("wasm_simd", "wasm32-unknown-unknown", "wasm32-unknown-unknown", Wasm32Level.Simd128.level(), "-msimd128"),
+            ("wasm_gen", "wasm32-unknown-unknown", "wasm32-unknown-unknown", BASELINE_LEVEL, ""),
         ]
         for (tag, unit_triple, clang_triple, isa, extra) in targets {
             let w_mm = boolx4_movemask_wire(0x8601u64)
             w_mm.target = unit_triple.clone()
-            let u_mm = ir_probe_unit(w_mm, [])?; u_mm.simd_isa = isa
+            let u_mm = ir_probe_unit(w_mm, [])?; u_mm.cpu_level = isa
             let ir_mm = emit_fn_unit(u_mm)?
             assert ir_mm.contains("trunc <4 x i8>") && ir_mm.contains("to <4 x i1>") && ir_mm.contains("bitcast <4 x i1>") && ir_mm.contains("to i4") && ir_mm.contains("zext i4") && ir_mm.contains("to i32")
             shard_test_write("$dir/mm_${tag}.ll", ir_mm)?
 
             let w_sel = u32x4_select_wire(0x8602u64)
             w_sel.target = unit_triple.clone()
-            let u_sel = ir_probe_unit(w_sel, [])?; u_sel.simd_isa = isa
+            let u_sel = ir_probe_unit(w_sel, [])?; u_sel.cpu_level = isa
             let ir_sel = emit_fn_unit(u_sel)?
             assert ir_sel.contains("select <4 x i1>") && ir_sel.contains("<4 x i32>")
             shard_test_write("$dir/sel_${tag}.ll", ir_sel)?
@@ -1849,13 +1849,13 @@ test "boolx4 movemask & u32x4.select compile cleanly on x86-64-v3, aarch64 NEON,
         }
 
         if !std.os.linux() { return }
-        let u_mm = ir_probe_unit(boolx4_movemask_wire(0x8601u64), [])?; u_mm.simd_isa = SimdIsa.X86Avx2
+        let u_mm = ir_probe_unit(boolx4_movemask_wire(0x8601u64), [])?; u_mm.cpu_level = X64Level.Avx2.level()
         let ir_mm = std.text.replace(emit_fn_unit(u_mm)?, " = external hidden constant i8", " = internal constant i8 0")
         let sym_mm = fn_symbol(tsym(0x8601u64))
         ir_mm.push("\ndefine i32 @run_mm4(ptr %m) nounwind {\n  %r = call fastcc i32 $sym_mm(ptr readonly align 1 %m)\n  ret i32 %r\n}\n")
         shard_test_write("$dir/live_mm.ll", ir_mm)?
 
-        let u_sel = ir_probe_unit(u32x4_select_wire(0x8602u64), [])?; u_sel.simd_isa = SimdIsa.X86Avx2
+        let u_sel = ir_probe_unit(u32x4_select_wire(0x8602u64), [])?; u_sel.cpu_level = X64Level.Avx2.level()
         let ir_sel = std.text.replace(emit_fn_unit(u_sel)?, " = external hidden constant i8", " = internal constant i8 0")
         let sym_sel = fn_symbol(tsym(0x8602u64))
         ir_sel.push("\ndefine void @run_sel4(ptr %out, ptr %m, ptr %t, ptr %f) nounwind {\n  call fastcc void $sym_sel(ptr noalias nonnull align 16 %out, ptr readonly align 1 %m, ptr readonly align 16 %t, ptr readonly align 16 %f)\n  ret void\n}\n")
@@ -2185,7 +2185,7 @@ test "SIMD fma lowers via llvm.fma on wasm32 and wasi, links zero-import, and pr
         for (triple, ttag) in [("wasm32-unknown-unknown", "wasm"), ("wasm32-wasip1", "wasi")] {
             for (sc, w, lt, suf, libcall, name) in cases {
                 let u = ir_probe_unit(fma_probe_wire(sc, w, triple, sid), [])?
-                u.simd_isa = SimdIsa.WasmSimd128
+                u.cpu_level = Wasm32Level.Simd128.level()
                 let ir = emit_fn_unit(u)?
                 let vt = "<${w} x ${lt}>"
                 if sc is .F16 {
@@ -2232,17 +2232,17 @@ test "SIMD fma lowers via llvm.fma on wasm32 and wasi, links zero-import, and pr
             }
         }
         let u_x = ir_probe_unit(fma_probe_wire(BirScalar.F32, 4u32, "x86_64-unknown-linux-gnu", sid), [])?
-        u_x.simd_isa = SimdIsa.X86Avx2
+        u_x.cpu_level = X64Level.Avx2.level()
         assert emit_fn_unit(u_x)?.contains("@llvm.fma.v4f32")
         sid = sid + 1u64
-        let native_targets: Vec<(str, SimdIsa)> = [
-            ("x86_64-unknown-linux-gnu", .X86Avx2),
-            ("aarch64-unknown-linux-gnu", .Neon),
+        let native_targets: Vec<(str, CpuLevel)> = [
+            ("x86_64-unknown-linux-gnu", X64Level.Avx2.level()),
+            ("aarch64-unknown-linux-gnu", Arm64Level.Neon.level()),
         ]
         for (nt, nisa) in native_targets {
             for nw in [4u32, 8u32] {
                 let u_nh = ir_probe_unit(fma_probe_wire(.F16, nw, nt, sid), [])?
-                u_nh.simd_isa = nisa
+                u_nh.cpu_level = nisa
                 let ir_nh = emit_fn_unit(u_nh)?
                 assert ir_nh.contains("fpext <${nw} x half> ") && ir_nh.contains("fmul <${nw} x double> ")
                 assert !ir_nh.contains("@llvm.fma.v${nw}f16(") && !ir_nh.contains("@__extendhfsf2")
@@ -2268,7 +2268,7 @@ test "SIMD fma lowers via llvm.fma on wasm32 and wasi, links zero-import, and pr
                 }
                 let u = ir_probe_unit(wire, [])?
                 u.rt_mode = RtMode.Library
-                u.simd_isa = SimdIsa.WasmSimd128
+                u.cpu_level = Wasm32Level.Simd128.level()
                 units.push(u)
                 sid = sid + 1u64
             }
@@ -2276,7 +2276,7 @@ test "SIMD fma lowers via llvm.fma on wasm32 and wasi, links zero-import, and pr
             for (sc, name) in [(BirScalar.F32, "fma_splat_f32x2"), (.F64, "fma_splat_f64x2")] {
                 let u = ir_probe_unit(fma_export_probe_wire(sc, 2, triple, sid, name), [])?
                 u.rt_mode = RtMode.Library
-                u.simd_isa = SimdIsa.WasmSimd128
+                u.cpu_level = Wasm32Level.Simd128.level()
                 units.push(u)
                 sid += 1
             }
@@ -2465,9 +2465,9 @@ test "wasm32 f16x2/f16x4/f16x8 slice-loaded fma compiles to valid modules across
         let wasm_outs: Vec<str> = Vec.new()
         let sid: u64 = 0x8901
         let triples = [("wasm32-unknown-unknown", "wasm"), ("wasm32-wasip1", "wasi")]
-        let simd_modes: Vec<(str, str, SimdIsa)> = [
-            ("-msimd128", "simd", .WasmSimd128),
-            ("-mno-simd128", "nosimd", .Generic),
+        let simd_modes: Vec<(str, str, CpuLevel)> = [
+            ("-msimd128", "simd", Wasm32Level.Simd128.level()),
+            ("-mno-simd128", "nosimd", BASELINE_LEVEL),
         ]
         let opts = [
             ("-O0", "o0"), ("-O1", "o1"), ("-O2", "o2"),
@@ -2487,7 +2487,7 @@ test "wasm32 f16x2/f16x4/f16x8 slice-loaded fma compiles to valid modules across
                 for (w, name, chain) in specs {
                     let u = ir_probe_unit(fma_f16_slice_probe_wire(w, triple, sid, chain), [])?
                     u.rt_mode = .Library
-                    u.simd_isa = isa
+                    u.cpu_level = isa
                     units.push(u)
                     wrappers.push((name.clone(), fn_symbol(tsym(sid))))
                     sid += 1
@@ -2545,7 +2545,7 @@ test "wasm32 f16x2/f16x4/f16x8 slice-loaded fma compiles to valid modules across
                     "-Werror", "-Wno-override-module", "-c", sll.clone(), "-o", s_lto.clone(),
                 ], "clang $ltag")?
                 let out_lto = "$dir/fma_s_${ltag}.wasm"
-                let simd_attr = if isa is .WasmSimd128 { "+simd128" } else { "-simd128" }
+                let simd_attr = if isa == Wasm32Level.Simd128.level() { "+simd128" } else { "-simd128" }
                 let mattr = "--mllvm=-mattr=${simd_attr},+bulk-memory,"
                 mattr.push("+mutable-globals,+sign-ext,+nontrapping-fptoint")
                 let _ = simd_run_checked(ld, [
@@ -2581,7 +2581,7 @@ test "f32x4/f32x8/f64x2/i32x4 LoadSlice emit element-aligned loads, read guard-p
             ("i32x4", BirScalar.I32, 4u32, 0x8704u64, "<4 x i32>", 4u64),
         ]
         for (name, sc, w, sid, vt, eal) in cases {
-            let u = ir_probe_unit(scalar_load_slice_wire(sc, w, sid), [])?; u.simd_isa = SimdIsa.X86Avx2
+            let u = ir_probe_unit(scalar_load_slice_wire(sc, w, sid), [])?; u.cpu_level = X64Level.Avx2.level()
             let ir = emit_fn_unit(u)?
             ir = std.text.replace(ir, " = external hidden constant i8", " = internal constant i8 0")
             assert ir.contains("load $vt, ptr %lls_p_") && ir.contains(", align $eal\n")
@@ -2647,7 +2647,7 @@ test "StoreSlice and f64x4 LoadSlice emit element-aligned IR, pass clang-23 acro
             ("u8x16", BirScalar.U8, 16u32, 0x8808u64, "i8", "<16 x i8>", 1u64, 16u64),
         ]
         for (name, sc, w, sid, et, vt, eal, val_al) in cases {
-            let u = ir_probe_unit(scalar_store_slice_wire(sc, w, sid), [])?; u.simd_isa = SimdIsa.X86Avx2
+            let u = ir_probe_unit(scalar_store_slice_wire(sc, w, sid), [])?; u.cpu_level = X64Level.Avx2.level()
             let ir = emit_fn_unit(u)?
             ir = std.text.replace(ir, " = external hidden constant i8", " = internal constant i8 0")
             assert ir.contains("getelementptr inbounds $et, ptr ") && ir.contains("store $vt ") && ir.contains(", ptr %lss_p_") && ir.contains(", align $eal\n")
@@ -2657,7 +2657,7 @@ test "StoreSlice and f64x4 LoadSlice emit element-aligned IR, pass clang-23 acro
         }
 
         // f64x4 LoadSlice IR + clang check
-        let u_d4 = ir_probe_unit(scalar_load_slice_wire(BirScalar.F64, 4u32, 0x8810u64), [])?; u_d4.simd_isa = SimdIsa.X86Avx2
+        let u_d4 = ir_probe_unit(scalar_load_slice_wire(BirScalar.F64, 4u32, 0x8810u64), [])?; u_d4.cpu_level = X64Level.Avx2.level()
         let ir_d4 = std.text.replace(emit_fn_unit(u_d4)?, " = external hidden constant i8", " = internal constant i8 0")
         assert ir_d4.contains("load <4 x double>, ptr %lls_p_") && ir_d4.contains(", align 8\n")
         let sym_d4 = fn_symbol(tsym(0x8810u64))
@@ -2666,12 +2666,12 @@ test "StoreSlice and f64x4 LoadSlice emit element-aligned IR, pass clang-23 acro
 
         // Cross-target object compilation check (aarch64 + wasm32) for f32x4 StoreSlice
         for (tag, unit_triple, clang_triple, isa, extra) in [
-            ("arm64", "aarch64-apple-darwin", "aarch64-apple-macosx15.0", SimdIsa.NeonCrypto, ""),
-            ("wasm", "wasm32-unknown-unknown", "wasm32-unknown-unknown", SimdIsa.WasmSimd128, "-msimd128"),
+            ("arm64", "aarch64-apple-darwin", "aarch64-apple-macosx15.0", Arm64Level.NeonCrypto.level(), ""),
+            ("wasm", "wasm32-unknown-unknown", "wasm32-unknown-unknown", Wasm32Level.Simd128.level(), "-msimd128"),
         ] {
             let w_ss = scalar_store_slice_wire(BirScalar.F32, 4u32, 0x8820u64)
             w_ss.target = unit_triple.clone()
-            let u_ss = ir_probe_unit(w_ss, [])?; u_ss.simd_isa = isa
+            let u_ss = ir_probe_unit(w_ss, [])?; u_ss.cpu_level = isa
             shard_test_write("$dir/x_${tag}.ll", emit_fn_unit(u_ss)?)?
             let cmd = std.sys.command(cc)
             std.sys.arg(mut cmd, "--target=$clang_triple")
@@ -2758,7 +2758,7 @@ test "wasm32 movemask emits zero-shift i8x16.bitmask and v128.any_true / i8x16.a
         for (idx, w) in [(0u64, 16u32), (1u64, 32u32), (2u64, 64u32)] {
             // 1. Full bitmask: i8x16.bitmask with ZERO i8x16.shl and ZERO v128.and!
             let u_full = ir_probe_unit(wasm_movemask_probe_wire(w, WasmMaskProbeKind.Full, 0x8900u64 + idx), [])?
-            u_full.simd_isa = SimdIsa.WasmSimd128
+            u_full.cpu_level = Wasm32Level.Simd128.level()
             let ir_full = emit_fn_unit(u_full)?
             assert !ir_full.contains("shl <16 x i8>") && ir_full.contains("@llvm.wasm.bitmask.v16i8")
             let asm_full = simd_compile_asm(cc, "wasm_mm_full_$w", "wasm32-unknown-unknown", ["-O3", "-msimd128"], ir_full.clone())?
@@ -2767,7 +2767,7 @@ test "wasm32 movemask emits zero-shift i8x16.bitmask and v128.any_true / i8x16.a
 
             // 2. .any() (bitmask != 0): v128.any_true with ZERO i8x16.bitmask and ZERO i8x16.shl!
             let u_any = ir_probe_unit(wasm_movemask_probe_wire(w, WasmMaskProbeKind.Any, 0x8910u64 + idx), [])?
-            u_any.simd_isa = SimdIsa.WasmSimd128
+            u_any.cpu_level = Wasm32Level.Simd128.level()
             let ir_any = emit_fn_unit(u_any)?
             assert ir_any.contains("@llvm.wasm.anytrue.v16i8") && !ir_any.contains("shl <16 x i8>")
             let asm_any = simd_compile_asm(cc, "wasm_mm_any_$w", "wasm32-unknown-unknown", ["-O3", "-msimd128"], ir_any.clone())?
@@ -2776,7 +2776,7 @@ test "wasm32 movemask emits zero-shift i8x16.bitmask and v128.any_true / i8x16.a
 
             // 3. .all() (bitmask == all_ones): i8x16.all_true with ZERO i8x16.bitmask and ZERO i8x16.shl!
             let u_all = ir_probe_unit(wasm_movemask_probe_wire(w, WasmMaskProbeKind.All, 0x8920u64 + idx), [])?
-            u_all.simd_isa = SimdIsa.WasmSimd128
+            u_all.cpu_level = Wasm32Level.Simd128.level()
             let ir_all = emit_fn_unit(u_all)?
             assert ir_all.contains("@llvm.wasm.alltrue.v16i8") && !ir_all.contains("shl <16 x i8>")
             let asm_all = simd_compile_asm(cc, "wasm_mm_all_$w", "wasm32-unknown-unknown", ["-O3", "-msimd128"], ir_all.clone())?
@@ -2785,7 +2785,7 @@ test "wasm32 movemask emits zero-shift i8x16.bitmask and v128.any_true / i8x16.a
 
             // 4. DualUse (mask used both in != 0 and XORed into return): must stay full bitmask!
             let u_dual = ir_probe_unit(wasm_movemask_probe_wire(w, WasmMaskProbeKind.DualUse, 0x8930u64 + idx), [])?
-            u_dual.simd_isa = SimdIsa.WasmSimd128
+            u_dual.cpu_level = Wasm32Level.Simd128.level()
             let ir_dual = emit_fn_unit(u_dual)?
             assert ir_dual.contains("@llvm.wasm.bitmask.v16i8") && !ir_dual.contains("@llvm.wasm.anytrue.v16i8")
             let asm_dual = simd_compile_asm(cc, "wasm_mm_dual_$w", "wasm32-unknown-unknown", ["-O3", "-msimd128"], ir_dual)?
@@ -2795,7 +2795,7 @@ test "wasm32 movemask emits zero-shift i8x16.bitmask and v128.any_true / i8x16.a
         // 5. LocateMode.Profile (!dbg) verification for wasm32 bitmask, any_true, and all_true
         for (tag, kind, sid) in [("full", WasmMaskProbeKind.Full, 0x8940u64), ("any", WasmMaskProbeKind.Any, 0x8941u64), ("all", WasmMaskProbeKind.All, 0x8942u64)] {
             let u_p = ir_probe_unit(wasm_movemask_probe_wire(64u32, kind, sid), [])?
-            u_p.simd_isa = SimdIsa.WasmSimd128
+            u_p.cpu_level = Wasm32Level.Simd128.level()
             u_p.locate = LocateMode.Profile
             u_p.source = Option.Some(UnitSource { file: "std/simd.blood", name: "std.simd.wasm_probe", line: 10u32, expr_locs: [SourceLineCol { line: 12u32, col: 5u32 }] })
             u_p.function.blocks[0].insts[6].origin = Option.Some(0u32)
@@ -2806,20 +2806,20 @@ test "wasm32 movemask emits zero-shift i8x16.bitmask and v128.any_true / i8x16.a
         // 6. Non-wasm targets stay completely free of wasm intrinsics
         let w_x64 = wasm_movemask_probe_wire(64u32, WasmMaskProbeKind.Any, 0x8945u64)
         w_x64.target = "x86_64-unknown-linux-gnu"
-        let u_x64 = ir_probe_unit(w_x64, [])?; u_x64.simd_isa = SimdIsa.X86Avx2
+        let u_x64 = ir_probe_unit(w_x64, [])?; u_x64.cpu_level = X64Level.Avx2.level()
         let ir_x64 = emit_fn_unit(u_x64)?
         assert !ir_x64.contains("llvm.wasm.")
 
         // 7. Omitting -msimd128 (e.g. BLOOD_CPU=generic/none) lowers generically and compiles
         //    cleanly at -O3 and -O0 without -msimd128 or -mno-simd128.
         let gen_base: Vec<str> = ["-mbulk-memory", "-mmutable-globals", "-msign-ext", "-mnontrapping-fptoint"]
-        let gen_isa = simd_isa_for(LlvmTarget.Wasm32Unknown, gen_base.view_of())
-        assert gen_isa == SimdIsa.Generic
+        let gen_isa = cpu_level_for(LlvmTarget.Wasm32Unknown, gen_base.view_of())
+        assert gen_isa == BASELINE_LEVEL
         let gen_attrs = TargetCpuAttrs { cpu: "generic", features: "+bulk-memory,+mutable-globals,+sign-ext,+nontrapping-fptoint" }
         for (wi, w) in [(0u64, 16u32), (1u64, 32u32), (2u64, 64u32)] {
             for (ki, tag, kind) in [(0u64, "full", WasmMaskProbeKind.Full), (1u64, "any", WasmMaskProbeKind.Any), (2u64, "all", WasmMaskProbeKind.All)] {
                 let u_g = ir_probe_unit(wasm_movemask_probe_wire(w, kind, 0x8970u64 + wi * 4u64 + ki), [])?
-                u_g.simd_isa = gen_isa
+                u_g.cpu_level = gen_isa
                 u_g.target_attrs = gen_attrs.clone()
                 let ir_g = emit_fn_unit(u_g)?
                 assert !ir_g.contains("llvm.wasm.")
@@ -2832,13 +2832,13 @@ test "wasm32 movemask emits zero-shift i8x16.bitmask and v128.any_true / i8x16.a
 
 test "wasm32 movemask without -msimd128 emits no wasm SIMD intrinsics" {
     let gen_base: Vec<str> = ["-mbulk-memory", "-mmutable-globals", "-msign-ext", "-mnontrapping-fptoint"]
-    let gen_isa = simd_isa_for(LlvmTarget.Wasm32Unknown, gen_base.view_of())
-    assert gen_isa == SimdIsa.Generic
+    let gen_isa = cpu_level_for(LlvmTarget.Wasm32Unknown, gen_base.view_of())
+    assert gen_isa == BASELINE_LEVEL
     let gen_attrs = TargetCpuAttrs { cpu: "generic", features: "+bulk-memory,+mutable-globals,+sign-ext,+nontrapping-fptoint" }
     for (wi, w) in [(0u64, 16u32), (1u64, 32u32), (2u64, 64u32)] {
         for (ki, kind) in [(0u64, WasmMaskProbeKind.Full), (1u64, WasmMaskProbeKind.Any), (2u64, WasmMaskProbeKind.All)] {
             let u_g = ir_probe_unit(wasm_movemask_probe_wire(w, kind, 0x8960u64 + wi * 4u64 + ki), [])?
-            u_g.simd_isa = gen_isa
+            u_g.cpu_level = gen_isa
             u_g.target_attrs = gen_attrs.clone()
             let ir_g = emit_fn_unit(u_g)?
             assert !ir_g.contains("llvm.wasm.") && ir_g.contains("bitcast <")
@@ -2902,7 +2902,7 @@ test "wasm32 movemask predicate cache preserves edge cases across one function" 
     m.functions.push(BirFunctionEntry { def: 0, function: ir_probe_fn(0, params, slots, 4u32, regs, insts, 18u32) })
     let w = BirWire { target: "wasm32-unknown-unknown", entry_abi: EntryAbi.Program, arena_capacity_bytes: 65536, unchecked_bounds: false, module: m, library: Option<AbiPlan>.None }
     let u = ir_probe_unit(w, [])?
-    u.simd_isa = SimdIsa.WasmSimd128
+    u.cpu_level = Wasm32Level.Simd128.level()
     let ir = emit_fn_unit(u)?
     assert simd_count_substr(ir, "call i32 @llvm.wasm.anytrue.v16i8") == 1
     assert simd_count_substr(ir, "call i32 @llvm.wasm.alltrue.v16i8") == 1
@@ -3033,7 +3033,7 @@ test "wasm32 zero-compare predicate movemask uses zext and single w32 reduction 
 
         // Full bitmask must retain sext <16 x i1> (i8x16.bitmask reads bit 7).
         let u_full = ir_probe_unit(wasm_movemask_probe_wire(32u32, WasmMaskProbeKind.Full, 0x8950u64), [])?
-        u_full.simd_isa = SimdIsa.WasmSimd128
+        u_full.cpu_level = Wasm32Level.Simd128.level()
         let ir_full = emit_fn_unit(u_full)?
         assert ir_full.contains("sext <16 x i1>") && !ir_full.contains("zext <16 x i1>")
 
@@ -3042,7 +3042,7 @@ test "wasm32 zero-compare predicate movemask uses zext and single w32 reduction 
             for is_all in [false, true] {
                 for invert in [false, true] {
                     let u = ir_probe_unit(wasm_movemask_zero_probe_wire(w, is_all, invert, sid), [])?
-                    u.simd_isa = SimdIsa.WasmSimd128
+                    u.cpu_level = Wasm32Level.Simd128.level()
                     let ir = emit_fn_unit(u)?
                     assert ir.contains("zext <16 x i1>") && !ir.contains("sext <16 x i1>")
                     if w == 32u32 {
@@ -3075,7 +3075,7 @@ test "wasm32 zero-compare predicate movemask uses zext and single w32 reduction 
         // Two separate u8x16 zero-compare predicates combined in one function.
         for is_all in [false, true] {
             let u = ir_probe_unit(wasm_movemask_pair_u8x16_zero_wire(is_all, sid), [])?
-            u.simd_isa = SimdIsa.WasmSimd128
+            u.cpu_level = Wasm32Level.Simd128.level()
             let ir = emit_fn_unit(u)?
             assert ir.contains("zext <16 x i1>") && !ir.contains("sext <16 x i1>")
             let tag = "wasm_pair_${sid}"
@@ -3097,21 +3097,21 @@ test "wasm32 zero-compare predicate movemask uses zext and single w32 reduction 
 test "wasm32 4-way v128 SHA-256 emits v128 schedule ops, volatile-zeroes 1024B buffer, and matches FIPS 180-4 across 1..19 blocks" {
     provide { std.os.Libc } {
         let cc = ir_judge_cc(); assert cc != ""
-        // 1. Dispatch check: WasmSimd128 calls @__blood_sha256_wasm_v128; Generic stays scalar-only
+        // 1. Dispatch check: Simd128 calls @__blood_sha256_wasm_v128; Generic stays scalar-only
         let u_simd = ir_probe_unit(simd_probe_swizzle_sha_wire("wasm32-unknown-unknown"), [])?
-        u_simd.simd_isa = SimdIsa.WasmSimd128
+        u_simd.cpu_level = Wasm32Level.Simd128.level()
         let ir_simd = emit_fn_unit(u_simd)?
         assert ir_simd.contains("call fastcc void @__blood_sha256_wasm_v128(") && ir_simd.contains("@__blood_sha256_scalar")
         assert ir_simd.contains("call void @llvm.memset.p0.i64(ptr align 16 %w, i8 0, i64 1024, i1 true)")
 
         let u_gen = ir_probe_unit(simd_probe_swizzle_sha_wire("wasm32-unknown-unknown"), [])?
-        u_gen.simd_isa = SimdIsa.Generic
+        u_gen.cpu_level = BASELINE_LEVEL
         let ir_gen = emit_fn_unit(u_gen)?
         assert ir_gen.contains("call fastcc void @__blood_sha256_scalar(") && !ir_gen.contains("@__blood_sha256_wasm_v128")
 
         // 2. Standalone clang-23 --target=wasm32-unknown-unknown -O3 -msimd128 -S & -O0 -c asm proof
         let rows: Vec<EmitRow> = Vec.new()
-        push_sha256_decls(LlvmTarget.Wasm32Unknown, SimdIsa.WasmSimd128, TargetCpuAttrs {}, mut rows)
+        push_sha256_decls(CpuBuild { target: LlvmTarget.Wasm32Unknown, level: Wasm32Level.Simd128.level(), attrs: TargetCpuAttrs {} }, mut rows)
         sort_and_dedup(mut rows)?
         let wasm_ir = "target triple = \"wasm32-unknown-unknown\"\n"
         push_rows_text(mut wasm_ir, rows.clone())
@@ -3164,10 +3164,10 @@ priv fn blake3_named_wire(is_public: bool) -> BirWire {
 /// The hardcoded BLAKE3 x86-64 AVX-512 pattern matcher is gone: a function named
 /// `std.hash.compress_16chunks_into` emits no BLAKE3 helpers on either x86 SIMD tier.
 test "std.hash.compress_16chunks_into emits no hardcoded BLAKE3 x86 matcher" {
-    for isa in [SimdIsa.X86Avx2, SimdIsa.X86Avx512Bw] {
+    for isa in [X64Level.Avx2.level(), X64Level.Avx512Bw.level()] {
         for is_public in [false, true] {
             let u = ir_probe_unit(blake3_named_wire(is_public), [])?
-            u.simd_isa = isa
+            u.cpu_level = isa
             let ir = emit_fn_unit(u)?
             assert !ir.contains("@__blood_${"blake3"}_")
             assert !ir.contains("@__blood_${"has_avx512"}")
@@ -3270,7 +3270,7 @@ test "ARM64 .any()/.all() movemask folds to shrn.8b nibble-mask per 16, 32 and 6
         // 1. IR on both NEON targets: one or/and fold into a 16-byte chunk, one `shrn` nibble-mask
         //    reduction (no `umaxv`/`uminv` and no `addp` call).
         let u_arm = simd_probe_pred_movemask_unit("aarch64-unknown-linux-gnu")?
-        u_arm.simd_isa = SimdIsa.Neon
+        u_arm.cpu_level = Arm64Level.Neon.level()
         let ir_arm = emit_fn_unit(u_arm)?
         assert ir_arm.contains("%lmm_nib_")
         assert !ir_arm.contains("@llvm.aarch64.neon.umaxv.i32.v16i8")
@@ -3286,7 +3286,7 @@ test "ARM64 .any()/.all() movemask folds to shrn.8b nibble-mask per 16, 32 and 6
         assert !asm_arm.contains("addp") && !asm_arm.contains("umaxv") && !asm_arm.contains("uminv")
 
         let u_mac = simd_probe_pred_movemask_unit("aarch64-apple-darwin")?
-        u_mac.simd_isa = SimdIsa.NeonCrypto
+        u_mac.cpu_level = Arm64Level.NeonCrypto.level()
         let ir_mac = emit_fn_unit(u_mac)?
         assert ir_mac.contains("%lmm_nib_") && !ir_mac.contains("umaxv") && !ir_mac.contains("uminv")
         let asm_mac = simd_compile_asm(cc.clone(), "pred_mac", "arm64-apple-darwin", ["-O3", "-mcpu=apple-m1"], ir_mac)?
@@ -3295,7 +3295,7 @@ test "ARM64 .any()/.all() movemask folds to shrn.8b nibble-mask per 16, 32 and 6
 
         // 3. x86-64 keeps the exact mask: the fast path is NEON-only.
         let u_x = simd_probe_pred_movemask_unit("x86_64-unknown-linux-gnu")?
-        u_x.simd_isa = SimdIsa.X86Avx2
+        u_x.cpu_level = X64Level.Avx2.level()
         let ir_x = emit_fn_unit(u_x)?
         assert !ir_x.contains("%lmm_nib_") && !ir_x.contains("umaxv") && !ir_x.contains("uminv")
 
@@ -3308,7 +3308,7 @@ test "ARM64 .any()/.all() movemask folds to shrn.8b nibble-mask per 16, 32 and 6
         let ir_x_run = std.text.replace(ir_x, " = external hidden constant i8", " = internal constant i8 0")
         ir_x_run.push(tail.clone())
         let u_arm_run = simd_probe_pred_movemask_unit("aarch64-unknown-linux-gnu")?
-        u_arm_run.simd_isa = SimdIsa.Neon
+        u_arm_run.cpu_level = Arm64Level.Neon.level()
         let ir_arm_run = std.text.replace(emit_fn_unit(u_arm_run)?, " = external hidden constant i8", " = internal constant i8 0")
         ir_arm_run.push(tail)
         let dir = std.os.temp_dir("/tmp", "blood-pred-mm")?
@@ -3500,7 +3500,7 @@ test "BoundsPolicy.Unchecked elides bounds traps across all six SIMD LaneOp and 
                 let expect_attrs: str = if free { trap_free_attrs.clone() } else { "" }
                 assert attrs == expect_attrs
                 let u = ir_probe_unit(w, [])?
-                u.simd_isa = SimdIsa.X86Avx2
+                u.cpu_level = X64Level.Avx2.level()
                 let ir = emit_fn_unit(u)?
                 let def_line = simd_define_line_for(ir, sym)
                 assert def_line.len > 0
@@ -3534,7 +3534,7 @@ test "clang preserves masked target_attrs on #2 for sha256" {
 
         // Masked znver4 (-avx512f): #2 keeps target-cpu and negative overrides, no EVEX AVX-512VL.
         let uz = ir_probe_unit(simd_probe_swizzle_sha_wire("x86_64-unknown-linux-gnu"), [])?
-        uz.simd_isa = SimdIsa.X86Avx2
+        uz.cpu_level = X64Level.Avx2.level()
         uz.target_attrs = TargetCpuAttrs { cpu: "znver4", features: "+avx2,+avx512f,-avx512f,-amx-tile" }
         let ir_z = emit_fn_unit(uz)?
         assert ir_z.contains("attributes #2 = { nounwind \"target-cpu\"=\"znver4\" \"target-features\"=\"+avx2,+avx512f,-avx512f,-amx-tile,+sha,+ssse3,+sse4.1\" }")
@@ -3545,7 +3545,7 @@ test "clang preserves masked target_attrs on #2 for sha256" {
 
         // Masked haswell (-avx): SHA-NI helper stays legacy SSE.
         let uh = ir_probe_unit(simd_probe_swizzle_sha_wire("x86_64-unknown-linux-gnu"), [])?
-        uh.simd_isa = SimdIsa.X86Ssse3
+        uh.cpu_level = X64Level.Ssse3.level()
         uh.target_attrs = TargetCpuAttrs { cpu: "haswell", features: "-avx" }
         let ir_h = emit_fn_unit(uh)?
         assert ir_h.contains("attributes #2 = { nounwind \"target-cpu\"=\"haswell\" \"target-features\"=\"-avx,+sha,+ssse3,+sse4.1\" }")
@@ -3554,14 +3554,14 @@ test "clang preserves masked target_attrs on #2 for sha256" {
 
         // Explicit -sha suppresses SHA-NI and falls back to scalar SHA-256.
         let uh_off = ir_probe_unit(simd_probe_swizzle_sha_wire("x86_64-unknown-linux-gnu"), [])?
-        uh_off.simd_isa = .X86Ssse3
+        uh_off.cpu_level = X64Level.Ssse3.level()
         uh_off.target_attrs = TargetCpuAttrs { cpu: "haswell", features: "-avx,-sha" }
         let ir_h_off = emit_fn_unit(uh_off)?
         assert ir_h_off.contains("@__blood_sha256_scalar") && !ir_h_off.contains("@__blood_sha256_shani") && !ir_h_off.contains("attributes #2")
 
         // "native" omits target-cpu but keeps features.
         let un = ir_probe_unit(simd_probe_swizzle_sha_wire("x86_64-unknown-linux-gnu"), [])?
-        un.simd_isa = SimdIsa.X86Avx2
+        un.cpu_level = X64Level.Avx2.level()
         un.target_attrs = TargetCpuAttrs { cpu: "native", features: "-avx512f" }
         let ir_n = emit_fn_unit(un)?
         assert ir_n.contains("attributes #2 = { nounwind \"target-features\"=\"-avx512f,+sha,+ssse3,+sse4.1\" }")
@@ -3569,7 +3569,7 @@ test "clang preserves masked target_attrs on #2 for sha256" {
 
         // AArch64 ARMv8 SHA-256 keeps target-cpu and negative overrides.
         let ua = ir_probe_unit(simd_probe_swizzle_sha_wire("aarch64-unknown-linux-gnu"), [])?
-        ua.simd_isa = SimdIsa.NeonCrypto
+        ua.cpu_level = Arm64Level.NeonCrypto.level()
         ua.target_attrs = TargetCpuAttrs { cpu: "neoverse-v1", features: "-sve" }
         let ir_a = emit_fn_unit(ua)?
         assert ir_a.contains("attributes #2 = { nounwind \"target-cpu\"=\"neoverse-v1\" \"target-features\"=\"-sve,+sha2\" }")
@@ -3764,13 +3764,13 @@ test "lane_const_u64 rejects cross-block constants and invalid positions" {
     // End-to-end unit emission under clang: same-block folds, cross-block stays dynamic.
     provide { std.os.Libc } {
         let u_same = ir_probe_unit(alignr_const_unit_wire(false, 0x8907u64), [])?
-        u_same.simd_isa = SimdIsa.X86Avx2
+        u_same.cpu_level = X64Level.Avx2.level()
         let ir_same = emit_fn_unit(u_same)?
         assert ir_same.contains("%lar_v_") && ir_same.contains("= shufflevector <16 x i8>") && ir_same.contains(ALIGNR_MASK_3) && !ir_same.contains("%lar_k_")
         verify_ir_llvm_as_and_clang("alignr_const_same", "x86_64-unknown-linux-gnu", "-march=x86-64-v3", ir_same)?
 
         let u_cross = ir_probe_unit(alignr_const_unit_wire(true, 0x8908u64), [])?
-        u_cross.simd_isa = SimdIsa.X86Avx2
+        u_cross.cpu_level = X64Level.Avx2.level()
         let ir_cross = emit_fn_unit(u_cross)?
         assert !ir_cross.contains("%lar_v_") && !ir_cross.contains(ALIGNR_MASK_3) && ir_cross.contains("%lar_k_")
         verify_ir_llvm_as_and_clang("alignr_const_cross", "x86_64-unknown-linux-gnu", "-march=x86-64-v3", ir_cross)?
@@ -3844,7 +3844,7 @@ test "runtime alignr uses pshufb for x86 SSSE3+ u8x16, a 2W stack window elsewhe
         for (w, al, sid) in widths {
             let bytes = w.to_u64() * 2u64
             let u_x64 = ir_probe_unit(alignr_runtime_wire("x86_64-unknown-linux-gnu", w, 1u32, .Checked, sid), [])?
-            u_x64.simd_isa = .X86Avx2
+            u_x64.cpu_level = X64Level.Avx2.level()
             let ir_x64 = emit_fn_unit(u_x64)?
             if w == 16 {
                 assert ir_x64.count("call <16 x i8> @llvm.x86.ssse3.pshuf.b.128(") == 2
@@ -3852,17 +3852,17 @@ test "runtime alignr uses pshufb for x86 SSSE3+ u8x16, a 2W stack window elsewhe
                 assert ir_x64.contains("%lar_k_") && !ir_x64.contains("%lar_v_") && !ir_x64.contains("%lar_buf_")
                 assert !ir_x64.contains("llvm.lifetime.")
                 let u_gen = ir_probe_unit(alignr_runtime_wire("x86_64-unknown-linux-gnu", 16, 1, .Checked, sid + 0x30), [])?
-                u_gen.simd_isa = .Generic
+                u_gen.cpu_level = BASELINE_LEVEL
                 let ir_gen = emit_fn_unit(u_gen)?
                 assert ir_gen.contains("= alloca [32 x i8], align 16\n") && !ir_gen.contains("pshuf.b.128")
                 verify_ir_llvm_as_and_clang("alignr_rt_x64_16_gen", "x86_64-unknown-linux-gnu", "-march=x86-64", ir_gen)?
                 let u_v2 = ir_probe_unit(alignr_runtime_wire("x86_64-unknown-linux-gnu", 16, 1, .Checked, sid + 0x40), [])?
-                u_v2.simd_isa = .X86Ssse3
+                u_v2.cpu_level = X64Level.Ssse3.level()
                 let ir_v2 = emit_fn_unit(u_v2)?
                 let asm_v2 = simd_compile_asm(cc, "alignr_rt_x64_16_v2", "x86_64-unknown-linux-gnu", ["-O3", "-march=x86-64-v2"], ir_v2)?
                 assert asm_v2.contains("pshufb") && !asm_v2.contains("vpshufb") && !asm_v2.contains("(%rsp)")
                 let u_v4 = ir_probe_unit(alignr_runtime_wire("x86_64-unknown-linux-gnu", 16, 1, .Checked, sid + 0x50), [])?
-                u_v4.simd_isa = .X86Avx512Bw
+                u_v4.cpu_level = X64Level.Avx512Bw.level()
                 let ir_v4 = emit_fn_unit(u_v4)?
                 assert ir_v4.count("call <16 x i8> @llvm.x86.ssse3.pshuf.b.128(") == 2 && !ir_v4.contains("%lar_buf_")
                 verify_ir_llvm_as_and_clang("alignr_rt_x64_16_v4", "x86_64-unknown-linux-gnu", "-march=x86-64-v4", ir_v4)?
@@ -3886,13 +3886,13 @@ test "runtime alignr uses pshufb for x86 SSSE3+ u8x16, a 2W stack window elsewhe
             }
 
             let u_arm = ir_probe_unit(alignr_runtime_wire("aarch64-unknown-linux-gnu", w, 1u32, .Checked, sid + 0x10u64), [])?
-            u_arm.simd_isa = .Neon
+            u_arm.cpu_level = Arm64Level.Neon.level()
             let ir_arm = emit_fn_unit(u_arm)?
             assert ir_arm.contains("%lar_buf_") && !ir_arm.contains("pshuf.b.128") && !ir_arm.contains("tbl1")
             verify_ir_llvm_as_and_clang("alignr_rt_arm_${w}", "aarch64-unknown-linux-gnu", "-march=armv8-a", ir_arm)?
 
             let u_wasm = ir_probe_unit(alignr_runtime_wire("wasm32-unknown-unknown", w, 1u32, .Checked, sid + 0x20u64), [])?
-            u_wasm.simd_isa = .WasmSimd128
+            u_wasm.cpu_level = Wasm32Level.Simd128.level()
             let ir_wasm = emit_fn_unit(u_wasm)?
             assert ir_wasm.contains("%lar_pi_") && ir_wasm.contains("i8, ptr %lar_buf_") && !ir_wasm.contains("wasm.swizzle")
             let _ = simd_compile_asm(cc, "alignr_rt_wasm_${w}", "wasm32-unknown-unknown", ["-O3", "-msimd128"], ir_wasm)?
@@ -3905,7 +3905,7 @@ test "runtime alignr uses pshufb for x86 SSSE3+ u8x16, a 2W stack window elsewhe
         // Four chained u8x64 runtime shifts (with dst aliasing args[0]) must deduplicate
         // lifetime declarations and share one 128-byte scratch slot instead of keeping 512 bytes.
         let u_chain = ir_probe_unit(alignr_runtime_wire("x86_64-unknown-linux-gnu", 64u32, 4u32, .Proved, 0x8984u64), [])?
-        u_chain.simd_isa = .X86Avx2
+        u_chain.cpu_level = X64Level.Avx2.level()
         let ir_chain = emit_fn_unit(u_chain)?
         assert ir_chain.count("call void @llvm.lifetime.start.p0(i64 128, ptr %lar_buf_") == 4u64
         assert ir_chain.count("call void @llvm.lifetime.end.p0(i64 128, ptr %lar_buf_") == 4u64
@@ -3924,7 +3924,7 @@ test "runtime alignr uses pshufb for x86 SSSE3+ u8x16, a 2W stack window elsewhe
         // Replace the third Alignr in place so the parallel ownership inst list stays aligned.
         mix_wire.module.functions[0].function.blocks[0].insts[mix_len - 3] = mix_swiz
         let u_mix = ir_probe_unit(mix_wire, [])?
-        u_mix.simd_isa = .X86Avx2
+        u_mix.cpu_level = X64Level.Avx2.level()
         let ir_mix = emit_fn_unit(u_mix)?
         assert ir_mix.count("declare <16 x i8> @llvm.x86.ssse3.pshuf.b.128(") == 1
         assert ir_mix.count("call <16 x i8> @llvm.x86.ssse3.pshuf.b.128(") == 5
@@ -3935,21 +3935,21 @@ test "runtime alignr uses pshufb for x86 SSSE3+ u8x16, a 2W stack window elsewhe
         let sym16 = fn_symbol(tsym(0x8985u64))
         let fold_call = alignr_runtime_wrapper_ir("ar_16_k5", sym16, .Some((16u32, 5u32)))
         let u_fold_x = ir_probe_unit(alignr_runtime_wire("x86_64-unknown-linux-gnu", 16u32, 1u32, .Proved, 0x8985u64), [])?
-        u_fold_x.simd_isa = .X86Avx2
+        u_fold_x.cpu_level = X64Level.Avx2.level()
         let ir_fold_x = std.text.replace(emit_fn_unit(u_fold_x)?, "define hidden fastcc", "define internal fastcc")
         ir_fold_x.push(fold_call)
         let asm_fold_x = simd_compile_asm(cc, "alignr_rt_fold_x64", "x86_64-unknown-linux-gnu", ["-O3", "-march=x86-64-v3"], ir_fold_x)?
         assert asm_fold_x.contains("vpalignr") && !asm_fold_x.contains("vpshufb") && !asm_fold_x.contains("(%rsp)")
 
         let u_fold_v2 = ir_probe_unit(alignr_runtime_wire("x86_64-unknown-linux-gnu", 16, 1, .Proved, 0x8985), [])?
-        u_fold_v2.simd_isa = .X86Ssse3
+        u_fold_v2.cpu_level = X64Level.Ssse3.level()
         let ir_fold_v2 = std.text.replace(emit_fn_unit(u_fold_v2)?, "define hidden fastcc", "define internal fastcc")
         ir_fold_v2.push(fold_call)
         let asm_fold_v2 = simd_compile_asm(cc, "alignr_rt_fold_v2", "x86_64-unknown-linux-gnu", ["-O3", "-march=x86-64-v2"], ir_fold_v2)?
         assert asm_fold_v2.contains("palignr") && !asm_fold_v2.contains("pshufb") && !asm_fold_v2.contains("(%rsp)")
 
         let u_fold_a = ir_probe_unit(alignr_runtime_wire("aarch64-unknown-linux-gnu", 16u32, 1u32, .Proved, 0x8985u64), [])?
-        u_fold_a.simd_isa = .Neon
+        u_fold_a.cpu_level = Arm64Level.Neon.level()
         let ir_fold_a = std.text.replace(emit_fn_unit(u_fold_a)?, "define hidden fastcc", "define internal fastcc")
         ir_fold_a.push(fold_call)
         let asm_fold_a = simd_compile_asm(cc, "alignr_rt_fold_arm", "aarch64-unknown-linux-gnu", ["-O3", "-march=armv8-a"], ir_fold_a)?
@@ -4078,7 +4078,7 @@ test "ARM64 boolx16 movemask uses shrn.8b nibble-mask through a local slot and k
         assert cc != ""
 
         let u_nib = simd_probe_nibble16_unit("aarch64-apple-darwin", 0, 0x8710u64)?
-        u_nib.simd_isa = SimdIsa.NeonCrypto
+        u_nib.cpu_level = Arm64Level.NeonCrypto.level()
         let ir_nib = emit_fn_unit(u_nib)?
         assert ir_nib.contains("%lmm_nib_") && !ir_nib.contains("call <16 x i8> @llvm.aarch64.neon.addp.v16i8")
         assert ir_nib.contains("call i64 @llvm.cttz.i64(i64 %lmm_nib_") && ir_nib.contains("call i64 @llvm.ctlz.i64(i64 %lmm_nib_") && ir_nib.contains("call i64 @llvm.ctpop.i64(i64 %lmm_nib_")
@@ -4087,20 +4087,20 @@ test "ARM64 boolx16 movemask uses shrn.8b nibble-mask through a local slot and k
         assert asm_nib.contains("shrn") && !asm_nib.contains("addp")
 
         let u_ex = simd_probe_nibble16_unit("aarch64-apple-darwin", 1, 0x8711u64)?
-        u_ex.simd_isa = SimdIsa.NeonCrypto
+        u_ex.cpu_level = Arm64Level.NeonCrypto.level()
         let ir_ex = emit_fn_unit(u_ex)?
         assert ir_ex.contains("call <16 x i8> @llvm.aarch64.neon.addp.v16i8") && !ir_ex.contains("%lmm_nib_")
         let asm_ex = simd_compile_asm(cc.clone(), "ex16", "arm64-apple-darwin", ["-O3", "-mcpu=apple-m1"], ir_ex.clone())?
         assert asm_ex.contains("addp") && asm_ex.contains("fmov") && !asm_ex.contains("umov")
 
         let u_mk = simd_probe_nibble16_unit("aarch64-apple-darwin", 2, 0x8712u64)?
-        u_mk.simd_isa = SimdIsa.NeonCrypto
+        u_mk.cpu_level = Arm64Level.NeonCrypto.level()
         let ir_mk = emit_fn_unit(u_mk)?
         assert !ir_mk.contains("%lmm_nib_") && ir_mk.contains("call <16 x i8> @llvm.aarch64.neon.addp.v16i8")
 
         // Verify aarch64-unknown-linux-gnu compiles cleanly too.
         let u_lin = simd_probe_nibble16_unit("aarch64-unknown-linux-gnu", 0, 0x8713u64)?
-        u_lin.simd_isa = SimdIsa.Neon
+        u_lin.cpu_level = Arm64Level.Neon.level()
         let asm_lin = simd_compile_asm(cc.clone(), "nib16_lin", "aarch64-unknown-linux-gnu", ["-O3", "-march=armv8-a"], emit_fn_unit(u_lin)?)?
         assert asm_lin.contains("shrn") && !asm_lin.contains("addp")
 
@@ -4147,7 +4147,11 @@ test "lane_def_at checks block id and emit_lane_swizzle handles sub-16-byte widt
     fe.frame = ValueFrame { slots: [], regs: ["%r_0", "%r_1", "%r_2"], next: 0 }
     let out = ""
     let parts = LaneEmit { lane_text: "i8", width: 8u32, float: false, scalar: BirScalar.U8, align: 8u64 }
-    emit_lane_swizzle(mut out, mut fe, f, SimdIsa.X86Avx2, parts, 2u32, 0u32, 1u32)
+    let m = fs_module()
+    let memo = emit_memo(m)
+    let c = FnCtx { f: f.clone(), target: .X86_64Linux, abi: for_function(m, mut memo.abi, f), ownership: FnOwnership { slots: [], regs: [], blocks: [] }, strings: static_strings(), cpu_level: X64Level.Avx2.level() }
+    let ctx = LaneOpCtx { kind: .Swizzle, c, m, parts, t: "i8", vt: "<8 x i8>", bounds: .Checked, w: 8, al: 8, eb: 1 }
+    emit_lane_swizzle(mut out, mut fe, ctx, 2u32, 0u32, 1u32)
     assert out.contains("<8 x i8>")
 }
 
@@ -4292,7 +4296,7 @@ test "MakeTuple [f32; 4|8|16] from same-block i32/u32/f16 casts emits direct vec
     let widths: Vec<(u32, u64)> = [(4, 0x8960), (8, 0x8961), (16, 0x8968)]
     for (w, sid) in widths {
         let u = ir_probe_unit(wasm_vec_cast_to_f32_probe_wire(.I32, .IntToFloatSigned, w, sid), [])?
-        u.simd_isa = .WasmSimd128
+        u.cpu_level = Wasm32Level.Simd128.level()
         let ir = emit_fn_unit(u)?
         assert ir.contains("insertelement <${w} x i32> poison, i32 ")
         assert ir.contains("= sitofp <${w} x i32> %vci_") && ir.contains(" to <${w} x float>")
@@ -4300,13 +4304,13 @@ test "MakeTuple [f32; 4|8|16] from same-block i32/u32/f16 casts emits direct vec
     }
 
     let u_u4 = ir_probe_unit(wasm_vec_cast_to_f32_probe_wire(.U32, .IntToFloatUnsigned, 4, 0x8962), [])?
-    u_u4.simd_isa = .WasmSimd128
+    u_u4.cpu_level = Wasm32Level.Simd128.level()
     let ir_u4 = emit_fn_unit(u_u4)?
     assert ir_u4.contains("= uitofp <4 x i32> %vci_") && ir_u4.contains(" to <4 x float>")
     assert ir_has_vec_f32_store_align4(ir_u4, 4) && !ir_u4.contains("getelementptr inbounds [4 x float]")
 
     let u_h4 = ir_probe_unit(wasm_vec_cast_to_f32_probe_wire(.F16, .FloatExtend, 4, 0x8963), [])?
-    u_h4.simd_isa = .WasmSimd128
+    u_h4.cpu_level = Wasm32Level.Simd128.level()
     let ir_h4 = emit_fn_unit(u_h4)?
     assert ir_h4.contains("insertelement <4 x half> poison, half ")
     assert ir_h4.contains("= fpext <4 x half> %vci_") && ir_h4.contains(" to <4 x float>")
@@ -4314,7 +4318,7 @@ test "MakeTuple [f32; 4|8|16] from same-block i32/u32/f16 casts emits direct vec
 
     // Preserve scalar NaN canonicalization on f16 -> f32 under monotonic_contracts.
     let u_h4_mc = ir_probe_unit(wasm_vec_cast_to_f32_probe_wire(.F16, .FloatExtend, 4, 0x8964), [])?
-    u_h4_mc.simd_isa = .WasmSimd128
+    u_h4_mc.cpu_level = Wasm32Level.Simd128.level()
     u_h4_mc.monotonic_contracts = true
     let ir_h4_mc = emit_fn_unit(u_h4_mc)?
     assert !ir_h4_mc.contains("%vcf_")
@@ -4383,7 +4387,7 @@ test "wasm32 vector cast folding avoids LLVM 23 LowerConvertLow ISel crash for s
         ]
         for (sc, ck, w, tag, sid) in cases {
             let u = ir_probe_unit(wasm_vec_cast_to_f32_probe_wire(sc, ck, w, sid), [])?
-            u.simd_isa = .WasmSimd128
+            u.cpu_level = Wasm32Level.Simd128.level()
             let ir = emit_fn_unit(u)?
             let asm_o3 = simd_compile_asm(primary, "vcast_${tag}_o3", "wasm32-unknown-unknown", ["-O3", "-msimd128"], ir)?
             if !(sc is .F16) {
@@ -4406,23 +4410,23 @@ test "x86 simd_target matches LLVM 23 CPU names, soft-float, +nosoft-float, and 
     for bad in ["icelake", "emerald-rapids", "kabylake", "coffeelake"] {
         assert x86_cpu_tier(bad) == 0u8
         let flags: Vec<str> = ["-march=$bad"]
-        assert simd_isa_for(lx, flags.view_of()) == SimdIsa.Generic
+        assert cpu_level_for(lx, flags.view_of()) == BASELINE_LEVEL
     }
     // Valid LLVM 23 CPU names map to their verified SIMD tier.
     for cpu in ["skx", "cascadelake", "cooperlake", "cannonlake", "rocketlake"] {
         let flags: Vec<str> = ["-march=$cpu"]
-        assert simd_isa_for(lx, flags.view_of()) == SimdIsa.X86Avx512Bw
+        assert cpu_level_for(lx, flags.view_of()) == X64Level.Avx512Bw.level()
     }
     for cpu in [
         "core-avx2", "meteorlake", "arrowlake", "arrowlake-s",
         "lunarlake", "gracemont", "sierraforest",
     ] {
         let flags: Vec<str> = ["-march=$cpu"]
-        assert simd_isa_for(lx, flags.view_of()) == SimdIsa.X86Avx2
+        assert cpu_level_for(lx, flags.view_of()) == X64Level.Avx2.level()
     }
     for cpu in ["core2", "penryn", "sandybridge", "corei7-avx", "ivybridge", "core-avx-i"] {
         let flags: Vec<str> = ["-march=$cpu"]
-        assert simd_isa_for(lx, flags.view_of()) == SimdIsa.X86Ssse3
+        assert cpu_level_for(lx, flags.view_of()) == X64Level.Ssse3.level()
     }
     // Per-CPU sub-tier feature bits match LLVM 23.
     let c2 = x86_cpu_init_state("core2")
@@ -4450,7 +4454,7 @@ test "x86 simd_target matches LLVM 23 CPU names, soft-float, +nosoft-float, and 
 
     // Remaining cc_x86_64_cpu_name_ok CPUs match Clang 18/21/23 (diamondrapids: Clang 21/23).
     let dmr_fl: Vec<str> = ["-march=diamondrapids"]
-    assert simd_isa_for(lx, dmr_fl.view_of()) == SimdIsa.X86Avx512Bw
+    assert cpu_level_for(lx, dmr_fl.view_of()) == X64Level.Avx512Bw.level()
     let dmr = x86_cpu_init_state("diamondrapids")
     assert dmr.avx512f && dmr.avx512bw && dmr.avx512dq && dmr.avx512cd && dmr.avx512vl
     assert dmr.avx512vnni && dmr.avx512vbmi2 && dmr.avx512bitalg && dmr.avx512fp16
@@ -4459,73 +4463,73 @@ test "x86 simd_target matches LLVM 23 CPU names, soft-float, +nosoft-float, and 
     assert x86_driver_feature_attrs(dmr_bw.view_of()) == "+avx512bw"
     for cpu in ["pantherlake", "clearwaterforest", "grandridge", "bdver4"] {
         let flags: Vec<str> = ["-march=$cpu"]
-        assert simd_isa_for(lx, flags.view_of()) == SimdIsa.X86Avx2
+        assert cpu_level_for(lx, flags.view_of()) == X64Level.Avx2.level()
         let st = x86_cpu_init_state(cpu)
         assert st.avx && st.f16c && st.fma && st.avx2 && st.pclmul
         assert !st.avx512f && !st.avx512bw && !st.evex512
     }
     for cpu in ["knl", "knm"] {
         let flags: Vec<str> = ["-march=$cpu"]
-        assert simd_isa_for(lx, flags.view_of()) == SimdIsa.X86Avx2
+        assert cpu_level_for(lx, flags.view_of()) == X64Level.Avx2.level()
         let st = x86_cpu_init_state(cpu)
         assert st.avx2 && st.f16c && st.fma && st.avx512f && st.avx512cd && st.pclmul && st.evex512
         assert !st.avx512bw && !st.avx512dq && !st.avx512vl && !st.avx512vnni && !st.avx512fp16
     }
     for cpu in ["atom", "bonnell", "btver1"] {
         let flags: Vec<str> = ["-march=$cpu"]
-        assert simd_isa_for(lx, flags.view_of()) == SimdIsa.X86Ssse3
+        assert cpu_level_for(lx, flags.view_of()) == X64Level.Ssse3.level()
         let st = x86_cpu_init_state(cpu)
         assert st.sse3 && st.ssse3 && !st.sse41 && !st.sse42 && !st.avx && !st.pclmul
     }
     for cpu in ["corei7", "silvermont", "slm", "goldmont", "goldmont-plus", "tremont"] {
         let flags: Vec<str> = ["-march=$cpu"]
-        assert simd_isa_for(lx, flags.view_of()) == SimdIsa.X86Ssse3
+        assert cpu_level_for(lx, flags.view_of()) == X64Level.Ssse3.level()
         let st = x86_cpu_init_state(cpu)
         assert st.ssse3 && st.sse41 && st.sse42 && !st.avx && st.pclmul == (cpu != "corei7")
     }
     let bd1 = x86_cpu_init_state("bdver1")
     let bd1_fl: Vec<str> = ["-march=bdver1"]
-    assert simd_isa_for(lx, bd1_fl.view_of()) == SimdIsa.X86Ssse3
+    assert cpu_level_for(lx, bd1_fl.view_of()) == X64Level.Ssse3.level()
     assert bd1.sse42 && bd1.avx && !bd1.f16c && !bd1.fma && !bd1.avx2 && bd1.pclmul
     let bt2 = x86_cpu_init_state("btver2")
     let bt2_fl: Vec<str> = ["-march=btver2"]
-    assert simd_isa_for(lx, bt2_fl.view_of()) == SimdIsa.X86Ssse3
+    assert cpu_level_for(lx, bt2_fl.view_of()) == X64Level.Ssse3.level()
     assert bt2.sse42 && bt2.avx && bt2.f16c && !bt2.fma && !bt2.avx2 && bt2.pclmul
     for cpu in ["bdver2", "bdver3"] {
         let flags: Vec<str> = ["-march=$cpu"]
-        assert simd_isa_for(lx, flags.view_of()) == SimdIsa.X86Ssse3
+        assert cpu_level_for(lx, flags.view_of()) == X64Level.Ssse3.level()
         let st = x86_cpu_init_state(cpu)
         assert st.sse42 && st.avx && st.f16c && st.fma && !st.avx2 && st.pclmul
     }
     for cpu in ["amdfam10", "athlon64-sse3", "barcelona", "k8-sse3", "nocona", "opteron-sse3"] {
         let flags: Vec<str> = ["-march=$cpu"]
-        assert x86_cpu_tier(cpu) == 0u8 && simd_isa_for(lx, flags.view_of()) == SimdIsa.Generic
+        assert x86_cpu_tier(cpu) == 0u8 && cpu_level_for(lx, flags.view_of()) == BASELINE_LEVEL
         let st = x86_cpu_init_state(cpu)
         assert st.sse2 && st.sse3 && !st.ssse3 && !st.pclmul
     }
     for cpu in ["x86-64", "athlon-fx", "athlon64", "k8", "opteron"] {
         let flags: Vec<str> = ["-march=$cpu"]
-        assert x86_cpu_tier(cpu) == 0u8 && simd_isa_for(lx, flags.view_of()) == SimdIsa.Generic
+        assert x86_cpu_tier(cpu) == 0u8 && cpu_level_for(lx, flags.view_of()) == BASELINE_LEVEL
         let st = x86_cpu_init_state(cpu)
         assert st.sse2 && !st.sse3 && !st.ssse3 && !st.pclmul
     }
 
-    // +soft-float drops SimdIsa to Generic; +nosoft-float is ignored (never clears soft_float),
+    // +soft-float drops CpuLevel to Generic; +nosoft-float is ignored (never clears soft_float),
     // while -soft-float clears it and +nopclmul remains conservatively fail-closed.
     let sf_v3: Vec<str> = [
         "-march=x86-64-v3", "-Xclang", "-target-feature", "-Xclang", "+soft-float",
     ]
     let sf_v4: Vec<str> = ["-march=x86-64-v4", "-target-feature", "+soft-float,+nosoft-float"]
     let sf_off: Vec<str> = ["-march=x86-64-v3", "-target-feature", "+soft-float,-soft-float"]
-    assert simd_isa_for(lx, sf_v3.view_of()) == SimdIsa.Generic
-    assert simd_isa_for(lx, sf_v4.view_of()) == SimdIsa.Generic
-    assert simd_isa_for(lx, sf_off.view_of()) == SimdIsa.X86Avx2
+    assert cpu_level_for(lx, sf_v3.view_of()) == BASELINE_LEVEL
+    assert cpu_level_for(lx, sf_v4.view_of()) == BASELINE_LEVEL
+    assert cpu_level_for(lx, sf_off.view_of()) == X64Level.Avx2.level()
     let hw_nosf = TargetCpuAttrs { cpu: "haswell", features: "+soft-float,+nosoft-float" }
     let hw_clr = TargetCpuAttrs { cpu: "haswell", features: "+soft-float,-soft-float" }
-    assert !target_has_pclmul(lx, hw_nosf)
-    assert clmul_u64_mode(lx, .X86Avx2, hw_nosf) is .Software
-    assert target_has_pclmul(lx, hw_clr)
-    assert !target_has_pclmul(lx, TargetCpuAttrs { cpu: "haswell", features: "+nopclmul" })
+    assert !x64_has_pclmul(hw_nosf)
+    assert clmul_lowering(lx, X64Level.Avx2.level(), hw_nosf) == "software"
+    assert x64_has_pclmul(hw_clr)
+    assert !x64_has_pclmul(TargetCpuAttrs { cpu: "haswell", features: "+nopclmul" })
     let cpu_nosf = TargetCpuAttrs { cpu: "haswell+soft-float+nosoft-float", features: "" }
     assert !eval_x86_crypto(cpu_nosf).clmul
 
@@ -4534,7 +4538,7 @@ test "x86 simd_target matches LLVM 23 CPU names, soft-float, +nosoft-float, and 
     assert parse_strict_attr_features("+avx2,+pclmul") is .Some(two) && two.len() == 2u64
     for bad in [",", ",,", ",+pclmul", "+pclmul,", "+avx2,,+pclmul"] {
         assert parse_strict_attr_features(bad) is .None
-        assert !target_has_pclmul(lx, TargetCpuAttrs { cpu: "haswell", features: bad.clone() })
+        assert !x64_has_pclmul(TargetCpuAttrs { cpu: "haswell", features: bad.clone() })
     }
 }
 
@@ -4589,35 +4593,33 @@ test "x86-64 +soft-float disables AVX-512 VNNI/VBMI2, cpu_has mask, and all x86 
         let a = TargetCpuAttrs { cpu: "znver4", features: f.clone() }
         for t in [lx, win, mac] {
             for w in [16u64, 32u64, 64u64] {
-                assert !target_has_avx512_vnni(t, a, w)
-                assert !target_has_avx512_vbmi2(t, a, w)
+                assert !x64_has_avx512_vnni(a, w)
+                assert !x64_has_avx512_vbmi2(a, w)
             }
-            let cs = target_crypto_state(t, a)
+            let cs = eval_x86_crypto(a)
             assert !cs.ssse3 && !cs.avx2 && !cs.aes && !cs.clmul && !cs.sha1 && !cs.sha256
         }
         for t in [lx, win] {
-            assert x86_cpu_has_mask_allowed(t, a, SimdIsa.X86Avx2) == 0u16
-            assert x86_cpu_has_mask_allowed(t, a, SimdIsa.X86Avx512Bw) == 0u16
-            assert x86_target_feature_effective(
-                t, a, SimdIsa.X86Avx2, TARGET_FEATURE_AVX512_V4,
-            ) == 0u16
+            assert askable_features(CpuBuild { target: t, level: X64Level.Avx2.level(), attrs: a }) == 0u16
+            assert askable_features(CpuBuild { target: t, level: X64Level.Avx512Bw.level(), attrs: a }) == 0u16
+            assert function_features(CpuBuild { target: t, level: X64Level.Avx2.level(), attrs: a }, TARGET_FEATURE_AVX512_V4) == 0u16
         }
     }
-    let cpu_sf = target_crypto_state(lx, TargetCpuAttrs { cpu: "znver4+soft-float", features: "" })
+    let cpu_sf = eval_x86_crypto(TargetCpuAttrs { cpu: "znver4+soft-float", features: "" })
     assert !cpu_sf.ssse3 && !cpu_sf.avx2 && !cpu_sf.aes
     assert !cpu_sf.clmul && !cpu_sf.sha1 && !cpu_sf.sha256
 
     // A later `-soft-float` clears `soft_float` and restores all queries.
     let clr = TargetCpuAttrs { cpu: "znver4", features: "+soft-float,-soft-float" }
     for w in [16u64, 32u64, 64u64] {
-        assert target_has_avx512_vnni(lx, clr, w)
-        assert target_has_avx512_vbmi2(lx, clr, w)
+        assert x64_has_avx512_vnni(clr, w)
+        assert x64_has_avx512_vbmi2(clr, w)
     }
-    let cs_clr = target_crypto_state(lx, clr)
+    let cs_clr = eval_x86_crypto(clr)
     assert cs_clr.ssse3 && cs_clr.avx2 && cs_clr.aes
     assert cs_clr.clmul && cs_clr.sha1 && cs_clr.sha256
-    assert x86_cpu_has_mask_allowed(lx, clr, SimdIsa.X86Avx2) == TARGET_FEATURE_ALL_MASK
-    assert x86_cpu_has_mask_allowed(win, clr, SimdIsa.X86Avx512Bw) == TARGET_FEATURE_ALL_MASK
+    assert askable_features(CpuBuild { target: lx, level: X64Level.Avx2.level(), attrs: clr }) == TARGET_FEATURE_ALL_MASK
+    assert askable_features(CpuBuild { target: win, level: X64Level.Avx512Bw.level(), attrs: clr }) == TARGET_FEATURE_ALL_MASK
 }
 
 priv fn simd_ir_has_aligned_line(ir: str, needle: str, align: u64) -> bool {
@@ -4684,10 +4686,10 @@ priv fn simd_host_compile_ir(
 }
 
 priv fn simd_host_emit_ir(
-    w: BirWire, isa: SimdIsa, cpu: str,
+    w: BirWire, isa: CpuLevel, cpu: str,
 ) -> str fails { std.Malformed, BodyGap } {
     let u = ir_probe_unit(w, [])?
-    u.simd_isa = isa
+    u.cpu_level = isa
     u.target_attrs = TargetCpuAttrs { cpu: cpu.clone(), features: "" }
     std.text.replace(emit_fn_unit(u)?, " = external hidden constant i8", " = internal constant i8 0")
 }
@@ -4712,11 +4714,11 @@ priv fn simd_host_push_cpu_guards(mut out: str) {
     out.push("#endif\n")
 }
 
-priv fn simd_host_modes(host: str) -> Option<Vec<(str, SimdIsa, str, str)>> {
+priv fn simd_host_modes(host: str) -> Option<Vec<(str, CpuLevel, str, str)>> {
     if host.starts_with("x86_64-") {
-        .Some([("x64", .Generic, "x86-64", ""), ("v3", .X86Avx2, "x86-64-v3", "-DREQUIRE_V3"), ("v4", .X86Avx512Bw, "x86-64-v4", "-DREQUIRE_V4")])
+        .Some([("x64", BASELINE_LEVEL, "x86-64", ""), ("v3", X64Level.Avx2.level(), "x86-64-v3", "-DREQUIRE_V3"), ("v4", X64Level.Avx512Bw.level(), "x86-64-v4", "-DREQUIRE_V4")])
     } else if host.starts_with("aarch64-") {
-        .Some([("sw", .Generic, "", ""), ("neon", .Neon, "", "")])
+        .Some([("sw", BASELINE_LEVEL, "", ""), ("neon", Arm64Level.Neon.level(), "", "")])
     } else {
         .None
     }
@@ -4842,15 +4844,15 @@ test "LaneOpKind.FromBitmask emits exact IR, stays pure and MmPred.Full, and exe
     let mm_cache = build_movemask_cache(mmfb_probe.module.functions[0].function)
     assert mm_flags_at(mm_cache.flags, 1).contains(MmPred.Full)
     for (triple, isa, sid, want) in [
-        ("aarch64-unknown-linux-gnu", SimdIsa.Neon, 0x97e1u64, "llvm.aarch64.neon.addp.v16i8"),
-        ("wasm32-unknown-unknown", .WasmSimd128, 0x97e2u64, "llvm.wasm.bitmask.v16i8"),
-        (x64.clone(), .X86Avx2, 0x97e3u64, "bitcast <16 x i1>"),
+        ("aarch64-unknown-linux-gnu", Arm64Level.Neon.level(), 0x97e1u64, "llvm.aarch64.neon.addp.v16i8"),
+        ("wasm32-unknown-unknown", Wasm32Level.Simd128.level(), 0x97e2u64, "llvm.wasm.bitmask.v16i8"),
+        (x64.clone(), X64Level.Avx2.level(), 0x97e3u64, "bitcast <16 x i1>"),
     ] {
         let u = ir_probe_unit(from_bitmask_wire(16, triple, sid, .MovemaskToFb), [])?
-        u.simd_isa = isa
+        u.cpu_level = isa
         let ir = emit_fn_unit(u)?
         assert ir.contains(want) && ir.contains("bitcast i16 ")
-        if !(isa is .WasmSimd128) { from_bitmask_assert_ret_abi_64(ir, fn_symbol(tsym(sid)), 16) }
+        if !(isa == Wasm32Level.Simd128.level()) { from_bitmask_assert_ret_abi_64(ir, fn_symbol(tsym(sid)), 16) }
     }
 
     provide { std.os.Libc } {
@@ -4860,10 +4862,10 @@ test "LaneOpKind.FromBitmask emits exact IR, stays pure and MmPred.Full, and exe
         defer { let _ = try { std.os.remove_all(dir)?; true } catch { std.os.Errno { .. } => false } }
 
         // Cross-target IR compilation across all 6 widths, plus 64-bit fastcc return ABI parity.
-        let targets: Vec<(str, str, str, SimdIsa, str)> = [
-            ("arm64_linux", "aarch64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", .Neon, ""),
-            ("arm64_mac", "aarch64-apple-darwin", "aarch64-apple-macosx15.0", .NeonCrypto, ""),
-            ("wasm_simd", "wasm32-unknown-unknown", "wasm32-unknown-unknown", .WasmSimd128, "-msimd128"),
+        let targets: Vec<(str, str, str, CpuLevel, str)> = [
+            ("arm64_linux", "aarch64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", Arm64Level.Neon.level(), ""),
+            ("arm64_mac", "aarch64-apple-darwin", "aarch64-apple-macosx15.0", Arm64Level.NeonCrypto.level(), ""),
+            ("wasm_simd", "wasm32-unknown-unknown", "wasm32-unknown-unknown", Wasm32Level.Simd128.level(), "-msimd128"),
         ]
         for (tag, unit_triple, clang_triple, isa, flag) in targets {
             let extra: Vec<str> = ["--target=$clang_triple"]
@@ -4871,9 +4873,9 @@ test "LaneOpKind.FromBitmask emits exact IR, stays pure and MmPred.Full, and exe
             for w in widths {
                 let sid = 0x9800u64 + w.to_u64()
                 let u = ir_probe_unit(from_bitmask_wire(w, unit_triple, sid, .Direct), [])?
-                u.simd_isa = isa
+                u.cpu_level = isa
                 let ir = emit_fn_unit(u)?
-                if !(isa is .WasmSimd128) {
+                if !(isa == Wasm32Level.Simd128.level()) {
                     from_bitmask_assert_ret_abi_64(ir, fn_symbol(tsym(sid)), w)
                 }
                 let _ = simd_host_compile_ir(cc, dir, "x_${tag}_${w}", extra, ir)?
@@ -5128,11 +5130,11 @@ test "LaneOpKind.Bitcast emits aligned IR, skips redundant same-type casts, stay
             ("u8x8_u64x1", .U8, 8, .U64, 1),
             ("u64x64_f64x64", .U64, 64, .F64, 64),
         ]
-        let targets: Vec<(str, str, str, SimdIsa, str)> = [
-            ("arm64_linux", "aarch64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", .Neon, ""),
-            ("arm64_mac", "aarch64-apple-darwin", "aarch64-apple-macosx15.0", .NeonCrypto, ""),
-            ("wasm_base", "wasm32-unknown-unknown", "wasm32-unknown-unknown", .Generic, ""),
-            ("wasm_simd", "wasm32-unknown-unknown", "wasm32-unknown-unknown", .WasmSimd128, "-msimd128"),
+        let targets: Vec<(str, str, str, CpuLevel, str)> = [
+            ("arm64_linux", "aarch64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", Arm64Level.Neon.level(), ""),
+            ("arm64_mac", "aarch64-apple-darwin", "aarch64-apple-macosx15.0", Arm64Level.NeonCrypto.level(), ""),
+            ("wasm_base", "wasm32-unknown-unknown", "wasm32-unknown-unknown", BASELINE_LEVEL, ""),
+            ("wasm_simd", "wasm32-unknown-unknown", "wasm32-unknown-unknown", Wasm32Level.Simd128.level(), "-msimd128"),
         ]
         for (ttag, unit_triple, clang_triple, isa, flag) in targets {
             let extra: Vec<str> = ["--target=$clang_triple"]
@@ -5141,7 +5143,7 @@ test "LaneOpKind.Bitcast emits aligned IR, skips redundant same-type casts, stay
                 let (ctag, ss, sw, ds, dw) = xcases[ci].clone()
                 let sid = 0x9e40u64 + ci
                 let u = ir_probe_unit(bitcast_wire(ss, sw, ds, dw, unit_triple, sid), [])?
-                u.simd_isa = isa
+                u.cpu_level = isa
                 let ir = emit_fn_unit(u)?
                 bitcast_assert_abi(ir, fn_symbol(tsym(sid)), ds, dw)
                 let _ = simd_host_compile_ir(cc, dir, "x_${ttag}_${ctag}", extra, ir)?

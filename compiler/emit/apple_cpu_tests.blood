@@ -26,8 +26,9 @@ priv fn apple_cpu_crypto_ir(
 ) -> str {
     let triple = target.triple()
     let a0 = compiler.unit_attrs_for(.Tables, target.llvm_target(), attrs)
-    let a2 = compiler.target_feature_attr_row("#2", "+sha2", attrs).text
-    let a3 = compiler.target_feature_attr_row("#3", "+aes", attrs).text
+    let cpu = compiler.CpuBuild { target: target.llvm_target(), attrs }
+    let a2 = compiler.target_feature_attr_row("#2", "+sha2", cpu).text
+    let a3 = compiler.target_feature_attr_row("#3", "+aes", cpu).text
     let s = "target triple = \"$triple\"\n"
     s.push("declare <16 x i8> @llvm.aarch64.crypto.aese(<16 x i8>, <16 x i8>) nounwind readnone\n")
     s.push("declare <16 x i8> @llvm.aarch64.crypto.aesmc(<16 x i8>) nounwind readnone\n")
@@ -91,7 +92,7 @@ test "Apple arm64 device slices default to apple-a7 while Mac-hosted slices keep
             let triple = t.triple()
             assert emit_cc_cpu_flag_for(triple, "") is .None
             let flags = cc_identity_flags(.Release, triple, "", mode)
-            assert compiler.simd_isa_for(t.llvm_target(), flags.view_of()) is .NeonCrypto
+            assert compiler.cpu_level_for(t.llvm_target(), flags.view_of()) == compiler.Arm64Level.NeonCrypto.level()
             let cc = CcIdentity { version: "clang", target: triple.clone(), flags }
             let opts = emit_llvm_options(cc)
             let attrs = emit_target_cpu_attrs(cc)
@@ -150,11 +151,11 @@ test "Apple arm64 device slices default to apple-a7 while Mac-hosted slices keep
         }
         let expl_gen = CcIdentity { version: "clang", target: triple.clone(), flags: ["-mcpu=generic"] }
         assert emit_target_cpu_attrs(expl_gen) == compiler.TargetCpuAttrs { cpu: "generic", features: "" }
-        assert compiler.simd_isa_for(lt, expl_gen.flags.view_of()) is .Neon
+        assert compiler.cpu_level_for(lt, expl_gen.flags.view_of()) == compiler.Arm64Level.Neon.level()
 
         let gro = CcIdentity { version: "clang", target: triple.clone(), flags: ["-mgeneral-regs-only"] }
         assert emit_target_cpu_attrs(gro) == compiler.TargetCpuAttrs { cpu: "apple-a7", features: "-fp-armv8,-neon" }
-        assert compiler.simd_isa_for(lt, gro.flags.view_of()) is .Generic
+        assert compiler.cpu_level_for(lt, gro.flags.view_of()) == compiler.Arm64Level.Baseline.level()
 
         let no_aes = CcIdentity {
             version: "clang",
@@ -162,7 +163,7 @@ test "Apple arm64 device slices default to apple-a7 while Mac-hosted slices keep
             flags: ["-Xclang", "-target-feature", "-Xclang", "-aes"],
         }
         assert emit_target_cpu_attrs(no_aes) == compiler.TargetCpuAttrs { cpu: "apple-a7", features: "-aes" }
-        assert compiler.simd_isa_for(lt, no_aes.flags.view_of()) is .Neon
+        assert compiler.cpu_level_for(lt, no_aes.flags.view_of()) == compiler.Arm64Level.Neon.level()
     }
 }
 

@@ -291,8 +291,8 @@ priv fn gep_probe_module(target: str) -> BirWire {
 
 priv fn gep_emit_def(w: BirWire, def: u32) -> str fails { Malformed, BodyGap } {
     let inp = fixture_unit_input(w, def, StepCount.Off, false)?
-    if target_is_wasm(match target_from_triple(w.target) { Option.Some(t) => t, Option.None => LlvmTarget.X86_64Linux }) {
-        inp.simd_isa = SimdIsa.WasmSimd128
+    if (target_profile(match target_from_triple(w.target) { Option.Some(t) => t, Option.None => LlvmTarget.X86_64Linux }).obj_format is .Wasm) {
+        inp.cpu_level = Wasm32Level.Simd128.level()
     }
     emit_fn_unit(inp)?
 }
@@ -805,7 +805,7 @@ test "Wasm32 PtrWidth.B32 emits Clang 16+ compatible getelementptr across slices
     assert_no_llvm19_gep_flags(crc32_ir)
 
     let sha_rows: Vec<EmitRow> = []
-    push_sha256_decls(.Wasm32Unknown, .WasmSimd128, TargetCpuAttrs {}, mut sha_rows)
+    push_sha256_decls(CpuBuild { target: .Wasm32Unknown, level: Wasm32Level.Simd128.level(), attrs: TargetCpuAttrs {} }, mut sha_rows)
     let saw_scalar = false
     let saw_v128 = false
     for r in sha_rows {

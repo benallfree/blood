@@ -271,7 +271,7 @@ test "emit_entry_blames, frozen table, and wave slim share blame symbols for spe
         })
     }
     let tbl = emit_build_frozen_table(
-        prog, [], Map.new<blood.Hash, blood.link.UnitId>(), .Generic,
+        prog, [], Map.new<blood.Hash, blood.link.UnitId>(), compiler.BASELINE_LEVEL,
         compiler.TargetCpuAttrs {}, efc_test_emitter()?, [], [], [], [], [], [],
         false, Set.new<blood.link.UnitId>(), true, mut cache,
     )?

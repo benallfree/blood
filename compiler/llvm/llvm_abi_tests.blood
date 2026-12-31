@@ -2404,30 +2404,30 @@ test "a ParamInout str wiped via AtomicAddr emits volatile memset directly on %a
 test "clang links and runs x64 fastcc records and coerced enums across native and LLVM objects" {
     let tri = xt_three_word_wire().module
     tri.functions = [tri.functions[0].clone()]
-    let caller = x64_lower(move tri, [0u32], [
+    let caller = native_image(tri, [0u32], [
         AsmSymbol { def: 0, symbol: "native_entry" },
         AsmSymbol { def: 1, symbol: "make3" },
         AsmSymbol { def: 2, symbol: "sum3" },
-    ], .None, .X86_64Linux)?
+    ], .X86_64Linux, .None)?
     let narrow = xt_fails8_wire().module
     narrow.enums[0].repr = BirRepr.Tag { tag: BirScalar.U8 }
-    let callee = x64_lower(move narrow, [1u32, 2u32], [
+    let callee = native_image(narrow, [1u32, 2u32], [
         AsmSymbol { def: 1, symbol: "native_make" },
         AsmSymbol { def: 2, symbol: "native_take" },
-    ], .None, .X86_64Linux)?
+    ], .X86_64Linux, .None)?
     let single = xt_fails8_wire().module
     // Put the sentinel after the enum so a 2-word carrier shifts it from RSI (Gp 1) to RDX (Gp 2).
     let p_s = single.functions[2].function.params[0].clone()
     let p_e = single.functions[2].function.params[1].clone()
     single.functions[2].function.params = [p_e, p_s]
-    let nc1 = NativeCode { on: .X86_64Linux, memo: abi_memo(single) }
+    let nc1 = NativeCode { on: .X86_64Linux, machine: linux_x64_machine(), memo: abi_memo(single) }
     let sig1 = nc1.fn_sig(single, single.functions[2].function)?
     let sig1_ok = sig1.args[0].lanes.len() == 1 && sig1.args[0].lanes[0] is .Gp(0)
         && sig1.args[1].lanes.len() == 1 && sig1.args[1].lanes[0] is .Gp(1)
-    let callee1 = x64_lower(move single, [1u32, 2u32], [
+    let callee1 = native_image(single, [1u32, 2u32], [
         AsmSymbol { def: 1, symbol: "native_make1" },
         AsmSymbol { def: 2, symbol: "native_take1" },
-    ], .None, .X86_64Linux)?
+    ], .X86_64Linux, .None)?
     let caller_obj = elf64_object(caller)?
     let callee_obj = elf64_object(callee)?
     let callee1_obj = elf64_object(callee1)?

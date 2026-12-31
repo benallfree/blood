@@ -1,4 +1,4 @@
-/// Tests for `target_has_bmi2`, `target_has_crc32c`, and LLVM lowering of `CompressBits`,
+/// Tests for `x64_has_bmi2`, `x64_has_crc32c`, and LLVM lowering of `CompressBits`,
 /// `ExpandBits`, and `Crc32cRawU64` (hardware intrinsics, deduplicated portable fallbacks,
 /// cross-target assembly, and host execution against a scalar reference).
 namespace compiler
@@ -43,79 +43,71 @@ priv fn bpc_emit(target: str, sym_id: u64, sc: BirScalar, op: BirBinOp, attrs: T
     emit_fn_unit(u)?
 }
 
-test "target_has_bmi2 and target_has_crc32c match verified LLVM 18/21/23 IR subtarget rules" {
-    let lx = LlvmTarget.X86_64Linux
-    let al = LlvmTarget.Aarch64Linux
-    let am = LlvmTarget.Aarch64MacOs
-    let wm = LlvmTarget.Wasm32Unknown
-
+test "x64_has_bmi2 and x64_has_crc32c match verified LLVM 18/21/23 IR subtarget rules" {
     // x86-64 BMI2
     for cpu in ["x86-64-v3", "x86-64-v4", "haswell", "bdver4", "knl", "knm", "gracemont", "znver1", "znver4"] {
-        assert target_has_bmi2(lx, TargetCpuAttrs { cpu: cpu.clone() })
+        assert x64_has_bmi2(TargetCpuAttrs { cpu: cpu.clone() })
     }
     for cpu in ["", "generic", "native", "x86-64", "x86-64-v2", "core2", "penryn", "nehalem", "ivybridge", "bdver3", "bogus"] {
-        assert !target_has_bmi2(lx, TargetCpuAttrs { cpu: cpu.clone() })
+        assert !x64_has_bmi2(TargetCpuAttrs { cpu: cpu.clone() })
     }
-    assert target_has_bmi2(lx, TargetCpuAttrs { cpu: "x86-64", features: "+bmi2" })
-    assert target_has_bmi2(lx, TargetCpuAttrs { cpu: "", features: "+bmi2" })
-    assert target_has_bmi2(lx, TargetCpuAttrs { cpu: "x86-64-v3", features: "-avx2" })
-    assert target_has_bmi2(lx, TargetCpuAttrs { cpu: "x86-64-v3", features: "-x87,-mmx,-sse" })
-    assert target_has_bmi2(lx, TargetCpuAttrs { cpu: "x86-64", features: "+bmi2,+soft-float" })
-    assert target_has_bmi2(lx, TargetCpuAttrs { cpu: "x86-64-v3", features: "-bmi2,+bmi2" })
-    assert !target_has_bmi2(lx, TargetCpuAttrs { cpu: "x86-64-v3", features: "-bmi2" })
-    assert !target_has_bmi2(lx, TargetCpuAttrs { cpu: "x86-64-v3", features: "+nobmi2" })
-    assert !target_has_bmi2(lx, TargetCpuAttrs { cpu: "x86-64-v3", features: "+bmi2,-bmi2" })
-    assert !target_has_bmi2(lx, TargetCpuAttrs { cpu: "x86-64", features: "+avx2" })
-    assert !target_has_bmi2(lx, TargetCpuAttrs { cpu: "x86-64-v3", features: "+avx2, +bmi2" })
-    assert !target_has_bmi2(lx, TargetCpuAttrs { cpu: "x86-64-v3+bmi2" })
-    assert !target_has_bmi2(al, TargetCpuAttrs { cpu: "apple-m1", features: "+bmi2" })
-    assert !target_has_bmi2(wm, TargetCpuAttrs { features: "+bmi2" })
+    assert x64_has_bmi2(TargetCpuAttrs { cpu: "x86-64", features: "+bmi2" })
+    assert x64_has_bmi2(TargetCpuAttrs { cpu: "", features: "+bmi2" })
+    assert x64_has_bmi2(TargetCpuAttrs { cpu: "x86-64-v3", features: "-avx2" })
+    assert x64_has_bmi2(TargetCpuAttrs { cpu: "x86-64-v3", features: "-x87,-mmx,-sse" })
+    assert x64_has_bmi2(TargetCpuAttrs { cpu: "x86-64", features: "+bmi2,+soft-float" })
+    assert x64_has_bmi2(TargetCpuAttrs { cpu: "x86-64-v3", features: "-bmi2,+bmi2" })
+    assert !x64_has_bmi2(TargetCpuAttrs { cpu: "x86-64-v3", features: "-bmi2" })
+    assert !x64_has_bmi2(TargetCpuAttrs { cpu: "x86-64-v3", features: "+nobmi2" })
+    assert !x64_has_bmi2(TargetCpuAttrs { cpu: "x86-64-v3", features: "+bmi2,-bmi2" })
+    assert !x64_has_bmi2(TargetCpuAttrs { cpu: "x86-64", features: "+avx2" })
+    assert !x64_has_bmi2(TargetCpuAttrs { cpu: "x86-64-v3", features: "+avx2, +bmi2" })
+    assert !x64_has_bmi2(TargetCpuAttrs { cpu: "x86-64-v3+bmi2" })
 
     // x86-64 CRC32 (independent of sse4.2 in LLVM IR SubtargetFeatures)
     for cpu in ["x86-64-v2", "x86-64-v3", "x86-64-v4", "nehalem", "silvermont", "btver2", "bdver1", "haswell", "znver4"] {
-        assert target_has_crc32c(lx, TargetCpuAttrs { cpu: cpu.clone() })
+        assert x64_has_crc32c(TargetCpuAttrs { cpu: cpu.clone() })
     }
     for cpu in ["", "generic", "native", "x86-64", "core2", "penryn", "atom", "bonnell", "btver1", "bogus"] {
-        assert !target_has_crc32c(lx, TargetCpuAttrs { cpu: cpu.clone() })
+        assert !x64_has_crc32c(TargetCpuAttrs { cpu: cpu.clone() })
     }
-    assert target_has_crc32c(lx, TargetCpuAttrs { cpu: "x86-64", features: "+crc32" })
-    assert target_has_crc32c(lx, TargetCpuAttrs { cpu: "x86-64", features: "+crc32,-sse4.2" })
-    assert target_has_crc32c(lx, TargetCpuAttrs { cpu: "x86-64", features: "+crc32,+soft-float" })
-    assert target_has_crc32c(lx, TargetCpuAttrs { cpu: "x86-64-v2", features: "-sse4.2" })
-    assert target_has_crc32c(lx, TargetCpuAttrs { cpu: "x86-64-v2", features: "-x87,-mmx,-sse" })
-    assert !target_has_crc32c(lx, TargetCpuAttrs { cpu: "x86-64", features: "+sse4.2" })
-    assert !target_has_crc32c(lx, TargetCpuAttrs { cpu: "x86-64", features: "+avx2" })
-    assert !target_has_crc32c(lx, TargetCpuAttrs { cpu: "x86-64-v2", features: "-crc32" })
-    assert !target_has_crc32c(lx, TargetCpuAttrs { cpu: "x86-64-v2", features: "-crc32,+sse4.2" })
-    assert !target_has_crc32c(lx, TargetCpuAttrs { cpu: "x86-64", features: "+sse4.2,-crc32" })
-    assert !target_has_crc32c(lx, TargetCpuAttrs { cpu: "x86-64-v2", features: "+crc32," })
+    assert x64_has_crc32c(TargetCpuAttrs { cpu: "x86-64", features: "+crc32" })
+    assert x64_has_crc32c(TargetCpuAttrs { cpu: "x86-64", features: "+crc32,-sse4.2" })
+    assert x64_has_crc32c(TargetCpuAttrs { cpu: "x86-64", features: "+crc32,+soft-float" })
+    assert x64_has_crc32c(TargetCpuAttrs { cpu: "x86-64-v2", features: "-sse4.2" })
+    assert x64_has_crc32c(TargetCpuAttrs { cpu: "x86-64-v2", features: "-x87,-mmx,-sse" })
+    assert !x64_has_crc32c(TargetCpuAttrs { cpu: "x86-64", features: "+sse4.2" })
+    assert !x64_has_crc32c(TargetCpuAttrs { cpu: "x86-64", features: "+avx2" })
+    assert !x64_has_crc32c(TargetCpuAttrs { cpu: "x86-64-v2", features: "-crc32" })
+    assert !x64_has_crc32c(TargetCpuAttrs { cpu: "x86-64-v2", features: "-crc32,+sse4.2" })
+    assert !x64_has_crc32c(TargetCpuAttrs { cpu: "x86-64", features: "+sse4.2,-crc32" })
+    assert !x64_has_crc32c(TargetCpuAttrs { cpu: "x86-64-v2", features: "+crc32," })
 
     // Driver flag forwarding
     assert x86_driver_feature_attrs(["-mbmi2", "-mno-crc32"]) == "+bmi2,-crc32"
     assert x86_driver_feature_attrs(["-mno-bmi2", "-mcrc32"]) == "-bmi2,+crc32"
 
     // AArch64 CRC32C (fails closed on empty cpu including Aarch64MacOs for libLLVM/llc safety)
-    assert !target_has_crc32c(al, TargetCpuAttrs {})
-    assert !target_has_crc32c(am, TargetCpuAttrs {})
-    assert !target_has_crc32c(al, TargetCpuAttrs { cpu: "generic", features: "+v8a" })
-    assert !target_has_crc32c(al, TargetCpuAttrs { cpu: "apple-a7" })
-    assert !target_has_crc32c(al, TargetCpuAttrs { cpu: "apple-m4" })
-    assert !target_has_crc32c(al, TargetCpuAttrs { cpu: "apple-m1+nocrc" })
-    assert target_has_crc32c(am, TargetCpuAttrs { cpu: "apple-m1" })
-    assert target_has_crc32c(al, TargetCpuAttrs { cpu: "apple-a10" })
-    assert target_has_crc32c(al, TargetCpuAttrs { cpu: "cortex-a53" })
-    assert target_has_crc32c(al, TargetCpuAttrs { cpu: "neoverse-n1" })
-    assert target_has_crc32c(al, TargetCpuAttrs { cpu: "grace" })
-    assert target_has_crc32c(al, TargetCpuAttrs { cpu: "generic", features: "+crc" })
-    assert target_has_crc32c(al, TargetCpuAttrs { cpu: "generic", features: "+v8.1a" })
-    assert target_has_crc32c(al, TargetCpuAttrs { cpu: "generic", features: "+v9.5a" })
-    assert !target_has_crc32c(al, TargetCpuAttrs { cpu: "generic", features: "+v9.6a" })
-    assert target_has_crc32c(al, TargetCpuAttrs { cpu: "generic", features: "+crc,-fp-armv8,-neon" })
-    assert target_has_crc32c(am, TargetCpuAttrs { cpu: "apple-m1", features: "-neon,-fp-armv8" })
-    assert !target_has_crc32c(am, TargetCpuAttrs { cpu: "apple-m1", features: "-crc" })
-    assert !target_has_crc32c(al, TargetCpuAttrs { cpu: "generic", features: "+v8.1a,+nocrc" })
-    assert target_has_crc32c(am, TargetCpuAttrs { cpu: "apple-m1", features: "-crc,+crc" })
-    assert !target_has_crc32c(wm, TargetCpuAttrs { features: "+crc" })
+    assert !arm64_has_crc32c(TargetCpuAttrs {})
+    assert !arm64_has_crc32c(TargetCpuAttrs {})
+    assert !arm64_has_crc32c(TargetCpuAttrs { cpu: "generic", features: "+v8a" })
+    assert !arm64_has_crc32c(TargetCpuAttrs { cpu: "apple-a7" })
+    assert !arm64_has_crc32c(TargetCpuAttrs { cpu: "apple-m4" })
+    assert !arm64_has_crc32c(TargetCpuAttrs { cpu: "apple-m1+nocrc" })
+    assert arm64_has_crc32c(TargetCpuAttrs { cpu: "apple-m1" })
+    assert arm64_has_crc32c(TargetCpuAttrs { cpu: "apple-a10" })
+    assert arm64_has_crc32c(TargetCpuAttrs { cpu: "cortex-a53" })
+    assert arm64_has_crc32c(TargetCpuAttrs { cpu: "neoverse-n1" })
+    assert arm64_has_crc32c(TargetCpuAttrs { cpu: "grace" })
+    assert arm64_has_crc32c(TargetCpuAttrs { cpu: "generic", features: "+crc" })
+    assert arm64_has_crc32c(TargetCpuAttrs { cpu: "generic", features: "+v8.1a" })
+    assert arm64_has_crc32c(TargetCpuAttrs { cpu: "generic", features: "+v9.5a" })
+    assert !arm64_has_crc32c(TargetCpuAttrs { cpu: "generic", features: "+v9.6a" })
+    assert arm64_has_crc32c(TargetCpuAttrs { cpu: "generic", features: "+crc,-fp-armv8,-neon" })
+    assert arm64_has_crc32c(TargetCpuAttrs { cpu: "apple-m1", features: "-neon,-fp-armv8" })
+    assert !arm64_has_crc32c(TargetCpuAttrs { cpu: "apple-m1", features: "-crc" })
+    assert !arm64_has_crc32c(TargetCpuAttrs { cpu: "generic", features: "+v8.1a,+nocrc" })
+    assert arm64_has_crc32c(TargetCpuAttrs { cpu: "apple-m1", features: "-crc,+crc" })
 }
 
 test "CompressBits, ExpandBits, and Crc32cRawU64 emit HW instructions or deduplicated pure fallbacks" {

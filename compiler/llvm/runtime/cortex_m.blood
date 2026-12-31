@@ -1,0 +1,258 @@
+/// Cortex-M start-up, heap and Arm EABI helpers over `compiler/llvm/runtime/freestanding.blood`.
+///
+/// Supplies what a hosted target gets from its loader and C library: the vector table, the reset
+/// handler that prepares RAM and calls `@main`, the fault handler, a fixed heap between two linker
+/// symbols, and the `__aeabi_*` functions LLVM calls on 32-bit Arm. The linker script in
+/// `compiler/drive_core/toolchain/bare_elf.blood` defines every `@__blood_*_start` / `_end` symbol.
+namespace compiler;
+
+/// Exceptions the core defines ahead of the peripheral interrupts, counting the initial stack
+/// pointer in entry 0.
+priv const CORTEX_M_CORE_VECTORS: u64 = 16
+
+/// Emit the self-contained bare-metal runtime IR (`rt.ll`) for the Cortex-M target `rt` names.
+pub fn cortex_m_rt_ir(rt: RtInput) -> str fails { BodyGap } {
+    if !(rt.mode is RtMode.Program) {
+        fail BodyGap { reason: "a bare-metal target builds a complete image, not a library" }
+    }
+    let .Some(spec) = target_from_name_or_triple(rt.target.trim()) else {
+        fail BodyGap { reason: "unknown bare-metal target ${rt.target}" }
+    }
+    let described: ChipDescription = match rt.chip {
+        .Some(found) => found.clone(),
+        .None => built_in_chip(spec) ?? fail BodyGap { reason: "no package describes the chip of ${rt.target}" },
+    }
+    let chip = described.chip
+    let code = chip.core.code()
+    let out = freestanding_rt_ir(rt, spec.llvm_target(), cortex_m_page_source())?
+    push_cortex_m_startup(mut out, chip, code)
+    push_register_access(mut out)
+    push_chip_init(mut out, match described.startup {
+        .Some(startup) => startup.clone(),
+        .None => ChipStartup { revision: ChipRevision { at: chip.flash_origin, blank: .None }, writes: [] },
+    })
+    push_aeabi_memory(mut out, code)
+    push_aeabi_shifts(mut out)
+    push_aeabi_division(mut out)
+    push_aeabi_f32_i64(mut out)
+    push_soft_float(mut out, if code.floats { .Hardware } else { .Software })
+    push_cortex_m_atomics(mut out, code)
+    let push_helpers = code.push_helpers
+    push_helpers(mut out)
+    out
+}
+
+/// A fixed heap: all RAM the linker leaves between `@__blood_heap_start` and `@__blood_heap_end`.
+/// Allocation past the end fails, so the program traps out of memory instead of overwriting RAM.
+priv fn cortex_m_page_source() -> FreestandingPageSource {
+    FreestandingPageSource {
+        intrinsics: [],
+        global_decls: "@__blood_heap_start = external hidden global i8\n@__blood_heap_end = external hidden global i8\n",
+        heap_base_sym: "@__blood_heap_start",
+        grow_to_blocks: [
+            ("entry", ["%lim = ptrtoint ptr @__blood_heap_end to i32", "%lim64 = zext i32 %lim to i64", "%ok = icmp ule i64 %end64, %lim64", "ret i1 %ok"]),
+        ],
+    }
+}
+
+/// The vector table and the code behind it. Every entry but the stack pointer and reset goes to
+/// `@__blood_halt`, so a fault or a trap (`udf`, which escalates to HardFault) stops the core with
+/// `@__blood_last_trap` intact for a debugger, or restarts the chip if the image asks for that.
+///
+/// Interrupts are masked before anything else and stay masked. A handler would run in the middle
+/// of the allocator and other code that expects to finish undisturbed, so programs wait for
+/// interrupts with `std.ffi.irq` instead.
+priv fn push_cortex_m_startup(mut out: str, chip: TargetChip, code: CortexMCode) {
+    for sym in [
+        "stack_top", "vectors_start", "data_load", "data_start", "data_end", "bss_start", "bss_end", "tls_base",
+    ] {
+        out.push("@__blood_$sym = external hidden global i32\n")
+    }
+    let entries = CORTEX_M_CORE_VECTORS + chip.irq_count.to_u64()
+    out.push("@__blood_vectors = hidden constant [$entries x ptr] [ptr @__blood_stack_top, ptr @__blood_reset")
+    for _ in 2..entries { out.push(", ptr @__blood_halt") }
+    // The core ignores the low bits of the table address: 512 covers up to 112 interrupts.
+    out.push("], section \".vectors\", align 512\n")
+    // What `main` returned, for a debugger: there is no caller to report it to.
+    out.push("@__blood_exit_status = hidden global i32 0, align 4\n")
+    // Nothing is set up when these run, so they are assembly with no prologue.
+    push_naked_asm(mut out, "void @__blood_reset()", "noreturn ", code.reset)
+    push_ir_fn(mut out, "define hidden void @__blood_start() noreturn #0", [
+        // VTOR: a bootloader may have started this image from an address other than 0.
+        ("entry", ["%vt = ptrtoint ptr @__blood_vectors_start to i32", "store volatile i32 %vt, ptr inttoptr (i32 -536810232 to ptr), align 4", "call void @__blood_chip_init()", "br label %copy"]),
+        ("copy", ["%d = phi ptr [ @__blood_data_start, %entry ], [ %dn, %copy_word ]", "%s = phi ptr [ @__blood_data_load, %entry ], [ %sn, %copy_word ]", "%cmore = icmp ult ptr %d, @__blood_data_end", "br i1 %cmore, label %copy_word, label %zero"]),
+        ("copy_word", ["%w = load i32, ptr %s, align 4", "store i32 %w, ptr %d, align 4", "%dn = getelementptr i8, ptr %d, i32 4", "%sn = getelementptr i8, ptr %s, i32 4", "br label %copy"]),
+        ("zero", ["%z = phi ptr [ @__blood_bss_start, %copy ], [ %zn, %zero_word ]", "%zmore = icmp ult ptr %z, @__blood_bss_end", "br i1 %zmore, label %zero_word, label %run"]),
+        ("zero_word", ["store i32 0, ptr %z, align 4", "%zn = getelementptr i8, ptr %z, i32 4", "br label %zero"]),
+        ("run", ["%rc = call i32 @main(i32 0, ptr null, ptr null)", "store volatile i32 %rc, ptr @__blood_exit_status, align 4", "br label %idle"]),
+        ("idle", ["call void asm sideeffect \"wfi\", \"\"()", "br label %idle"]),
+    ])
+    out.push("declare i32 @main(i32, ptr, ptr)\n")
+    // The linker script sets __blood_trap_reset to 0 or 1. 1 asks for a system reset through AIRCR.
+    push_naked_asm(mut out, "void @__blood_halt()", "noreturn ", code.halt)
+    // `std.ffi.irq.wait`. A masked interrupt still ends `wfi`.
+    push_ir_fn(mut out, "define hidden void @__blood_wait_for_interrupt() naked nounwind", [
+        ("entry", ["call void asm sideeffect \"dsb\\0Awfi\\0Abx lr\", \"\"()", "unreachable"]),
+    ])
+    // One thread, so one thread-local block. The function must preserve every register but r0.
+    push_naked_asm(mut out, "ptr @__aeabi_read_tp()", "", code.thread_pointer)
+}
+
+priv fn push_naked_asm(mut out: str, head: str, attrs: str, text: str) {
+    push_ir_fn(mut out, "define hidden $head naked ${attrs}nounwind", [
+        ("entry", ["call void asm sideeffect \"$text\", \"\"()", "unreachable"]),
+    ])
+}
+
+/// The Arm EABI memory helpers. LLVM lowers the `llvm.memcpy` family to these, including the calls
+/// inside the shared runtime's own `memcpy`, so they are written as loops over plain loads and
+/// stores. They use words at any address on a core that allows it, and only aligned words elsewhere.
+priv fn push_aeabi_memory(mut out: str, code: CortexMCode) {
+    let align: u64 = if code.unaligned_words { 1 } else { 4 }
+    let words = "%wn = and i32 %n, -4"
+    let copy_words: Vec<str> = if code.unaligned_words { [words.clone()] } else {
+        ["%da = ptrtoint ptr %d to i32", "%sa = ptrtoint ptr %s to i32", "%both = or i32 %da, %sa", "%off = and i32 %both, 3", "%even = icmp eq i32 %off, 0", "%whole = and i32 %n, -4", "%wn = select i1 %even, i32 %whole, i32 0"]
+    }
+    let fill_words: Vec<str> = if code.unaligned_words { [words] } else {
+        ["%da = ptrtoint ptr %d to i32", "%off = and i32 %da, 3", "%even = icmp eq i32 %off, 0", "%whole = and i32 %n, -4", "%wn = select i1 %even, i32 %whole, i32 0"]
+    }
+    copy_words.push("br label %words")
+    let fill: Vec<str> = ["%b = trunc i32 %c to i8", "%b32 = zext i8 %b to i32", "%w = mul i32 %b32, 16843009"]
+    fill.append_move(fill_words)
+    fill.push("br label %words")
+    push_ir_fn(mut out, "define hidden void @__aeabi_memcpy(ptr %d, ptr %s, i32 %n) #0", [
+        ("entry", copy_words),
+        ("words", ["%i = phi i32 [ 0, %entry ], [ %in, %word ]", "%wm = icmp ult i32 %i, %wn", "br i1 %wm, label %word, label %tail"]),
+        ("word", ["%wsp = getelementptr i8, ptr %s, i32 %i", "%wdp = getelementptr i8, ptr %d, i32 %i", "%w = load i32, ptr %wsp, align $align", "store i32 %w, ptr %wdp, align $align", "%in = add i32 %i, 4", "br label %words"]),
+        ("tail", ["%j = phi i32 [ %wn, %words ], [ %jn, %byte ]", "%bm = icmp ult i32 %j, %n", "br i1 %bm, label %byte, label %done"]),
+        ("byte", ["%bsp = getelementptr i8, ptr %s, i32 %j", "%bdp = getelementptr i8, ptr %d, i32 %j", "%b = load i8, ptr %bsp, align 1", "store i8 %b, ptr %bdp, align 1", "%jn = add i32 %j, 1", "br label %tail"]),
+        ("done", ["ret void"]),
+    ])
+    push_ir_fn(mut out, "define hidden void @__aeabi_memmove(ptr %d, ptr %s, i32 %n) #0", [
+        // Copying forward is safe unless `d` lands inside `[s, s + n)`.
+        ("entry", ["%da = ptrtoint ptr %d to i32", "%sa = ptrtoint ptr %s to i32", "%gap = sub i32 %da, %sa", "%fwd = icmp uge i32 %gap, %n", "br i1 %fwd, label %forward, label %back"]),
+        ("forward", ["tail call void @__aeabi_memcpy(ptr %d, ptr %s, i32 %n)", "ret void"]),
+        ("back", ["%i = phi i32 [ %n, %entry ], [ %in, %byte ]", "%z = icmp eq i32 %i, 0", "br i1 %z, label %done, label %byte"]),
+        ("byte", ["%in = sub i32 %i, 1", "%sp = getelementptr i8, ptr %s, i32 %in", "%dp = getelementptr i8, ptr %d, i32 %in", "%b = load i8, ptr %sp, align 1", "store i8 %b, ptr %dp, align 1", "br label %back"]),
+        ("done", ["ret void"]),
+    ])
+    // The EABI passes the length before the fill value, the reverse of C's `memset`.
+    push_ir_fn(mut out, "define hidden void @__aeabi_memset(ptr %d, i32 %n, i32 %c) #0", [
+        ("entry", fill),
+        ("words", ["%i = phi i32 [ 0, %entry ], [ %in, %word ]", "%wm = icmp ult i32 %i, %wn", "br i1 %wm, label %word, label %tail"]),
+        ("word", ["%wdp = getelementptr i8, ptr %d, i32 %i", "store i32 %w, ptr %wdp, align $align", "%in = add i32 %i, 4", "br label %words"]),
+        ("tail", ["%j = phi i32 [ %wn, %words ], [ %jn, %byte ]", "%bm = icmp ult i32 %j, %n", "br i1 %bm, label %byte, label %done"]),
+        ("byte", ["%bdp = getelementptr i8, ptr %d, i32 %j", "store i8 %b, ptr %bdp, align 1", "%jn = add i32 %j, 1", "br label %tail"]),
+        ("done", ["ret void"]),
+    ])
+    push_ir_fn(mut out, "define hidden void @__aeabi_memclr(ptr %d, i32 %n) #0", [
+        ("entry", ["tail call void @__aeabi_memset(ptr %d, i32 %n, i32 0)", "ret void"]),
+    ])
+    // The aligned variants promise more about their pointers and need nothing more from the code.
+    for width in ["4", "8"] {
+        out.push("@__aeabi_memcpy$width = hidden alias void (ptr, ptr, i32), ptr @__aeabi_memcpy\n")
+        out.push("@__aeabi_memmove$width = hidden alias void (ptr, ptr, i32), ptr @__aeabi_memmove\n")
+        out.push("@__aeabi_memset$width = hidden alias void (ptr, i32, i32), ptr @__aeabi_memset\n")
+        out.push("@__aeabi_memclr$width = hidden alias void (ptr, i32), ptr @__aeabi_memclr\n")
+    }
+}
+
+/// 64-bit shifts by 0 to 63, built from 32-bit operations so LLVM cannot turn one into a call to
+/// itself. LLVM calls these where it is optimizing for size.
+priv fn push_aeabi_shifts(mut out: str) {
+    let split: Vec<str> = ["%x0 = trunc i64 %x to i32", "%xs = lshr i64 %x, 32", "%x1 = trunc i64 %xs to i32", "%m = and i32 %n, 31", "%inv = xor i32 %m, 31", "%b = and i32 %n, 32", "%big = icmp ne i32 %b, 0"]
+    let join: Vec<str> = ["%lo64 = zext i32 %lo to i64", "%hi64 = zext i32 %hi to i64", "%hs = shl i64 %hi64, 32", "%r = or i64 %hs, %lo64", "ret i64 %r"]
+    let left: Vec<str> = split.clone()
+    left.append_move(["%far = shl i32 %x0, %m", "%near = shl i32 %x1, %m", "%c0 = lshr i32 %x0, 1", "%carry = lshr i32 %c0, %inv", "%mix = or i32 %near, %carry", "%hi = select i1 %big, i32 %far, i32 %mix", "%lo = select i1 %big, i32 0, i32 %far"])
+    left.append_move(join.clone())
+    push_ir_fn(mut out, "define hidden i64 @__aeabi_llsl(i64 %x, i32 %n) #0", [("entry", left)])
+    for (name, op) in [("__aeabi_llsr", "lshr"), ("__aeabi_lasr", "ashr")] {
+        let right: Vec<str> = split.clone()
+        let fill = if op == "ashr" { "%fill = ashr i32 %x1, 31" } else { "%fill = add i32 0, 0" }
+        right.append_move([fill, "%far = $op i32 %x1, %m", "%near = lshr i32 %x0, %m", "%c0 = shl i32 %x1, 1", "%carry = shl i32 %c0, %inv", "%mix = or i32 %near, %carry", "%lo = select i1 %big, i32 %far, i32 %mix", "%hi = select i1 %big, i32 %fill, i32 %far"])
+        right.append_move(join.clone())
+        push_ir_fn(mut out, "define hidden i64 @$name(i64 %x, i32 %n) #0", [("entry", right)])
+    }
+}
+
+/// Conversions between `f32` and 64-bit integers, through the 32-bit ones the FPU has. The Arm EABI
+/// passes their floats in integer registers even on a hard-float target (`arm_aapcscc`).
+priv fn push_aeabi_f32_i64(mut out: str) {
+    // Each step is exact: `f32` has 24 significant bits, and the scale factors are powers of two.
+    push_ir_fn(mut out, "define hidden arm_aapcscc i64 @__aeabi_f2ulz(float %x) #0", [
+        ("entry", ["%down = fmul float %x, 0x3DF0000000000000", "%hi = fptoui float %down to i32", "%hif = uitofp i32 %hi to float", "%up = fmul float %hif, 0x41F0000000000000", "%rest = fsub float %x, %up", "%lo = fptoui float %rest to i32", "%hi64 = zext i32 %hi to i64", "%hs = shl i64 %hi64, 32", "%lo64 = zext i32 %lo to i64", "%r = or i64 %hs, %lo64", "ret i64 %r"]),
+    ])
+    push_ir_fn(mut out, "define hidden arm_aapcscc i64 @__aeabi_f2lz(float %x) #0", [
+        ("entry", ["%neg = fcmp olt float %x, 0.0", "%nx = fneg float %x", "%ax = select i1 %neg, float %nx, float %x", "%u = call arm_aapcscc i64 @__aeabi_f2ulz(float %ax)", "%nu = sub i64 0, %u", "%r = select i1 %neg, i64 %nu, i64 %u", "ret i64 %r"]),
+    ])
+    // Round once: keep the top 32 bits, fold everything below them into the last bit, and let the
+    // FPU round that to 24 bits before scaling back.
+    push_ir_fn(mut out, "define hidden arm_aapcscc float @__aeabi_ul2f(i64 %x) #0", [
+        ("entry", ["%z = icmp eq i64 %x, 0", "br i1 %z, label %zero, label %scale"]),
+        ("zero", ["ret float 0.0"]),
+        ("scale", ["%lz = call i64 @llvm.ctlz.i64(i64 %x, i1 true)", "%n = shl i64 %x, %lz", "%ts = lshr i64 %n, 32", "%top = trunc i64 %ts to i32", "%low = trunc i64 %n to i32", "%lost = icmp ne i32 %low, 0", "%sticky = zext i1 %lost to i32", "%t = or i32 %top, %sticky", "%f = uitofp i32 %t to float", "%lz32 = trunc i64 %lz to i32", "%e = sub i32 159, %lz32", "%eb = shl i32 %e, 23", "%pow = bitcast i32 %eb to float", "%r = fmul float %f, %pow", "ret float %r"]),
+    ])
+    push_ir_fn(mut out, "define hidden arm_aapcscc float @__aeabi_l2f(i64 %x) #0", [
+        ("entry", ["%s = ashr i64 %x, 63", "%xx = xor i64 %x, %s", "%ax = sub i64 %xx, %s", "%f = call arm_aapcscc float @__aeabi_ul2f(i64 %ax)", "%nf = fneg float %f", "%neg = icmp slt i64 %x, 0", "%r = select i1 %neg, float %nf, float %f", "ret float %r"]),
+    ])
+}
+
+/// 64-bit division, which returns the quotient in `r0:r1` and the remainder in `r2:r3`, built from
+/// the chip's 32-bit `udiv`. Compiled code checks for a zero divisor before it divides.
+priv fn push_aeabi_division(mut out: str) {
+    ensure_rt_decl(mut out, "@llvm.ctlz.i32", "declare i32 @llvm.ctlz.i32(i32, i1)")
+    // One 16-bit quotient digit of `(%h:%next) / %d`, for `%d` with its top bit set and `%h < %d`:
+    // the estimate from `%d`'s top half is at most two too large (Knuth's algorithm D).
+    push_ir_fn(mut out, "define private i32 @__blood_udiv_digit(i32 %h, i32 %next, i32 %d) alwaysinline #0", [
+        ("entry", ["%d1 = lshr i32 %d, 16", "%d0 = and i32 %d, 65535", "%q = udiv i32 %h, %d1", "%qd = mul i32 %q, %d1", "%r = sub i32 %h, %qd", "%rs = shl i32 %r, 16", "%lim = or i32 %rs, %next", "%p = mul i32 %q, %d0", "%wide = icmp ugt i32 %q, 65535", "%over = icmp ugt i32 %p, %lim", "%bad = or i1 %wide, %over", "br i1 %bad, label %lower, label %done"]),
+        ("lower", ["%q1 = sub i32 %q, 1", "%r1 = add i32 %r, %d1", "%r1s = shl i32 %r1, 16", "%lim1 = or i32 %r1s, %next", "%p1 = mul i32 %q1, %d0", "%fits = icmp ult i32 %r1, 65536", "%wide1 = icmp ugt i32 %q1, 65535", "%over1 = icmp ugt i32 %p1, %lim1", "%bad1 = or i1 %wide1, %over1", "%again = and i1 %fits, %bad1", "%one = zext i1 %again to i32", "%q2 = sub i32 %q1, %one", "br label %done"]),
+        ("done", ["%f = phi i32 [ %q, %entry ], [ %q2, %lower ]", "ret i32 %f"]),
+    ])
+    // `(%h:%l) / %d` for `%h < %d`: the remainder in the high word and the quotient in the low one.
+    push_ir_fn(mut out, "define private i64 @__blood_udiv_64_32(i32 %h, i32 %l, i32 %d) #0", [
+        ("entry", ["%s = call i32 @llvm.ctlz.i32(i32 %d, i1 true)", "%dn = shl i32 %d, %s", "%h64 = zext i32 %h to i64", "%hs = shl i64 %h64, 32", "%l64 = zext i32 %l to i64", "%n = or i64 %hs, %l64", "%s64 = zext i32 %s to i64", "%u = shl i64 %n, %s64", "%uhs = lshr i64 %u, 32", "%uh = trunc i64 %uhs to i32", "%ul = trunc i64 %u to i32", "%u1 = lshr i32 %ul, 16", "%u0 = and i32 %ul, 65535", "%q1 = call i32 @__blood_udiv_digit(i32 %uh, i32 %u1, i32 %dn)", "%m1s = shl i32 %uh, 16", "%m1 = or i32 %m1s, %u1", "%p1 = mul i32 %q1, %dn", "%r1 = sub i32 %m1, %p1", "%q0 = call i32 @__blood_udiv_digit(i32 %r1, i32 %u0, i32 %dn)", "%m0s = shl i32 %r1, 16", "%m0 = or i32 %m0s, %u0", "%p0 = mul i32 %q0, %dn", "%r0 = sub i32 %m0, %p0", "%r = lshr i32 %r0, %s", "%qs = shl i32 %q1, 16", "%q = or i32 %qs, %q0", "%r64 = zext i32 %r to i64", "%rs = shl i64 %r64, 32", "%q64 = zext i32 %q to i64", "%f = or i64 %rs, %q64", "ret i64 %f"]),
+    ])
+    push_ir_fn(mut out, "define hidden { i64, i64 } @__aeabi_uldivmod(i64 %n, i64 %d) #0", [
+        ("entry", ["%nd = or i64 %n, %d", "%hi = lshr i64 %nd, 32", "%small = icmp eq i64 %hi, 0", "br i1 %small, label %narrow, label %wide"]),
+        ("narrow", ["%n32 = trunc i64 %n to i32", "%d32 = trunc i64 %d to i32", "%q32 = udiv i32 %n32, %d32", "%m32 = mul i32 %q32, %d32", "%r32 = sub i32 %n32, %m32", "%q64 = zext i32 %q32 to i64", "%r64 = zext i32 %r32 to i64", "br label %done"]),
+        ("wide", ["%nhs = lshr i64 %n, 32", "%nh = trunc i64 %nhs to i32", "%nl = trunc i64 %n to i32", "%dhs = lshr i64 %d, 32", "%dh = trunc i64 %dhs to i32", "%dl = trunc i64 %d to i32", "%short = icmp eq i32 %dh, 0", "br i1 %short, label %word, label %long"]),
+        // A one-word divisor: divide the high word, then carry its remainder into the low one.
+        ("word", ["%wq = udiv i32 %nh, %dl", "%wp = mul i32 %wq, %dl", "%wr = sub i32 %nh, %wp", "%wt = call i64 @__blood_udiv_64_32(i32 %wr, i32 %nl, i32 %dl)", "%wq64 = zext i32 %wq to i64", "%wqs = shl i64 %wq64, 32", "%wtl = and i64 %wt, 4294967295", "%wf = or i64 %wqs, %wtl", "%wrem = lshr i64 %wt, 32", "br label %done"]),
+        // A two-word divisor: estimate from its top 32 bits, make the estimate at most one too
+        // small, and correct it from the remainder.
+        ("long", ["%s = call i32 @llvm.ctlz.i32(i32 %dh, i1 true)", "%s64 = zext i32 %s to i64", "%dn = shl i64 %d, %s64", "%dts = lshr i64 %dn, 32", "%dt = trunc i64 %dts to i32", "%half = lshr i64 %n, 1", "%hhs = lshr i64 %half, 32", "%hh = trunc i64 %hhs to i32", "%hl = trunc i64 %half to i32", "%lt = call i64 @__blood_udiv_64_32(i32 %hh, i32 %hl, i32 %dt)", "%lq = and i64 %lt, 4294967295", "%lqs = shl i64 %lq, %s64", "%est = lshr i64 %lqs, 31", "%some = icmp ne i64 %est, 0", "%dec = zext i1 %some to i64", "%e = sub i64 %est, %dec", "%ep = mul i64 %e, %d", "%er = sub i64 %n, %ep", "%more = icmp uge i64 %er, %d", "%inc = zext i1 %more to i64", "%lf = add i64 %e, %inc", "%back = select i1 %more, i64 %d, i64 0", "%lrem = sub i64 %er, %back", "br label %done"]),
+        ("done", ["%fq = phi i64 [ %q64, %narrow ], [ %wf, %word ], [ %lf, %long ]", "%fr = phi i64 [ %r64, %narrow ], [ %wrem, %word ], [ %lrem, %long ]", "%p0 = insertvalue { i64, i64 } poison, i64 %fq, 0", "%p1 = insertvalue { i64, i64 } %p0, i64 %fr, 1", "ret { i64, i64 } %p1"]),
+    ])
+    push_ir_fn(mut out, "define hidden { i64, i64 } @__aeabi_ldivmod(i64 %n, i64 %d) #0", [
+        ("entry", ["%ns = ashr i64 %n, 63", "%ds = ashr i64 %d, 63", "%nx = xor i64 %n, %ns", "%na = sub i64 %nx, %ns", "%dx = xor i64 %d, %ds", "%da = sub i64 %dx, %ds", "%u = call { i64, i64 } @__aeabi_uldivmod(i64 %na, i64 %da)", "%uq = extractvalue { i64, i64 } %u, 0", "%ur = extractvalue { i64, i64 } %u, 1", "%qs = xor i64 %ns, %ds", "%qx = xor i64 %uq, %qs", "%q = sub i64 %qx, %qs", "%rx = xor i64 %ur, %ns", "%r = sub i64 %rx, %ns", "%p0 = insertvalue { i64, i64 } poison, i64 %q, 0", "%p1 = insertvalue { i64, i64 } %p0, i64 %r, 1", "ret { i64, i64 } %p1"]),
+    ])
+}
+
+/// Atomics of the sizes that the core has no instructions for. Each runs with interrupts masked: on
+/// one core that is enough, and it restores the caller's mask so it nests.
+priv fn push_cortex_m_atomics(mut out: str, code: CortexMCode) {
+    let enter = "%pm = call i32 asm sideeffect \"mrs $$0, primask\\0Acpsid i\", \"=r,~{memory}\"()"
+    let leave = "call void asm sideeffect \"msr primask, $$0\", \"r,~{memory}\"(i32 %pm)"
+    for size in code.atomic_calls {
+        let ty = "i${size * 8}"
+        // A result narrower than a register is widened with zeros.
+        let ret = if size < 4 { "zeroext $ty" } else { ty.clone() }
+        push_ir_fn(mut out, "define hidden $ret @__atomic_load_$size(ptr %p, i32 %o) #0", [
+            ("entry", [enter.clone(), "%v = load $ty, ptr %p, align $size", leave.clone(), "ret $ty %v"]),
+        ])
+        push_ir_fn(mut out, "define hidden void @__atomic_store_$size(ptr %p, $ty %v, i32 %o) #0", [
+            ("entry", [enter.clone(), "store $ty %v, ptr %p, align $size", leave.clone(), "ret void"]),
+        ])
+        push_ir_fn(mut out, "define hidden $ret @__atomic_exchange_$size(ptr %p, $ty %v, i32 %o) #0", [
+            ("entry", [enter.clone(), "%old = load $ty, ptr %p, align $size", "store $ty %v, ptr %p, align $size", leave.clone(), "ret $ty %old"]),
+        ])
+        for op in ["add", "sub", "and", "or", "xor"] {
+            push_ir_fn(mut out, "define hidden $ret @__atomic_fetch_${op}_$size(ptr %p, $ty %v, i32 %o) #0", [
+                ("entry", [enter.clone(), "%old = load $ty, ptr %p, align $size", "%new = $op $ty %old, %v", "store $ty %new, ptr %p, align $size", leave.clone(), "ret $ty %old"]),
+            ])
+        }
+        push_ir_fn(mut out, "define hidden zeroext i1 @__atomic_compare_exchange_$size(ptr %p, ptr %e, $ty %v, i32 %so, i32 %fo) #0", [
+            ("entry", [enter.clone(), "%old = load $ty, ptr %p, align $size", "%want = load $ty, ptr %e, align $size", "%eq = icmp eq $ty %old, %want", "%new = select i1 %eq, $ty %v, $ty %old", "store $ty %new, ptr %p, align $size", "store $ty %old, ptr %e, align $size", leave.clone(), "ret i1 %eq"]),
+        ])
+    }
+}

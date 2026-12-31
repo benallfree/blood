@@ -433,6 +433,11 @@ pub fn unit_spin_loop_hint_def(callees: Vec<UnitCallee>) -> Option<u32> {
     unit_callee_def(callees, { name => unit_name_is_spin_loop_hint(name) })
 }
 
+/// The local callee `def`s in `callees` that [[compiler.unit_name_is_target_probe]] names.
+pub fn unit_target_probe_defs(callees: Vec<UnitCallee>) -> Vec<u32> {
+    [c.def for c in callees if unit_name_is_target_probe(c.syms.unit_name)]
+}
+
 /// Returns the local callee `def` matching `std.rt.frame_address` in `callees`, if present.
 priv fn unit_frame_address_def(callees: Vec<UnitCallee>) -> Option<u32> {
     unit_callee_def(callees, { name => unit_name_is_frame_address(name) })
@@ -503,12 +508,11 @@ priv fn emit_unit_leaves(
             .None
         }
         let is_spin = spin_hint_def is .Some(sd) && ldef == sd
-        let ldot = target_has_dotprod(target, cur_target_attrs)
         let lrun = FnEmit {
             ctx: FnCtx {
                 f: move lf, target, abi: labi, ownership: move lown, strings: move cur_strings,
                 recoverable_handles: input.recoverable_handles, never_static: lns,
-                simd_isa: input.simd_isa, simd_dotprod: ldot, rt_mode: input.rt_mode,
+                cpu_level: input.cpu_level, rt_mode: input.rt_mode,
                 target_attrs: move cur_target_attrs,
                 monotonic_contracts: input.monotonic_contracts,
                 with_cap_defs: with_cap_defs.clone(), spin_loop_hint: is_spin,

@@ -165,19 +165,19 @@ priv fn mask_consumer_wire(width: u32, consumer: MaskConsumer, sym_id: u64) -> B
 @derive(Copy)
 priv enum MaskDebug { Off, Located }
 
-priv fn emit_mask_unit(wire: BirWire, isa: SimdIsa, debug: MaskDebug) -> str fails { Malformed, BodyGap } {
+priv fn emit_mask_unit(wire: BirWire, isa: CpuLevel, debug: MaskDebug) -> str fails { Malformed, BodyGap } {
     let u = fixture_unit_input(wire, 0, .Off, debug is .Located)?
-    u.simd_isa = isa
+    u.cpu_level = isa
     emit_fn_unit(u)?
 }
 
 /// Emits a `u8xW` `Movemask` unit (`m: [bool; W] -> u32/u64`) whose external empty-buffer sentinel
 /// is internalized so multiple standalone units can link into one C test executable, and appends
 /// same-module `noinline` callers that inline the emitted `fastcc` function before `bitreverse`.
-priv fn mask_exec_module(width: u32, isa: SimdIsa, sym_id: u64, suffix: str) -> str fails { Malformed, BodyGap } {
+priv fn mask_exec_module(width: u32, isa: CpuLevel, sym_id: u64, suffix: str) -> str fails { Malformed, BodyGap } {
     let wire = mask_return_wire(width, X86_LINUX_TRIPLE, sym_id)
     let u = ir_probe_unit(wire, [])?
-    u.simd_isa = isa
+    u.cpu_level = isa
     let ir = std.text.replace(emit_fn_unit(u)?, " = external hidden constant i8", " = internal constant i8 0")
     let sym = fn_symbol(tsym(sym_id))
     let body: str = std.text.replace(suffix, "__SYM__", sym)
@@ -285,18 +285,18 @@ test "x86-64 Movemask inserts a pure identity barrier only for escaping or non-s
     let barrier_i64 = "call i64 asm \"\", \"=r,0\"(i64 %lmm_raw_"
 
     // Every x86-64 width and ISA (including split 2x16 and 2x32 paths) guards a returned mask once.
-    let x86_cases: Vec<(u32, SimdIsa, str)> = [
-        (2, .X86Avx2, X86_LINUX_TRIPLE.clone()),
-        (4, .X86Avx2, X86_LINUX_TRIPLE.clone()),
-        (8, .X86Avx2, X86_LINUX_TRIPLE.clone()),
-        (16, .X86Avx2, X86_LINUX_TRIPLE.clone()),
-        (32, .X86Avx2, X86_LINUX_TRIPLE.clone()),
-        (32, .X86Ssse3, X86_LINUX_TRIPLE.clone()),
-        (32, .Generic, X86_LINUX_TRIPLE.clone()),
-        (64, .X86Avx2, X86_LINUX_TRIPLE.clone()),
-        (64, .X86Avx512Bw, X86_LINUX_TRIPLE.clone()),
-        (32, .X86Avx2, "x86_64-apple-darwin"),
-        (32, .X86Avx2, "x86_64-pc-windows-msvc"),
+    let x86_cases: Vec<(u32, CpuLevel, str)> = [
+        (2, X64Level.Avx2.level(), X86_LINUX_TRIPLE.clone()),
+        (4, X64Level.Avx2.level(), X86_LINUX_TRIPLE.clone()),
+        (8, X64Level.Avx2.level(), X86_LINUX_TRIPLE.clone()),
+        (16, X64Level.Avx2.level(), X86_LINUX_TRIPLE.clone()),
+        (32, X64Level.Avx2.level(), X86_LINUX_TRIPLE.clone()),
+        (32, X64Level.Ssse3.level(), X86_LINUX_TRIPLE.clone()),
+        (32, BASELINE_LEVEL, X86_LINUX_TRIPLE.clone()),
+        (64, X64Level.Avx2.level(), X86_LINUX_TRIPLE.clone()),
+        (64, X64Level.Avx512Bw.level(), X86_LINUX_TRIPLE.clone()),
+        (32, X64Level.Avx2.level(), "x86_64-apple-darwin"),
+        (32, X64Level.Avx2.level(), "x86_64-pc-windows-msvc"),
     ]
     for i in 0..x86_cases.len() {
         let (w, isa, triple) = x86_cases[i]
@@ -307,12 +307,12 @@ test "x86-64 Movemask inserts a pure identity barrier only for escaping or non-s
     }
 
     // Non-x86-64 targets never emit the barrier, including on the Generic fallback path.
-    let other_cases: Vec<(u32, SimdIsa, str)> = [
-        (32, .NeonCrypto, "aarch64-apple-darwin"),
-        (32, .Generic, "aarch64-apple-darwin"),
-        (32, .WasmSimd128, "wasm32-unknown-unknown"),
-        (32, .Generic, "wasm32-unknown-unknown"),
-        (4, .Generic, "wasm32-unknown-unknown"),
+    let other_cases: Vec<(u32, CpuLevel, str)> = [
+        (32, Arm64Level.NeonCrypto.level(), "aarch64-apple-darwin"),
+        (32, BASELINE_LEVEL, "aarch64-apple-darwin"),
+        (32, Wasm32Level.Simd128.level(), "wasm32-unknown-unknown"),
+        (32, BASELINE_LEVEL, "wasm32-unknown-unknown"),
+        (4, BASELINE_LEVEL, "wasm32-unknown-unknown"),
     ]
     for i in 0..other_cases.len() {
         let (w, isa, triple) = other_cases[i]
@@ -341,18 +341,18 @@ test "x86-64 Movemask inserts a pure identity barrier only for escaping or non-s
     ]
     for i in 0..consumer_cases.len() {
         let (w, consumer, want) = consumer_cases[i]
-        let ir = emit_mask_unit(mask_consumer_wire(w, consumer, 0x9740 + i), .X86Avx2, .Off)?
+        let ir = emit_mask_unit(mask_consumer_wire(w, consumer, 0x9740 + i), X64Level.Avx2.level(), .Off)?
         assert std.text.count(ir, barrier_i32) == want
     }
 
     // Debug-located emission keeps `SlotScan` barrier-free (value is unchanged) and attaches valid
     // debug metadata to a barriered `call ... asm`.
-    let ir_scan_dbg = emit_mask_unit(mask_consumer_wire(32, .SlotScan, 0x9760), .X86Avx2, .Located)?
+    let ir_scan_dbg = emit_mask_unit(mask_consumer_wire(32, .SlotScan, 0x9760), X64Level.Avx2.level(), .Located)?
     assert !ir_scan_dbg.contains("asm \"\"")
-    let ir_ret_dbg = emit_mask_unit(mask_return_wire(32, X86_LINUX_TRIPLE, 0x9761), .X86Avx2, .Located)?
+    let ir_ret_dbg = emit_mask_unit(mask_return_wire(32, X86_LINUX_TRIPLE, 0x9761), X64Level.Avx2.level(), .Located)?
     assert has_single_barrier_line(ir_ret_dbg, barrier_i32, .Located)
-    let ir_mac = emit_mask_unit(mask_return_wire(32, "x86_64-apple-darwin", 0x9762), .X86Avx2, .Off)?
-    let ir_win = emit_mask_unit(mask_return_wire(32, "x86_64-pc-windows-msvc", 0x9763), .X86Avx2, .Off)?
+    let ir_mac = emit_mask_unit(mask_return_wire(32, "x86_64-apple-darwin", 0x9762), X64Level.Avx2.level(), .Off)?
+    let ir_win = emit_mask_unit(mask_return_wire(32, "x86_64-pc-windows-msvc", 0x9763), X64Level.Avx2.level(), .Off)?
 
     provide { std.os.Libc } {
         let cc = ir_judge_cc()
@@ -391,11 +391,11 @@ test "x86-64 Movemask followed by bitreverse and bswap or per-byte bitreverse pr
     let s8 = "declare i16 @llvm.bitreverse.i16(i16)\ndeclare i16 @llvm.bswap.i16(i16)\ndefine zeroext i16 @pack2x8_rb(ptr %p) noinline nounwind {\n  %p1 = getelementptr i8, ptr %p, i64 8\n  %m0 = call fastcc i32 __SYM__(ptr readonly align 1 %p)\n  %m1 = call fastcc i32 __SYM__(ptr readonly align 1 %p1)\n  %hi = shl i32 %m1, 8\n  %or = or i32 %m0, %hi\n  %t = trunc i32 %or to i16\n  %r = call i16 @llvm.bitreverse.i16(i16 %t)\n  %s = call i16 @llvm.bswap.i16(i16 %r)\n  ret i16 %s\n}\n"
     let s4 = "declare i16 @llvm.bitreverse.i16(i16)\ndeclare i16 @llvm.bswap.i16(i16)\ndefine zeroext i16 @pack4x4_rb(ptr %p) noinline nounwind {\n  %p1 = getelementptr i8, ptr %p, i64 4\n  %p2 = getelementptr i8, ptr %p, i64 8\n  %p3 = getelementptr i8, ptr %p, i64 12\n  %m0 = call fastcc i32 __SYM__(ptr readonly align 1 %p)\n  %m1 = call fastcc i32 __SYM__(ptr readonly align 1 %p1)\n  %m2 = call fastcc i32 __SYM__(ptr readonly align 1 %p2)\n  %m3 = call fastcc i32 __SYM__(ptr readonly align 1 %p3)\n  %h1 = shl i32 %m1, 4\n  %h2 = shl i32 %m2, 8\n  %h3 = shl i32 %m3, 12\n  %o0 = or i32 %m0, %h1\n  %o1 = or i32 %h2, %h3\n  %or = or i32 %o0, %o1\n  %t = trunc i32 %or to i16\n  %r = call i16 @llvm.bitreverse.i16(i16 %t)\n  %s = call i16 @llvm.bswap.i16(i16 %r)\n  ret i16 %s\n}\n"
 
-    let modes: Vec<(str, SimdIsa, str, str, str)> = [
-        ("v2_o3", .X86Ssse3, "-O3", "-march=x86-64-v2", "-DNEED_V2"),
-        ("v3_o3", .X86Avx2, "-O3", "-march=x86-64-v3", "-DNEED_V3"),
-        ("v3_os", .X86Avx2, "-Os", "-march=x86-64-v3", "-DNEED_V3"),
-        ("v4_o3", .X86Avx512Bw, "-O3", "-march=x86-64-v4", "-DNEED_V4"),
+    let modes: Vec<(str, CpuLevel, str, str, str)> = [
+        ("v2_o3", X64Level.Ssse3.level(), "-O3", "-march=x86-64-v2", "-DNEED_V2"),
+        ("v3_o3", X64Level.Avx2.level(), "-O3", "-march=x86-64-v3", "-DNEED_V3"),
+        ("v3_os", X64Level.Avx2.level(), "-Os", "-march=x86-64-v3", "-DNEED_V3"),
+        ("v4_o3", X64Level.Avx512Bw.level(), "-O3", "-march=x86-64-v4", "-DNEED_V4"),
     ]
     provide { std.os.Libc } {
         let cc = ir_judge_cc()

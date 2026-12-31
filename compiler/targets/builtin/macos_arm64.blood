@@ -1,0 +1,62 @@
+/// macOS on arm64.
+namespace compiler;
+
+pub const TARGET_MACOS_ARM64: TargetDefinition = TargetDefinition {
+    target: .Aarch64MacOs,
+    name: .Some("macos-arm64"),
+    triple: "aarch64-apple-darwin",
+    cpu: CPU_ARM64,
+    system: SYSTEM_MACOS,
+    chip: .None,
+    c_abi: .Aapcs64, c_narrow_int_ext: .SignZeroExt, c_bool_ext: .ZeroExt,
+    c_callers_extend: true, stack_probe_attrs: STACK_PROBE_APPLE_ARM64_ATTRS,
+    c_ignores_record_align: false, c_packs_stack_args: true, trap_sites_point_to_owner: false,
+    clang_triple: .Some("arm64-apple-macosx15.0"), std_archive: true,
+    variadic_floats_in_gprs: false, objc_stret: false,
+    data_layout: "e-m:o-i64:64-i128:128-n32:64-S128",
+    cpu_flag: .Some("-mcpu=apple-m1"),
+    crash_layout: .Some(CrashTargetLayout {
+        sigbus: 10, sig_unblock: 2, sa_size: 16, sa_handler_off: 0, sa_flags_off: 12, sa_flags: DARWIN_SA_FLAGS,
+        st_size_off: 8, st_flags_off: 16, si_addr_off: 24, mc_ptr_off: .Some(48),
+        fp_off: 248, sp_off: 264, pc_off: 272, lr_off: .Some(256), ret_sub: 4, map_anon: 4096,
+        ss_disable: 4,
+    }),
+    setjmp: SETJMP_UNIX,
+    create_new_open_flags: .Some(DARWIN_CREATE_NEW | std.os.o_nofollow_for(false, .Aarch64)),
+}
+
+/// The system's own function touches each page of a large frame. It takes the size in `x9`.
+priv fn macos_arm64_reserve(mut c: NativeCode, n: u64) {
+    if n >= 4096 {
+        mov_imm64(mut c.code, .X9, n)
+        bl_sym(mut c.code, "___chkstk_darwin")
+    }
+    add_imm_any(mut c.code, .Sp, .Sp, -n.to_i32())
+}
+
+pub fn macos_arm64_machine() -> Machine {
+    let calls = CallRules { packs_stack_args: true, variadics_on_stack: true, ..ARM64_CALLS }
+    arm64_machine(move calls, MachineSystem { symbol_prefix: MACHO_FILES.symbol_prefix, reserve: macos_arm64_reserve, park: apple_native_park })
+}
+
+pub fn macos_arm64_hooks() -> TargetHooks {
+    let hooks = apple_hooks()
+    hooks.cpu.sha512 = arm64_sha512_always
+    hooks.machine = .Some(macos_arm64_machine)
+    hooks
+}
+
+/// The selected SDK and deployment target shape the library that holds the runtime.
+priv fn macos_arm64_dev_environment() -> Vec<str> {
+    ["BLOOD_CPU", "PATH", "DEVELOPER_DIR", "SDKROOT", "TOOLCHAINS", "MACOSX_DEPLOYMENT_TARGET", "LIBRARY_PATH", "BLOOD_DEV_CC", "BLOOD_DEV_PROVISION"]
+}
+
+/// Blood patches these programs in place and signs them itself.
+pub fn macos_arm64_dev_images() -> blood.emit.DevImages {
+    blood.emit.DevImages {
+        os: .MacOs, arch: .Aarch64, tests_by_default: true, resident: false, links_packages: true,
+        pins_linker: false, shared_runtime: false, data_references: false,
+        folder: "dev-arm64", runtime_folder: "dev-provider",
+        environment: macos_arm64_dev_environment, tools_link: "/var/db/xcode_select_link",
+    }
+}

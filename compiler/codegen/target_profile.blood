@@ -1,14 +1,15 @@
-/// Single source of truth for Blood's eighteen machine profiles.
+/// The keys and questions the compiler uses for a build target, and the parser for target names.
 ///
-/// `TargetSpec` closes Blood's twenty supported targets, and `TargetSpec.profile` projects every
-/// `TargetProfile` using pure `Copy` enum fields (zero `str` fields, zero heap allocation).
-/// `TARGET_PROFILES` lists the eighteen machine profiles in canonical order; both `compiler` and
+/// What is true of each target is in its [[TargetDefinition]] under `compiler/targets/`.
+/// `TargetSpec` closes Blood's twenty-seven supported targets, and `TargetSpec.profile` projects the
+/// facts that are compared, hashed and stored (zero `str` fields, zero heap allocation).
+/// `TARGET_PROFILES` lists the twenty-five machine profiles in canonical order; both `compiler` and
 /// `blood.drive_core` project from here instead of repeating OS or triple switches.
 ///
 /// The ten Apple arm64 destinations (macOS, iOS, Mac Catalyst, tvOS, visionOS and watchOS, each
 /// device and simulator) are rows of the same table. They keep the existing `CAbi.Aapcs64` Darwin
 /// profile, 64-bit pointers and Mach-O layout; only their `TargetOsKind`, canonical triple and SDK
-/// differ. `AppleSdk` states each xcrun SDK once, and `apple_os_runs_on_mac` separates the device
+/// differ. `AppleSdk` states each xcrun SDK once, and [[TargetSystem.runs_on_mac]] separates the device
 /// slices from the ones that run on an Apple Silicon Mac.
 namespace compiler;
 
@@ -49,51 +50,11 @@ pub fn AppleSdk.name(s: AppleSdk) -> str { apple_sdk_info(s).0 }
 /// The environment variable that overrides `s`'s SDK path (`BLOOD_IOS_SDK`, ...).
 pub fn AppleSdk.env_override(s: AppleSdk) -> str { apple_sdk_info(s).1 }
 
-/// The SDK `os` builds against, or `None` for Linux, Android, Windows and WebAssembly.
-@budget(max_heap_allocs: 0)
-pub fn compiler.apple_sdk(os: TargetOsKind) -> Option<AppleSdk> {
-    match os {
-        TargetOsKind.MacOs => .Some(AppleSdk.MacOsx),
-        TargetOsKind.Ios => .Some(AppleSdk.IphoneOs),
-        TargetOsKind.IosSimulator => .Some(AppleSdk.IphoneSimulator),
-        TargetOsKind.MacCatalyst => .Some(AppleSdk.MacCatalyst),
-        TargetOsKind.Tvos => .Some(AppleSdk.AppleTvOs),
-        TargetOsKind.TvosSimulator => .Some(AppleSdk.AppleTvSimulator),
-        TargetOsKind.VisionOs => .Some(AppleSdk.Xros),
-        TargetOsKind.VisionOsSimulator => .Some(AppleSdk.XrSimulator),
-        TargetOsKind.WatchOs => .Some(AppleSdk.WatchOs),
-        TargetOsKind.WatchOsSimulator => .Some(AppleSdk.WatchSimulator),
-        TargetOsKind.Linux | TargetOsKind.Android | TargetOsKind.Windows | TargetOsKind.Wasi | TargetOsKind.Unknown => .None,
-    }
-}
-
-/// Whether `os` is an Apple app destination: every Apple OS except macOS. Those build a static
-/// archive the app links and signs, never an executable, dylib or hot-reload image.
-@budget(max_heap_allocs: 0)
-pub fn compiler.apple_os_is_app(os: TargetOsKind) -> bool {
-    apple_sdk(os) is .Some && !(os is TargetOsKind.MacOs)
-}
-
-/// Whether `os` runs on an Apple Silicon Mac (macOS, Mac Catalyst or a simulator) rather than an
-/// Apple device, so its objects may take the host's CPU floor.
-@budget(max_heap_allocs: 0)
-pub fn compiler.apple_os_runs_on_mac(os: TargetOsKind) -> bool {
-    match os {
-        TargetOsKind.MacOs | TargetOsKind.MacCatalyst | TargetOsKind.IosSimulator
-        | TargetOsKind.TvosSimulator | TargetOsKind.VisionOsSimulator | TargetOsKind.WatchOsSimulator => true,
-        TargetOsKind.Ios | TargetOsKind.Tvos | TargetOsKind.VisionOs | TargetOsKind.WatchOs
-        | TargetOsKind.Linux | TargetOsKind.Android | TargetOsKind.Windows | TargetOsKind.Wasi | TargetOsKind.Unknown => false,
-    }
-}
-
 /// The Darwin triple a clang `--target=` takes: macOS pins `macosx` and its 15.0 floor; every
 /// other Darwin destination spells its canonical triple, so no driver default chooses a slice.
 pub fn compiler.apple_link_triple(t: LlvmTarget) -> str {
-    match t {
-        LlvmTarget.Aarch64MacOs => "arm64-apple-macosx15.0",
-        LlvmTarget.X86_64MacOs => "x86_64-apple-macosx15.0",
-        _ => target_profile(t).triple(),
-    }
+    let on = target_definition(t)
+    on.clang_triple ?? on.triple
 }
 
 /// Minimum Darwin kernel major version matching macOS 15.0 (`llvm::Triple::getMacOSXVersion`:
@@ -175,13 +136,14 @@ priv fn apple_version_below_floor(specified: AppleVersion, floor: AppleVersion) 
 /// The deployment floor `t`'s canonical link triple states, for macOS and every Apple app
 /// destination (reading `apple_link_triple` so the macOS 15.0 floor is stated once).
 pub fn compiler.apple_triple_floor(t: LlvmTarget) -> Option<AppleVersion> {
-    if !target_profile(t).is_darwin() { return .None }
+    if target_system(t).apple_sdk is .None { return .None }
     let parts: Vec<str> = apple_link_triple(t).split("-")
     if parts.len() < 3 { return .None }
     triple_os_version(parts[2])
 }
 
-/// A native or WebAssembly build target: the canonical index into `TARGET_PROFILES`.
+/// A native, WebAssembly or microcontroller build target. Every one but the last three is a row of
+/// `TARGET_PROFILES`, in the same order.
 @derive(std.Eq, std.Ord, std.Hash, std.Show, bind.Pack, Copy)
 pub enum LlvmTarget {
     Aarch64MacOs,
@@ -202,6 +164,18 @@ pub enum LlvmTarget {
     Aarch64Watchos,
     Aarch64WatchosSimulator,
     Aarch64Android,
+    Nrf52805,
+    Nrf52810,
+    Nrf52811,
+    Nrf52820,
+    Nrf52832,
+    Nrf52833,
+    Nrf52840,
+    /// A [[ChipCore]] whose chip a package describes. Not in `TARGET_PROFILES`, because none builds an
+    /// image without that package.
+    CortexM4,
+    CortexM4F,
+    CortexM0Plus,
 }
 
 /// The instruction set a target's emitted code runs on.
@@ -210,14 +184,20 @@ pub enum TargetArch {
     Aarch64,
     X86_64,
     Wasm32,
+    /// Armv7E-M Thumb-2, the Cortex-M4 instruction set.
+    Thumbv7em,
+    /// Armv6-M, the instruction set of the Cortex-M0 and Cortex-M0+.
+    Thumbv6m,
 }
 
-/// The canonical LLVM architecture token (`aarch64`, `x86_64`, `wasm32`).
+/// The canonical LLVM architecture token (`aarch64`, `x86_64`, `wasm32`, `thumbv7em`, `thumbv6m`).
 pub fn TargetArch.llvm_name(a: TargetArch) -> str {
     match a {
         TargetArch.Aarch64 => "aarch64",
         TargetArch.X86_64 => "x86_64",
         TargetArch.Wasm32 => "wasm32",
+        .Thumbv7em => "thumbv7em",
+        .Thumbv6m => "thumbv6m",
     }
 }
 
@@ -239,6 +219,8 @@ pub enum TargetOsKind {
     WatchOs,
     WatchOsSimulator,
     Android,
+    /// No operating system: the image starts from the chip's reset vector.
+    BareMetal,
 }
 
 /// The object and executable container format a target emits.
@@ -248,6 +230,9 @@ pub enum ObjFormat {
     Elf,
     Coff,
     Wasm,
+    /// A static ELF image a linker script places at fixed flash and RAM addresses. Its own variant
+    /// because every `Elf` decision (CRT files, PIE, dynamic linking, the C driver) assumes a loader.
+    BareElf,
 }
 
 /// How the linker deduplicates weak / inline glue definitions.
@@ -268,17 +253,6 @@ pub enum BlameSection {
     MachOText,
     DotBloodBlame,
     Omitted,
-}
-
-/// The C entry point returning the calling thread's `errno` address.
-@derive(std.Eq, std.Ord, std.Hash, std.Show, bind.Pack, Copy)
-pub enum ErrnoKind {
-    DarwinError,
-    GlibcLocation,
-    MsvcErrno,
-    BionicErrno,
-    WasiWeakLocation,
-    FreestandingStub,
 }
 
 /// Byte order of words in memory.
@@ -328,12 +302,11 @@ pub struct TargetProfile {
     obj_format: ObjFormat,
     weak_strategy: WeakStrategy,
     blame_section: BlameSection,
-    errno: ErrnoKind,
     endian: Endian,
 }
 
-/// All eighteen machine profiles in canonical order, projected from [[TargetSpec.profile]].
-pub const TARGET_PROFILES: [TargetProfile; 18] = [
+/// All twenty-five machine profiles in canonical order, projected from [[TargetSpec.profile]].
+pub const TARGET_PROFILES: [TargetProfile; 25] = [
     target_profile(.Aarch64MacOs), target_profile(.X86_64MacOs),
     target_profile(.X86_64Linux), target_profile(.Aarch64Linux),
     target_profile(.X86_64Windows), target_profile(.Aarch64Windows),
@@ -343,6 +316,10 @@ pub const TARGET_PROFILES: [TargetProfile; 18] = [
     target_profile(.Aarch64TvosSimulator), target_profile(.Aarch64Xros),
     target_profile(.Aarch64XrosSimulator), target_profile(.Aarch64Watchos),
     target_profile(.Aarch64WatchosSimulator), target_profile(.Aarch64Android),
+    target_profile(.Nrf52805), target_profile(.Nrf52810),
+    target_profile(.Nrf52811), target_profile(.Nrf52820),
+    target_profile(.Nrf52832), target_profile(.Nrf52833),
+    target_profile(.Nrf52840),
 ]
 
 /// The `TargetProfile` for `t`, projected via [[TargetSpec.profile]] with zero heap allocation.
@@ -351,78 +328,30 @@ pub fn compiler.target_profile(t: LlvmTarget) -> TargetProfile {
     TargetSpec.from_llvm(t).profile()
 }
 
-priv fn target_names(t: LlvmTarget) -> (str, str) {
-    match t {
-        LlvmTarget.Aarch64MacOs => ("macos-arm64", "aarch64-apple-darwin"),
-        LlvmTarget.X86_64MacOs => ("macos-x64", "x86_64-apple-darwin"),
-        LlvmTarget.X86_64Linux => ("linux-x64", "x86_64-unknown-linux-gnu"),
-        LlvmTarget.Aarch64Linux => ("linux-arm64", "aarch64-unknown-linux-gnu"),
-        LlvmTarget.X86_64Windows => ("windows-x64", "x86_64-pc-windows-msvc"),
-        LlvmTarget.Aarch64Windows => ("windows-arm64", "aarch64-pc-windows-msvc"),
-        LlvmTarget.Wasm32Unknown => ("wasm32-unknown", "wasm32-unknown-unknown"),
-        LlvmTarget.Wasm32Wasi => ("wasm32-wasi", "wasm32-wasip1"),
-        LlvmTarget.Aarch64Ios => ("ios-arm64", "arm64-apple-ios17.4"),
-        LlvmTarget.Aarch64IosSimulator => ("ios-sim-arm64", "arm64-apple-ios17.4-simulator"),
-        LlvmTarget.Aarch64MacCatalyst => ("maccatalyst-arm64", "arm64-apple-ios17.4-macabi"),
-        LlvmTarget.Aarch64Tvos => ("tvos-arm64", "arm64-apple-tvos17.4"),
-        LlvmTarget.Aarch64TvosSimulator => ("tvos-sim-arm64", "arm64-apple-tvos17.4-simulator"),
-        LlvmTarget.Aarch64Xros => ("visionos-arm64", "arm64-apple-xros1.1"),
-        LlvmTarget.Aarch64XrosSimulator => ("visionos-sim-arm64", "arm64-apple-xros1.1-simulator"),
-        LlvmTarget.Aarch64Watchos => ("watchos-arm64", "arm64-apple-watchos26.0"),
-        LlvmTarget.Aarch64WatchosSimulator =>
-            ("watchos-sim-arm64", "arm64-apple-watchos10.4-simulator"),
-        LlvmTarget.Aarch64Android => ("android-arm64", "aarch64-unknown-linux-android28"),
-    }
-}
-
 /// The short target spelling accepted by CLI flags (`macos-arm64`, `tvos-sim-arm64`, ...).
-pub fn TargetProfile.spelling(p: TargetProfile) -> str { target_names(p.target).0 }
+pub fn TargetProfile.spelling(p: TargetProfile) -> str { target_definition(p.target).name ?? "" }
 
 /// The canonical LLVM triple for this target (`aarch64-apple-darwin`, `arm64-apple-tvos17.4`, ...).
-pub fn TargetProfile.triple(p: TargetProfile) -> str { target_names(p.target).1 }
+pub fn TargetProfile.triple(p: TargetProfile) -> str { target_definition(p.target).triple }
 
-/// The default executable suffix (`".exe"`, `".wasm"`, or `""`).
-pub fn TargetProfile.exe_ext(p: TargetProfile) -> str {
-    match p.obj_format {
-        ObjFormat.Coff => ".exe",
-        ObjFormat.Wasm => ".wasm",
-        ObjFormat.MachO | ObjFormat.Elf => "",
-    }
-}
-
-/// The default shared library suffix (`".dylib"`, `".so"`, `".dll"`, or `".wasm"`).
-pub fn TargetProfile.dylib_ext(p: TargetProfile) -> str {
-    match p.obj_format {
-        ObjFormat.MachO => ".dylib",
-        ObjFormat.Elf => ".so",
-        ObjFormat.Coff => ".dll",
-        ObjFormat.Wasm => ".wasm",
-    }
-}
+/// The default executable suffix (`".exe"`, `".wasm"`, `".elf"`, or `""`).
+pub fn TargetProfile.exe_ext(p: TargetProfile) -> str { p.obj_format.files().program_ext }
 
 /// The test runner binary suffix (`".exe"`, `".wasm"`, or `".bin"`).
-pub fn TargetProfile.test_bin_ext(p: TargetProfile) -> str {
-    match p.obj_format {
-        ObjFormat.Coff => ".exe",
-        ObjFormat.Wasm => ".wasm",
-        ObjFormat.MachO | ObjFormat.Elf => ".bin",
-    }
-}
+pub fn TargetProfile.test_bin_ext(p: TargetProfile) -> str { p.obj_format.files().test_ext }
 
 /// The `std.os.Os` / `@target(os = ...)` tag bit index: `0` Linux (including Android), `1` Darwin
 /// (macOS and every Apple app destination), `2` Windows, `3` WASM. Android shares the Linux tag
 /// (matching Apple's app platforms sharing the Darwin tag), so no new `Os` variant or mask bit is
-/// introduced. The match names every `TargetOsKind`, so a new OS states its tag instead of
-/// inheriting Darwin's.
+/// introduced. Bare metal shares the WASM tag: both are single-threaded with no OS calls.
+/// Each system states its own in [[TargetSystem.std_os]].
 @budget(max_heap_allocs: 0)
 pub fn TargetProfile.os_tag(p: TargetProfile) -> u8 {
-    match p.os {
-        .Linux | .Android => 0,
-        .MacOs | .Ios | .IosSimulator | .MacCatalyst
-        | .Tvos | .TvosSimulator | .VisionOs | .VisionOsSimulator
-        | .WatchOs | .WatchOsSimulator => 1,
-        .Windows => 2,
-        .Wasi | .Unknown => 3,
+    match target_system(p.target).std_os {
+        .Linux => 0
+        .MacOs => 1
+        .Windows => 2
+        .Wasm => 3
     }
 }
 
@@ -431,35 +360,15 @@ pub fn TargetProfile.os_tag(p: TargetProfile) -> u8 {
 pub fn TargetProfile.is_darwin(p: TargetProfile) -> bool { p.os_tag() == 1u8 }
 
 /// Whether this target runs on Windows: Win32 and UCRT symbols, MSVC driver flags and system
-/// libraries. The container format is [[TargetProfile.is_coff]]'s question.
+/// libraries. `obj_format` has the container format.
 @budget(max_heap_allocs: 0)
-pub fn TargetProfile.is_windows(p: TargetProfile) -> bool { p.os is TargetOsKind.Windows }
-
-/// Whether this target emits COFF objects and PE images, whatever OS loads them: COMDAT,
-/// `/alternatename` linkage and `lld-link` syntax. Never implies Win32.
-pub fn TargetProfile.is_coff(p: TargetProfile) -> bool { p.obj_format is .Coff }
-
-/// Whether this target emits WebAssembly.
-@budget(max_heap_allocs: 0)
-pub fn TargetProfile.is_wasm(p: TargetProfile) -> bool { p.obj_format is ObjFormat.Wasm }
-
-/// Whether this target is freestanding (no host OS libc; emits the freestanding runtime unit).
-@budget(max_heap_allocs: 0)
-pub fn TargetProfile.is_freestanding(p: TargetProfile) -> bool {
-    match p.os {
-        TargetOsKind.Unknown => true,
-        TargetOsKind.MacOs | TargetOsKind.Linux | TargetOsKind.Windows | TargetOsKind.Wasi
-        | TargetOsKind.Ios | TargetOsKind.IosSimulator | TargetOsKind.MacCatalyst
-        | TargetOsKind.Tvos | TargetOsKind.TvosSimulator
-        | TargetOsKind.VisionOs | TargetOsKind.VisionOsSimulator
-        | TargetOsKind.WatchOs | TargetOsKind.WatchOsSimulator
-        | TargetOsKind.Android => false,
-    }
-}
+pub fn TargetProfile.is_windows(p: TargetProfile) -> bool { p.os is .Windows }
 
 /// Whether this target is an Apple app destination (everything Apple except macOS).
 @budget(max_heap_allocs: 0)
-pub fn TargetProfile.is_apple_app(p: TargetProfile) -> bool { apple_os_is_app(p.os) }
+pub fn TargetProfile.is_apple_app(p: TargetProfile) -> bool {
+    target_system(p.target).apple_sdk is .Some(sdk) && !(sdk is .MacOsx)
+}
 
 /// Whether this target is one of the ten Apple arm64 slices the archive writer supports.
 @budget(max_heap_allocs: 0)
@@ -471,25 +380,6 @@ pub fn TargetProfile.is_apple_arm64(p: TargetProfile) -> bool {
 @budget(max_heap_allocs: 0)
 pub fn compiler.target_is_arm64(t: LlvmTarget) -> bool { target_profile(t).arch is TargetArch.Aarch64 }
 
-/// Whether `t` is one of the ten Apple arm64 destinations.
-@budget(max_heap_allocs: 0)
-pub fn compiler.target_is_apple_arm64(t: LlvmTarget) -> bool { target_profile(t).is_apple_arm64() }
-
-/// Whether `t` runs on Windows (see [[TargetProfile.is_windows]]).
-@budget(max_heap_allocs: 0)
-pub fn compiler.target_is_windows(t: LlvmTarget) -> bool { target_profile(t).is_windows() }
-
-/// Whether `t` emits COFF objects (see [[TargetProfile.is_coff]]).
-pub fn compiler.target_is_coff(t: LlvmTarget) -> bool { target_profile(t).is_coff() }
-
-/// Whether `t` emits WebAssembly.
-@budget(max_heap_allocs: 0)
-pub fn compiler.target_is_wasm(t: LlvmTarget) -> bool { target_profile(t).is_wasm() }
-
-/// Whether `t` is freestanding (no host OS libc).
-@budget(max_heap_allocs: 0)
-pub fn compiler.target_is_freestanding(t: LlvmTarget) -> bool { target_profile(t).is_freestanding() }
-
 /// The blame metadata section spelling (empty when omitted on Windows and freestanding wasm32).
 pub fn TargetProfile.blame_section_name(p: TargetProfile) -> str {
     match p.blame_section {
@@ -497,21 +387,6 @@ pub fn TargetProfile.blame_section_name(p: TargetProfile) -> str {
         BlameSection.DotBloodBlame => ".blood_blame",
         BlameSection.Omitted => "",
     }
-}
-
-/// The C function name returning the calling thread's `errno` address for `kind`.
-priv fn errno_kind_name(kind: ErrnoKind) -> str {
-    match kind {
-        ErrnoKind.DarwinError => "__error",
-        ErrnoKind.MsvcErrno => "_errno",
-        .GlibcLocation | .WasiWeakLocation | .FreestandingStub => "__errno_location",
-        ErrnoKind.BionicErrno => "__errno",
-    }
-}
-
-/// The C function name returning the calling thread's `errno` address.
-pub fn TargetProfile.errno_fn_name(p: TargetProfile) -> str {
-    errno_kind_name(p.errno)
 }
 
 /// Whether glue definitions emit COMDAT sections.
@@ -527,7 +402,7 @@ pub fn TargetProfile.uses_comdat(p: TargetProfile) -> bool {
 priv enum SuffixEmpty { Allow, Require }
 /// The C environment / ABI family is independent of the LLVM machine layout: Linux has two (`Gnu` and `Musl`), and Android uses `Android` (Bionic).
 @derive(std.Eq, std.Ord, std.Hash, std.Show, bind.Pack, Copy)
-pub enum ParsedEnv { Darwin, Gnu, Msvc, Wasm, Musl, Android }
+pub enum ParsedEnv { Darwin, Gnu, Msvc, Wasm, Musl, Android, Eabi, Eabihf }
 
 /// 64-bit native CPU architectures shared by macOS, Linux, and Windows.
 @derive(std.Eq, std.Ord, std.Hash, std.Show, bind.Pack, Copy)
@@ -559,8 +434,14 @@ pub enum DarwinTarget { MacOs(NativeArch), App(AppleApp) }
 @derive(std.Eq, std.Ord, std.Hash, std.Show, bind.Pack, Copy)
 pub enum WasmEnv { Freestanding, WasiP1 }
 
+/// Nordic nRF52 microcontrollers. Each chip is its own target because its memory sizes and interrupts
+/// differ.
+@derive(std.Eq, std.Ord, std.Hash, std.Show, bind.Pack, Copy)
+pub enum Nrf52Chip { Nrf52805, Nrf52810, Nrf52811, Nrf52820, Nrf52832, Nrf52833, Nrf52840 }
+
 /// Closed, valid-by-construction compilation target.
-/// Exact cardinality: 2 macOS + 9 Apple app + 4 Linux + 2 Windows + 1 Android + 2 Wasm32 = 20.
+/// Exact cardinality: 2 macOS + 9 Apple app + 4 Linux + 2 Windows + 1 Android + 2 Wasm32
+/// + 7 nRF52 + 3 cores for chips from packages = 30.
 @derive(std.Eq, std.Ord, std.Show, bind.Pack, Copy)
 pub enum TargetSpec {
     Darwin(DarwinTarget),
@@ -568,11 +449,14 @@ pub enum TargetSpec {
     Windows(NativeArch),
     Android,
     Wasm32(WasmEnv),
+    Nrf52(Nrf52Chip),
+    /// A core whose chip a package describes ([[ChipDescription]]).
+    Chip(ChipCore),
 }
 
 impl std.Hash for TargetSpec {
     fn hash(s: TargetSpec) -> u64 {
-        // Hash the flat (llvm_target, env) pair so all 20 targets stay distinct.
+        // Hash the flat (llvm_target, env) pair so all 30 targets stay distinct.
         std.Hash.hash((s.llvm_target(), s.env()))
     }
 }
@@ -610,154 +494,42 @@ pub fn TargetSpec.from_llvm(t: LlvmTarget) -> TargetSpec {
         .Aarch64Watchos => TargetSpec.apple_app(.WatchOs(.Device)),
         .Aarch64WatchosSimulator => TargetSpec.apple_app(.WatchOs(.Simulator)),
         .Aarch64Android => .Android,
+        .Nrf52805 => .Nrf52(.Nrf52805),
+        .Nrf52810 => .Nrf52(.Nrf52810),
+        .Nrf52811 => .Nrf52(.Nrf52811),
+        .Nrf52820 => .Nrf52(.Nrf52820),
+        .Nrf52832 => .Nrf52(.Nrf52832),
+        .Nrf52833 => .Nrf52(.Nrf52833),
+        .Nrf52840 => .Nrf52(.Nrf52840),
+        .CortexM4 => .Chip(.CortexM4),
+        .CortexM4F => .Chip(.CortexM4F),
+        .CortexM0Plus => .Chip(.CortexM0Plus),
     }
 }
 
 /// The `LlvmTarget` machine-layout key for `s`.
-pub fn TargetSpec.llvm_target(s: TargetSpec) -> LlvmTarget {
-    match s {
-        .Darwin(.MacOs(.Aarch64)) => .Aarch64MacOs,
-        .Darwin(.MacOs(.X86_64)) => .X86_64MacOs,
-        .Darwin(.App(.Ios(.Device))) => .Aarch64Ios,
-        .Darwin(.App(.Ios(.Simulator))) => .Aarch64IosSimulator,
-        .Darwin(.App(.MacCatalyst)) => .Aarch64MacCatalyst,
-        .Darwin(.App(.Tvos(.Device))) => .Aarch64Tvos,
-        .Darwin(.App(.Tvos(.Simulator))) => .Aarch64TvosSimulator,
-        .Darwin(.App(.VisionOs(.Device))) => .Aarch64Xros,
-        .Darwin(.App(.VisionOs(.Simulator))) => .Aarch64XrosSimulator,
-        .Darwin(.App(.WatchOs(.Device))) => .Aarch64Watchos,
-        .Darwin(.App(.WatchOs(.Simulator))) => .Aarch64WatchosSimulator,
-        .Linux { arch: .X86_64, .. } => .X86_64Linux,
-        .Linux { arch: .Aarch64, .. } => .Aarch64Linux,
-        .Windows(.X86_64) => .X86_64Windows,
-        .Windows(.Aarch64) => .Aarch64Windows,
-        .Android => .Aarch64Android,
-        .Wasm32(.Freestanding) => .Wasm32Unknown,
-        .Wasm32(.WasiP1) => .Wasm32Wasi,
-    }
-}
+@budget(max_heap_allocs: 0)
+pub fn TargetSpec.llvm_target(s: TargetSpec) -> LlvmTarget { s.definition().target }
 
 /// The instruction set `s`'s emitted code runs on.
-pub fn TargetSpec.arch(s: TargetSpec) -> TargetArch {
-    match s {
-        .Darwin(.MacOs(a)) | .Linux { arch: a, .. } | .Windows(a) => match a {
-            .Aarch64 => .Aarch64,
-            .X86_64 => .X86_64,
-        },
-        .Darwin(.App) | .Android => .Aarch64,
-        .Wasm32 => .Wasm32,
-    }
-}
+pub fn TargetSpec.arch(s: TargetSpec) -> TargetArch { s.definition().cpu.arch }
 
 /// The object and executable container format `s` emits.
-pub fn TargetSpec.obj_format(s: TargetSpec) -> ObjFormat {
-    match s {
-        .Darwin => .MachO,
-        .Linux | .Android => .Elf,
-        .Windows => .Coff,
-        .Wasm32 => .Wasm,
-    }
-}
-
-/// The `errno` provider kind for `s`.
-priv fn TargetSpec.errno(s: TargetSpec) -> ErrnoKind {
-    match s {
-        .Darwin => .DarwinError,
-        .Linux => .GlibcLocation,
-        .Windows => .MsvcErrno,
-        .Android => .BionicErrno,
-        .Wasm32(.WasiP1) => .WasiWeakLocation,
-        .Wasm32(.Freestanding) => .FreestandingStub,
-    }
-}
+pub fn TargetSpec.obj_format(s: TargetSpec) -> ObjFormat { s.definition().system.obj_format }
 
 /// The C environment / ABI family `s` links against.
-pub fn TargetSpec.env(s: TargetSpec) -> ParsedEnv {
-    match s {
-        .Darwin => .Darwin,
-        .Linux { libc: .Gnu, .. } => .Gnu,
-        .Linux { libc: .Musl, .. } => .Musl,
-        .Windows => .Msvc,
-        .Android => .Android,
-        .Wasm32 => .Wasm,
-    }
-}
+pub fn TargetSpec.env(s: TargetSpec) -> ParsedEnv { s.definition().system.env }
 
 /// The default Clang CPU or baseline-feature flag for `s`, or `None` when the toolchain's
 /// generic baseline applies (Apple device slices and Android `arm64-v8a`).
-pub fn TargetSpec.default_cpu_flag(s: TargetSpec) -> Option<str> {
-    match s {
-        .Darwin(.MacOs(.X86_64)) | .Linux { arch: .X86_64, .. } | .Windows(.X86_64) =>
-            .Some("-march=x86-64-v3"),
-        .Darwin(.MacOs(.Aarch64)) => .Some("-mcpu=apple-m1"),
-        .Darwin(.App(app)) =>
-            if apple_os_runs_on_mac(apple_app_os(app)) { .Some("-mcpu=apple-m1") } else { .None },
-        .Linux { arch: .Aarch64, .. } => .Some("-march=armv8.2-a+dotprod+lse"),
-        .Windows(.Aarch64) => .Some("-march=armv8-a+lse+crypto"),
-        .Android => .None,
-        .Wasm32 => .Some("-msimd128"),
-    }
-}
-
-/// The `TargetOsKind` for an Apple app destination.
-priv fn apple_app_os(app: AppleApp) -> TargetOsKind {
-    match app {
-        .Ios(.Device) => .Ios,
-        .Ios(.Simulator) => .IosSimulator,
-        .MacCatalyst => .MacCatalyst,
-        .Tvos(.Device) => .Tvos,
-        .Tvos(.Simulator) => .TvosSimulator,
-        .VisionOs(.Device) => .VisionOs,
-        .VisionOs(.Simulator) => .VisionOsSimulator,
-        .WatchOs(.Device) => .WatchOs,
-        .WatchOs(.Simulator) => .WatchOsSimulator,
-    }
-}
+pub fn TargetSpec.default_cpu_flag(s: TargetSpec) -> Option<str> { s.definition().cpu_flag }
 
 /// The `TargetProfile` for `s`, projected directly with zero heap allocation.
-pub fn TargetSpec.profile(s: TargetSpec) -> TargetProfile {
-    let arch = s.arch()
-    let ptr_width: PtrWidth = match arch { .Aarch64 | .X86_64 => .B64, .Wasm32 => .B32 }
-    let (os, c_abi, c_narrow_int_ext, c_bool_ext, weak_strategy, blame_section): (
-        TargetOsKind, CAbi, CNarrowIntExt, CBoolExt, WeakStrategy, BlameSection,
-    ) = match s {
-        .Darwin(.MacOs(.Aarch64)) =>
-            (.MacOs, .Aapcs64, .SignZeroExt, .ZeroExt, .MachOWeak, .MachOText),
-        .Darwin(.MacOs(.X86_64)) =>
-            (.MacOs, .SysV64, .SignZeroExt, .ZeroExt, .MachOWeak, .MachOText),
-        .Darwin(.App(app)) =>
-            (apple_app_os(app), .Aapcs64, .SignZeroExt, .ZeroExt, .MachOWeak, .MachOText),
-        .Linux { arch: .X86_64, .. } =>
-            (.Linux, .SysV64, .SignZeroExt, .ZeroExt, .ElfComdat, .DotBloodBlame),
-        .Linux { arch: .Aarch64, .. } =>
-            (.Linux, .Aapcs64, .None, .None, .ElfComdat, .DotBloodBlame),
-        .Windows(.X86_64) =>
-            (.Windows, .Win64, .None, .ZeroExt, .CoffComdat, .Omitted),
-        .Windows(.Aarch64) =>
-            (.Windows, .Aapcs64, .None, .None, .CoffComdat, .Omitted),
-        .Android =>
-            (.Android, .Aapcs64, .None, .None, .ElfComdat, .DotBloodBlame),
-        .Wasm32(.Freestanding) =>
-            (.Unknown, .Wasm32, .SignZeroExt, .ZeroExt, .WasmWeak, .Omitted),
-        .Wasm32(.WasiP1) =>
-            (.Wasi, .Wasm32, .SignZeroExt, .ZeroExt, .WasmWeak, .DotBloodBlame),
-    }
-    TargetProfile {
-        target: s.llvm_target(), arch, os, ptr_width, c_abi, c_narrow_int_ext, c_bool_ext,
-        obj_format: s.obj_format(), weak_strategy, blame_section, errno: s.errno(),
-        endian: .Little,
-    }
-}
+@budget(max_heap_allocs: 0)
+pub fn TargetSpec.profile(s: TargetSpec) -> TargetProfile { s.definition().profile() }
 
 /// The canonical LLVM triple for `s`, preserving environment-specific spellings such as musl.
-pub fn TargetSpec.triple(s: TargetSpec) -> str {
-    match s {
-        .Linux { arch: .X86_64, libc: .Musl } => "x86_64-unknown-linux-musl",
-        .Linux { arch: .Aarch64, libc: .Musl } => "aarch64-unknown-linux-musl",
-        .Linux { libc: .Gnu, .. } | .Darwin | .Windows | .Android | .Wasm32 =>
-            target_names(s.llvm_target()).1,
-    }
-}
+pub fn TargetSpec.triple(s: TargetSpec) -> str { s.definition().triple }
 
 /// The vendor field of an LLVM triple. `Distro` is a Linux distribution's own vendor token as
 /// `clang -dumpmachine` prints it (`x86_64-redhat-linux-gnu`, `x86_64-alpine-linux-musl`,
@@ -790,6 +562,30 @@ priv fn triple_vendor_is_distro(part: str) -> bool {
     if triple_os_with_unknown(part) is .Some(_) { return false }
     if triple_env_named(part) is .Some(_) { return false }
     part != "simulator" && part != "macabi"
+}
+
+/// Whether a package may call a target `name`: a lowercase letter, then lowercase letters, digits or
+/// `_`, and no word a triple already gives a meaning. The name becomes a triple's vendor field.
+pub fn compiler.chip_name_ok(name: str) -> bool { name != "none" && triple_vendor_is_distro(name) }
+
+/// The vendor field and the core of the microcontroller triple `name`, or `None` for any other text.
+priv fn chip_triple(name: str) -> Option<(str, ChipCore)> {
+    let parts = name.split("-")
+    if parts.len() != 4 || parts[2] != "none" { return .None }
+    if parts[1] != "unknown" && !chip_name_ok(parts[1]) { return .None }
+    for row in CHIP_CORES {
+        if row.arch == parts[0] && row.env == parts[3] { return .Some((parts[1].clone(), row.core)) }
+    }
+    .None
+}
+
+/// The chip that `triple` names and only a package can describe, or `None` when the compiler has
+/// the target itself or the triple names no chip.
+pub fn compiler.packaged_chip_name(triple: str) -> Option<str> {
+    let text = triple.trim()
+    if triple_shortcut(text) is .Some(_) { return .None }
+    let .Some((name, _)) = chip_triple(text) else { return .None }
+    if name == "unknown" { .None } else { .Some(name) }
 }
 
 priv fn triple_arch_named(part: str) -> Option<TargetArch> {
@@ -842,7 +638,7 @@ priv fn triple_os_named(part: str) -> Option<TargetOsKind> {
 
 /// Whether `os` is one of Apple's ten arm64 destinations.
 priv fn triple_os_is_apple(os: TargetOsKind) -> bool {
-    os is TargetOsKind.MacOs || apple_os_is_app(os)
+    triple_default_env(os) is .Darwin
 }
 
 /// The simulator variant of a device OS token, or `None` for a token that has no simulator.
@@ -903,6 +699,7 @@ priv fn triple_default_env(os: TargetOsKind) -> ParsedEnv {
         .Android => .Android,
         .Windows => .Msvc,
         .Wasi | .Unknown => .Wasm,
+        .BareMetal => .Eabihf,
     }
 }
 
@@ -966,6 +763,7 @@ priv fn parse_triple_checked(name: str) -> Result<TargetSpec, AppleTripleRejecti
     if triple_shortcut(name) is .Some(value) {
         return .Ok(TargetSpec.from_llvm(value))
     }
+    if chip_triple(name) is .Some((_, core)) { return .Ok(.Chip(core)) }
     let parts: Vec<str> = name.split("-")
     let n: u64 = parts.len()
     if n < 2 || n > 4 { return .Err(.Unrecognized) }
@@ -1037,7 +835,7 @@ priv fn parse_triple_checked(name: str) -> Result<TargetSpec, AppleTripleRejecti
         os = TargetOsKind.Android
     }
     if vendor is ParsedVendor.Apple && !triple_os_is_apple(os) { return .Err(.Unrecognized) }
-    if apple_os_is_app(os) && !(vendor is ParsedVendor.Apple) { return .Err(.Unrecognized) }
+    if triple_os_is_apple(os) && !(os is .MacOs) && !(vendor is ParsedVendor.Apple) { return .Err(.Unrecognized) }
     if vendor is ParsedVendor.Pc && !(os is TargetOsKind.Windows || os is TargetOsKind.Linux) {
         return .Err(.Unrecognized)
     }
@@ -1052,7 +850,7 @@ priv fn parse_triple_checked(name: str) -> Result<TargetSpec, AppleTripleRejecti
             // An Apple triple may name its OS version. Explicit versions below the canonical floor
             // (including `darwin<N>` below `DARWIN_MIN_MAJOR`, since LLVM maps Darwin 24 to macOS
             // 15.0) are refused rather than silently raised; an omitted version takes the floor.
-            if p.is_darwin() {
+            if target_system(p.target).apple_sdk is .Some(_) {
                 match triple_os_version(os_part) {
                     .Some(specified) => {
                         if os_part.starts_with("darwin") {

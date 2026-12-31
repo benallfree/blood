@@ -530,7 +530,7 @@ priv fn ffi_vec_sink_native_ok(
     let syms: Vec<AsmSymbol> = []
     let entries: Vec<Label> = []
     let defs: Vec<u32> = []
-    let c = NativeCode { on, memo: abi_memo_at(m, PtrWidth.B64) }
+    let c = NativeCode { on, machine: machine_for_test(on), memo: abi_memo_at(m, PtrWidth.B64) }
     let frame = NativeFrame { homes: NativeHomes {}, indirect: [false] }
     let b = NativeBody { m, f, sites, frame, syms, entries, defs, dev: false }
     let cp = CParam.StructPtr { writable, nullable: false }
