@@ -342,7 +342,7 @@ priv fn native_plan_with_musl_headers(
     move plan: NativePlan,
     target: blood.drive_core.Target,
 ) -> NativePlan needs { std.os.Libc } fails { NativeFault } {
-    if plan.sources.len() == 0 || !target.is_musl() {
+    if plan.sources.len() == 0 || !target.toolchain().musl {
         return plan
     }
 

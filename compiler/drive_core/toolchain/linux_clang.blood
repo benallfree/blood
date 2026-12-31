@@ -66,8 +66,9 @@ priv fn clang_has_sanitizer_for_host(
 /// an earlier directory can shadow it with a different driver of the same name.
 priv fn linux_clang(path: str, target: Target, kind: LinkKind, sanitizer: compiler.Sanitizer) -> Option<str> needs { std.os.Libc } {
     let probe = sanitizer.requires_clang_link()
+    let preferred = target.toolchain().preferred_clang
     if !probe && !path.contains("rocm") && !path.contains("cuda") {
-        if target.is_wasm() && link_on_path_style(path, "clang-23", .Posix) is .Some(cc) { return .Some(cc) }
+        if preferred is .Some(want) && link_on_path_style(path, "clang-$want", .Posix) is .Some(cc) { return .Some(cc) }
         return newest_versioned_clang(path)
     }
     let dirs = split_path_list(path, .Posix)
@@ -81,7 +82,7 @@ priv fn linux_clang(path: str, target: Target, kind: LinkKind, sanitizer: compil
                 if entry.name != "clang" && (major < MIN_CLANG_MAJOR || entry.name != "clang-$major") { continue }
                 let cc = std.path.join(dir, entry.name)
                 // Match wasm-ld-23 before trying other versions in the same group.
-                if target.is_wasm() && major == 23 && host_tool_candidate_executable(cc, .Posix) { return .Some(cc) }
+                if preferred == .Some(major) && host_tool_candidate_executable(cc, .Posix) { return .Some(cc) }
                 candidates.push((major, cc))
             }
         }

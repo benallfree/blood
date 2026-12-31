@@ -69,6 +69,22 @@ pub fn TargetSpec.dev_images(s: TargetSpec) -> Option<blood.emit.DevImages> {
     }
 }
 
+/// Every CPU.
+pub const TARGET_ARCHES: [TargetArch; 4] = [.Aarch64, .X86_64, .Wasm32, .Thumbv7em]
+
+/// What outside tools call `a`.
+pub fn TargetArch.tools(a: TargetArch) -> CpuTools {
+    match a {
+        .Aarch64 => arm64_tools(),
+        .X86_64 => x64_tools(),
+        .Wasm32 => embedded_cpu_tools(move "wasm32", move "WebAssembly", 4u32),
+        .Thumbv7em => cortex_m4_tools(),
+    }
+}
+
+/// The CPU that `std.os` calls `cpu`.
+pub fn compiler.host_arch_of(cpu: std.os.CpuArch) -> TargetArch { match cpu { .Aarch64 => .Aarch64, .X86_64 => .X86_64 } }
+
 /// Every word that `@target_feature` takes. The CPUs with words share the bits of one number.
 pub const TARGET_FEATURE_WORDS: [TargetFeatureWord; 7] = X64_FEATURE_WORDS
 pub const TARGET_FEATURE_ALL_MASK: u16 = X64_FEATURE_BITS

@@ -10,7 +10,7 @@ pub const TARGET_WASM32_UNKNOWN: TargetDefinition = TargetDefinition {
     chip: .None,
     c_abi: .Wasm32, c_narrow_int_ext: .SignZeroExt, c_bool_ext: .ZeroExt,
     c_callers_extend: false, stack_probe_attrs: "",
-    c_ignores_record_align: false, c_packs_stack_args: false,
+    c_ignores_record_align: false, c_packs_stack_args: false, trap_sites_point_to_owner: false,
     clang_triple: .None, std_archive: false,
     variadic_floats_in_gprs: false, objc_stret: false,
     data_layout: "e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-i128:128-n32:64-S128-ni:1:10:20",

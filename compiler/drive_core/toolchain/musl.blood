@@ -266,21 +266,18 @@ priv fn musl_resolve_dir(clean: str) -> Option<str> needs { std.os.Libc } {
 
 /// Expected little-endian ELF64 `e_machine` for an ELF target, or `None` otherwise.
 priv fn target_elf_machine(t: Target) -> Option<u16> {
-    if !t.is_elf() { return .None }
-    match t.arch() {
-        .X86_64 => .Some(binfmt.EM_X86_64)
-        .Aarch64 => .Some(binfmt.EM_AARCH64)
-        .Wasm32 | .Thumbv7em => .None
-    }
+    if !(t.toolchain().linker is .Elf) { return .None }
+    t.arch().tools().elf_machine
 }
 
 priv fn musl_target_elf_machine(t: Target) -> Option<u16> {
-    if !t.is_musl() { return .None }
+    if !t.toolchain().musl { return .None }
     target_elf_machine(t)
 }
 
-priv fn musl_other_arch_name(arch: str) -> str {
-    if arch == "x86_64" { "aarch64" } else { "x86_64" }
+/// The names of the other CPUs that Blood builds Linux programs for.
+priv fn musl_other_arch_names(arch: str) -> Vec<str> {
+    [a.llvm_name() for a in compiler.TARGET_ARCHES if a.tools().elf_machine is .Some(_) && a.llvm_name() != arch]
 }
 
 /// Whether `hv` (already verified with [[has_elf_magic]]) starts with an ELF64 little-endian
@@ -404,9 +401,8 @@ priv fn musl_inspect_canon_lib_dir(
     want_machine: u16,
 ) -> MuslDirEvidence needs { std.os.Libc } {
     if musl_canon_path_conflicts_target(canon, base, arch, style) { return .Conflict }
-    let other_arch = musl_other_arch_name(arch)
-    if host_path_is_file(join_root_rel_for(canon, "ld-musl-$other_arch.so.1", style)) {
-        return .Conflict
+    for other_arch in musl_other_arch_names(arch) {
+        if host_path_is_file(join_root_rel_for(canon, "ld-musl-$other_arch.so.1", style)) { return .Conflict }
     }
     let has_any = false
     let has_loader = false

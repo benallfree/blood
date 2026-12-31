@@ -13,7 +13,8 @@ pub fn elf_toolchain() -> Toolchain {
         },
         split_cold_args: elf_split_cold_args, shared_sanitizer: true, keeps_relocations: true,
         prepare: elf_prepare, script: elf_script,
-        ..plain_toolchain()
+        pic_flag: true, hides_c_symbols: true, line_tables: true, profiles_asm: true,
+        ..plain_toolchain(.Elf)
     }
 }
 

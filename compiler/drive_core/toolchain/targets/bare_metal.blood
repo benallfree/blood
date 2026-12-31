@@ -5,8 +5,14 @@ pub fn bare_metal_toolchain() -> Toolchain {
     Toolchain {
         own_linker: .Some(bare_metal_own_linker), refuse: bare_metal_refuse, script: bare_metal_script,
         driver_args: bare_metal_driver_args, finish: bare_metal_finish,
-        ..plain_toolchain()
+        refuse_kind: bare_metal_refuse_kind,
+        ..plain_toolchain(.ScriptedElf)
     }
+}
+
+priv fn bare_metal_refuse_kind(target: Target, kind: LinkKind, shown: str) -> Option<str> {
+    if kind is .Executable { return .None }
+    .Some("'${target.triple()}' builds a complete flash image only: pass --emit exe")
 }
 
 priv fn bare_metal_own_linker() -> str { provide { std.os.Libc } { link_bare_elf_ld_program() } }

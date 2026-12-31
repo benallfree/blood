@@ -19,7 +19,7 @@ pub const SYSTEM_MACOS: TargetSystem = TargetSystem {
     dso_local_data: true, small_memory: false,
     tls_by_accessor: true, initial_exec_tls: true, export_mark: .None, runs_test_batches: true,
     std_os: .MacOs, freestanding: false, apple_sdk: .Some(.MacOsx), macho_platform: 1, runs_on_mac: true,
-    ffi_section: .MacOs,
+    ffi_section: .MacOs, links_reached_c_only: false, prunes_dead_branches: false,
 }
 pub const SYSTEM_IOS: TargetSystem = TargetSystem { os: .Ios, ffi_section: .None, apple_sdk: .Some(.IphoneOs), macho_platform: 2, runs_on_mac: false, ..SYSTEM_MACOS }
 pub const SYSTEM_IOS_SIMULATOR: TargetSystem = TargetSystem { os: .IosSimulator, ffi_section: .None, apple_sdk: .Some(.IphoneSimulator), macho_platform: 7, runs_on_mac: true, ..SYSTEM_MACOS }
@@ -138,7 +138,7 @@ priv fn apple_is_secure(mut out: str) {
 }
 
 priv fn apple_crash_runtime(mut out: str, on: CrashInput) {
-    push_posix_crash_runtime(mut out, on, PosixCrash { thread_key_bits: 64, declare: apple_crash_declare, is_secure: apple_is_secure })
+    push_posix_crash_runtime(mut out, on, PosixCrash { thread_key_bits: 64, reads_macho: true, declare: apple_crash_declare, is_secure: apple_is_secure })
 }
 
 fn apple_native_park(mut c: NativeCode, b: NativeBody, op: ParkOp, addr: u32, expected: Option<u32>) -> Result<(), NativeGap> {

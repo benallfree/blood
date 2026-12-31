@@ -174,11 +174,7 @@ pub fn prof_static_target_info(target_triple: str) -> ProfStaticTargetInfo {
                 compiler.TargetArch.X86_64 => ProfArch.X86_64
                 compiler.TargetArch.Wasm32 | .Thumbv7em => ProfArch.Other
             }
-            let matches_host = match (ta, host_cpu) {
-                (compiler.TargetArch.Aarch64, std.os.CpuArch.Aarch64) => true
-                (compiler.TargetArch.X86_64, std.os.CpuArch.X86_64) => true
-                _ => false
-            }
+            let matches_host = ta.tools().host == .Some(host_cpu)
             ProfStaticTargetInfo {
                 triple: target_triple.clone(),
                 arch,

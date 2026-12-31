@@ -1,0 +1,78 @@
+/// What the files of each object format are called, and what the runtime puts in them.
+namespace compiler;
+
+pub struct ObjectFiles {
+    /// What the name of a program ends with.
+    pub program_ext: str
+    /// What the name of a test program ends with.
+    pub test_ext: str
+    pub library_prefix: str
+    pub library_ext: str
+    pub archive_prefix: str
+    pub archive_ext: str
+    /// The section for the `"file:line"` text of traps, away from the data that runs use. `None` leaves
+    /// the text in the default section.
+    pub location_section: Option<str>
+    pub site_section: SiteSection
+    /// Whether trap records in the default section are shared between shards too. The linker then
+    /// deduplicates them, and LLD's safe ICF doesn't compare their relocations quadratically.
+    pub shares_plain_records: bool
+    /// Whether a hidden thread-local is declared `dso_local`. LLVM can leave a bare `.hidden` directive
+    /// for a hidden one when it drops the last access at `-O0`, and GNU `ld` rejects that untyped symbol.
+    pub dso_local_tls: bool
+    /// Whether a program's modules say that it is position-independent, which `clang -fPIE` does too.
+    pub pie_flags: bool
+    /// Whether LLVM is asked for position-independent code. A WebAssembly module's addresses are relative
+    /// already, so the static mode is the one that writes no relocation records for them.
+    pub pic_code: bool
+    /// Whether libLLVM gives each function and constant a section, for the linker to drop or fold.
+    pub symbol_sections: bool
+}
+
+/// Where the records of trap sites go: in the default section, in the target's blame section, or there
+/// with a COMDAT each, so that the linker drops the unused ones.
+@derive(std.Eq, Copy)
+pub enum SiteSection { Default, Blame, BlameComdat }
+
+pub const MACHO_FILES: ObjectFiles = ObjectFiles {
+    program_ext: "", test_ext: ".bin", library_prefix: "lib", library_ext: ".dylib", archive_prefix: "lib",
+    archive_ext: ".a", location_section: .Some("__TEXT,__blood_loc,cstring_literals"), site_section: .Blame,
+    shares_plain_records: false, dso_local_tls: false, pie_flags: false, pic_code: true, symbol_sections: false,
+}
+
+pub const ELF_FILES: ObjectFiles = ObjectFiles {
+    program_ext: "", test_ext: ".bin", library_prefix: "lib", library_ext: ".so", archive_prefix: "lib",
+    archive_ext: ".a", location_section: .Some(".blood_loc"), site_section: .BlameComdat,
+    shares_plain_records: true, dso_local_tls: true, pie_flags: true, pic_code: true, symbol_sections: true,
+}
+
+pub const COFF_FILES: ObjectFiles = ObjectFiles {
+    program_ext: ".exe", test_ext: ".exe", library_prefix: "", library_ext: ".dll", archive_prefix: "",
+    archive_ext: ".lib", location_section: .None, site_section: .Default,
+    shares_plain_records: false, dso_local_tls: false, pie_flags: false, pic_code: true, symbol_sections: false,
+}
+
+/// An explicit section would keep `wasm-ld --gc-sections` from dropping unused text and records.
+pub const WASM_FILES: ObjectFiles = ObjectFiles {
+    program_ext: ".wasm", test_ext: ".wasm", library_prefix: "", library_ext: ".wasm", archive_prefix: "lib",
+    archive_ext: ".a", location_section: .None, site_section: .Default,
+    shares_plain_records: false, dso_local_tls: false, pie_flags: false, pic_code: false, symbol_sections: false,
+}
+
+pub const BARE_ELF_FILES: ObjectFiles = ObjectFiles {
+    program_ext: ".elf", test_ext: ".bin", library_prefix: "lib", library_ext: ".so", archive_prefix: "lib",
+    archive_ext: ".a", location_section: .None, site_section: .Default,
+    shares_plain_records: false, dso_local_tls: false, pie_flags: false, pic_code: true, symbol_sections: false,
+}
+
+/// The files of format `f`.
+@budget(max_heap_allocs: 0)
+pub fn ObjFormat.files(f: ObjFormat) -> ObjectFiles {
+    match f {
+        .MachO => MACHO_FILES
+        .Elf => ELF_FILES
+        .Coff => COFF_FILES
+        .Wasm => WASM_FILES
+        .BareElf => BARE_ELF_FILES
+    }
+}

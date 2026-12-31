@@ -227,12 +227,12 @@ fn build_product_effective(mut cs: blood.query.QuerySession, base: blood_core.Co
         build_product_stream_flush(mut raw, mut eff_hasher)
     }
     let triple = qv2_target_triple(inv.cmd)
-    let is_wasm = (try blood.drive_core.Target.parse_or_host(triple)).ok() is .Some(pt) && pt.is_wasm()
-    let reached: Vec<str> = if is_wasm {
+    let reached_only = (try blood.drive_core.Target.parse_or_host(triple)).ok() is .Some(pt) && pt.system().links_reached_c_only
+    let reached: Vec<str> = if reached_only {
         let reached_pkgs = qv2_reached_packages(link, program.pkgs, program.names)
         blood.sorted<str>(reached_pkgs.items_view())
     } else { [] }
-    bind.Pack.pack(is_wasm, mut raw.items)
+    bind.Pack.pack(reached_only, mut raw.items)
     bind.Pack.pack(reached, mut raw.items)
     if raw.len() > 0u64 { eff_hasher.update(raw.view_of()) }
     .Some((blood.query.as_digest(blood.hash_from_bytes(eff_hasher.finish())), reached, sorted_rt_consts))

@@ -29,10 +29,7 @@ priv struct LpPreflight {
     priv eff_cc: str
     priv raw_cc: str
     priv tcc: CcIdentity
-    priv wasm: bool
-    priv apple: bool
-    priv windows: bool
-    priv elf: bool
+    priv linker: blood.drive_core.LinkerFamily
     priv lib_os: NativeLibOs
     priv ins: blood.drive_core.LinkInputs
     priv env_lib_dirs: Vec<str>
@@ -97,7 +94,8 @@ priv fn lp_search_chain(
 /// gated rule set shared by preflight validation and digest assembly. Returns `.None` (fail-closed)
 /// for response files (`@rsp`), missing required arguments, non-Apple framework and sysroot flags,
 /// empty Windows `/libpath:` / `-libpath:`, and any uninspected linker flag.
-priv fn lp_classify_ld_flag(f: str, next: Option<str>, wasm: bool, windows: bool, apple: bool) -> Option<LdTok> {
+priv fn lp_classify_ld_flag(f: str, next: Option<str>, linker: blood.drive_core.LinkerFamily) -> Option<LdTok> {
+    let (wasm, windows, apple) = (linker is .WasmLd, linker is .LldLink, linker is .AppleLd)
     if f.starts_with("@") { return .None }
     if f == "-L" { return if next is .Some(_) { .Some(.LibDir(.Next)) } else { .None } }
     if f.starts_with("-L") && f.len() > 2 { return .Some(.LibDir(.Inline(2u64))) }
@@ -136,10 +134,10 @@ priv fn lp_classify_ld_flag(f: str, next: Option<str>, wasm: bool, windows: bool
     .None
 }
 
-priv fn lp_preflight_ld_flags(flags: Vec<str>, wasm: bool, windows: bool, apple: bool) -> bool {
+priv fn lp_preflight_ld_flags(flags: Vec<str>, linker: blood.drive_core.LinkerFamily) -> bool {
     let k: u64 = 0
     while k < flags.len() {
-        let .Some(tok) = lp_classify_ld_flag(flags[k], lp_next_flag(flags, k), wasm, windows, apple) else {
+        let .Some(tok) = lp_classify_ld_flag(flags[k], lp_next_flag(flags, k), linker) else {
             return false
         }
         k += lp_ld_tok_step(tok)
@@ -186,22 +184,19 @@ priv fn lp_preflight(
     // CPU flags never pick the SDK or C flags of a cross-target proof.
     let tcc = cc_identity_for_target(cc, parsed_target)
 
-    let wasm = parsed_target.is_wasm()
-    let apple = parsed_target.is_apple()
-    let windows = parsed_target.is_coff()
-    let elf = parsed_target.is_elf()
+    let linker = parsed_target.toolchain().linker
     if !parsed_target.toolchain().link_proof { return .None }
-    if elf && proof_declines_linux_clang_rt_for_host(
+    if linker is .Elf && proof_declines_linux_clang_rt_for_host(
         parsed_target, blood.drive_core.physical_host_target(), eff_cc, kind, purpose, tcc.flags,
     ) {
         return .None
     }
-    if !apple && eff_spec.inputs.frameworks.len() > 0 { return .None }
-    if !windows && eff_spec.inputs.win_res is .Some { return .None }
-    let lib_os: NativeLibOs = match parsed_target.obj_format() {
-        .MachO => .Apple
-        .Coff => .Windows
-        .Elf | .Wasm | .BareElf => .Elf
+    if !(linker is .AppleLd) && eff_spec.inputs.frameworks.len() > 0 { return .None }
+    if !(linker is .LldLink) && eff_spec.inputs.win_res is .Some { return .None }
+    let lib_os: NativeLibOs = match linker {
+        .AppleLd => .Apple
+        .LldLink => .Windows
+        .Elf | .WasmLd | .ScriptedElf => .Elf
     }
 
     let nplan_opt: Option<NativePlan> = if eff_spec.c_sources.len() > 0 {
@@ -214,14 +209,14 @@ priv fn lp_preflight(
     }
     let ins = eff_spec.inputs
     if blood.drive_core.link_inputs_refused(ins) is .Some(_) { return .None }
-    if !lp_preflight_ld_flags(ins.ld_flags, wasm, windows, apple) { return .None }
+    if !lp_preflight_ld_flags(ins.ld_flags, linker) { return .None }
 
     let env_lib_dirs: Vec<str> = []
-    if !lp_push_env_search_dirs(if windows { "LIB" } else { "LIBRARY_PATH" }, mut env_lib_dirs) { return .None }
+    if !lp_push_env_search_dirs(if linker is .LldLink { "LIB" } else { "LIBRARY_PATH" }, mut env_lib_dirs) { return .None }
 
     let pf = LpPreflight {
         spec_digest, parsed_target, eff_target, eff_cc, raw_cc, tcc,
-        wasm, apple, windows, elf, lib_os, ins, env_lib_dirs,
+        linker, lib_os, ins, env_lib_dirs,
     }
     .Some((pf, nplan_opt))
 }
@@ -308,7 +303,7 @@ priv fn lp_hash_system_toolchain(
     let .Some(ch) = tool_content(cache_dir, resolved_cc, "clang") else { return .None }
     native_field(mut m, resolved_cc)
     native_field(mut m, ch.hex())
-    if pf.apple {
+    if pf.linker is .AppleLd {
         let (link_prog, link_lto) = lp_apple_link_program(kind, pf.parsed_target, pf.eff_cc, pf.tcc.flags)
         let (apple_driver, apple_ch): (str, blood.Hash) = if link_prog != pf.eff_cc {
             let .Some(usr_clang) = np_resolve_cc_no_xcrun(link_prog) else { return .None }
@@ -336,12 +331,12 @@ priv fn lp_hash_system_toolchain(
         } else if !lp_hash_darwin_tools(cache_dir, apple_driver, "ld", mut m) {
             return .None
         }
-    } else if pf.wasm {
+    } else if pf.linker is .WasmLd {
         let wasm_ld = blood.drive_core.link_wasm_ld_program()
         let .Some(res_wld) = np_resolve_cc_no_xcrun(wasm_ld) else { return .None }
         let .Some(wh) = tool_content(cache_dir, res_wld, "wasm-ld") else { return .None }
         native_field(mut m, "wld:$res_wld:${wh.hex()}")
-    } else if pf.elf {
+    } else if pf.linker is .Elf {
         if kind is .StaticLib {
             let .Some(ar_prog) = blood.drive_core.elf_staticlib_ar_program(pf.eff_cc) else { return .None }
             let .Some(ah) = tool_content(cache_dir, ar_prog, "elf-ar") else { return .None }
@@ -398,7 +393,7 @@ priv fn lp_hash_system_toolchain(
                 .None => native_field(mut m, "mold:none")
             }
         }
-    } else if pf.windows {
+    } else if pf.linker is .LldLink {
         if !(kind is .StaticLib) {
             let tf = blood.drive_core.link_effective_target_flag(pf.parsed_target)
             let .Some(cfg) = c_driver_clang_config(cache_dir, pf.eff_cc, resolved_cc, ch, tf) else {
@@ -663,7 +658,7 @@ priv fn lp_hash_ld_flags(
     // system/toolchain directories (`%LIB%` + `discover_win_lld_toolchain_cached` `tc.lib_paths`)
     // so `%LIB%` in `VsDevShell`/`vcvars64` never self-shadows `win_crt_libs`!
     let user_ldirs: Vec<str> = []
-    if pf.windows {
+    if pf.linker is .LldLink {
         if disk.is_system() {
             let .Some(win_cwd) = (try { provide { std.sys.FsSys } { std.sys.cwd()? } }).ok() else { return .None }
             if win_cwd == "" { return .None }
@@ -683,7 +678,7 @@ priv fn lp_hash_ld_flags(
     while k < flags.len() {
         let f = flags[k]
         native_field(mut m, "ldf:$f")
-        let .Some(tok) = lp_classify_ld_flag(f, lp_next_flag(flags, k), pf.wasm, pf.windows, pf.apple) else {
+        let .Some(tok) = lp_classify_ld_flag(f, lp_next_flag(flags, k), pf.linker) else {
             return .None
         }
         let step = lp_ld_tok_step(tok)
@@ -718,17 +713,17 @@ priv fn lp_resolve_search_dirs(
     pf: LpPreflight, win_tc_lib_dirs: Vec<str>, user_ldirs: Vec<str>, is_system: bool,
 ) -> LpSearchDirs needs { std.os.Libc } {
     let win_sys_ldirs: Vec<str> = []
-    if pf.windows {
+    if pf.linker is .LldLink {
         // `lld-link` searches `/LIBPATH:` (`discover_win_lld_toolchain_cached` `tc.lib_paths`)
         // AHEAD OF `%LIB%` (`win_lld.blood:667-670`, `lld/COFF/Driver.cpp:1620-1636`).
         lp_extend_unique(mut win_sys_ldirs, win_tc_lib_dirs)
         lp_extend_unique(mut win_sys_ldirs, pf.env_lib_dirs)
     }
     let ldirs = user_ldirs.clone()
-    if pf.windows { lp_extend_unique(mut ldirs, win_sys_ldirs) } else { lp_extend_unique(mut ldirs, pf.env_lib_dirs) }
+    if pf.linker is .LldLink { lp_extend_unique(mut ldirs, win_sys_ldirs) } else { lp_extend_unique(mut ldirs, pf.env_lib_dirs) }
 
-    let explicit_apple_sdk: Option<str> = if pf.apple { native_apple_link_sysroot(pf.tcc.flags, pf.ins.ld_flags) } else { .None }
-    let apple_sdk: Option<str> = if pf.apple {
+    let explicit_apple_sdk: Option<str> = if pf.linker is .AppleLd { native_apple_link_sysroot(pf.tcc.flags, pf.ins.ld_flags) } else { .None }
+    let apple_sdk: Option<str> = if pf.linker is .AppleLd {
         match explicit_apple_sdk {
             .Some(sr) => .Some(sr)
             .None => if is_system { np_default_macos_sdk_dir() } else { .None }
@@ -736,17 +731,16 @@ priv fn lp_resolve_search_dirs(
     } else {
         .None
     }
-    let sys_dirs: Vec<str> = if pf.apple {
+    let sys_dirs: Vec<str> = if pf.linker is .AppleLd {
         match apple_sdk {
             .Some(sr) => ["$sr/usr/local/lib", "$sr/usr/lib", "/usr/lib"]
             .None => ["/usr/lib"]
         }
-    } else if !pf.elf {
+    } else if !(pf.linker is .Elf) {
         []
-    } else if pf.parsed_target.arch() is compiler.TargetArch.Aarch64 {
-        ["/usr/local/lib", "/usr/lib/aarch64-linux-gnu", "/usr/lib64", "/usr/lib", "/lib/aarch64-linux-gnu", "/lib64", "/lib"]
     } else {
-        ["/usr/local/lib", "/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib", "/lib/x86_64-linux-gnu", "/lib64", "/lib"]
+        let multiarch = "${pf.parsed_target.arch().llvm_name()}-linux-gnu"
+        ["/usr/local/lib", "/usr/lib/$multiarch", "/usr/lib64", "/usr/lib", "/lib/$multiarch", "/lib64", "/lib"]
     }
     lp_extend_unique(mut ldirs, sys_dirs)
     LpSearchDirs { win_sys_ldirs, ldirs, apple_sdk }
@@ -881,10 +875,10 @@ priv fn lp_hash_posix_implicit_libs(
     mut disk: blood.drive_core.Disk, ist: LpInspectState, mut m: std.bytes.Bytes,
 ) -> bool needs { std.os.Libc } {
     if user_ldirs.len() == 0 { return true }
-    let stems: [str] = if pf.elf {
+    let stems: [str] = if pf.linker is .Elf {
         let s: [str] = ELF_IMPLICIT_LIB_STEMS
         s
-    } else if pf.apple {
+    } else if pf.linker is .AppleLd {
         let s: [str] = MACHO_IMPLICIT_LIB_STEMS
         s
     } else {
@@ -911,7 +905,7 @@ priv fn lp_hash_posix_implicit_libs(
     }
     // `ist.dep_seen` excludes `optional=` entries (which may remain unresolved), so only a
     // required explicit `gcc_s` (or `:libgcc_s.so.1`) skips the `libgcc_s.so.1` probe.
-    if pf.elf && !ist.dep_seen.contains_str("gcc_s") && !ist.dep_seen.contains_str(":libgcc_s.so.1") {
+    if pf.linker is .Elf && !ist.dep_seen.contains_str("gcc_s") && !ist.dep_seen.contains_str(":libgcc_s.so.1") {
         for ud in user_ldirs {
             let cand = lp_join_search_cand(ud, "libgcc_s.so.1", style)
             if !lp_file_absent_for_win_crt(mut disk, cand) { return false }
@@ -925,7 +919,7 @@ priv fn lp_hash_frameworks(
     pf: LpPreflight, apple_sdk: Option<str>, mut fdirs: Vec<str>, extra_ld_frameworks: Vec<str>,
     mut disk: blood.drive_core.Disk, mut ist: LpInspectState, mut m: std.bytes.Bytes,
 ) -> bool needs { std.os.Libc } {
-    if !pf.apple { return extra_ld_frameworks.len() == 0 && pf.ins.frameworks.len() == 0 }
+    if !(pf.linker is .AppleLd) { return extra_ld_frameworks.len() == 0 && pf.ins.frameworks.len() == 0 }
     if apple_sdk is .Some(sr) {
         lp_extend_unique(mut fdirs, ["$sr/System/Library/Frameworks", "$sr/Library/Frameworks"])
     }
@@ -1018,19 +1012,19 @@ pub fn prove_native_inputs(
         return .None
     }
 
-    let ist = lp_new_inspect_state(pf.windows, pf.ins.libs)
+    let ist = lp_new_inspect_state(pf.linker is .LldLink, pf.ins.libs)
     let .Some(obj_digests) = lp_hash_object_inputs(pf, snap.jobs, mut disk, mut ist, mut m) else { return .None }
     let .Some(ld) = lp_hash_ld_flags(pf, mut disk, mut ist, mut m) else { return .None }
 
     let dirs = lp_resolve_search_dirs(pf, tc.win_tc_lib_dirs, ld.user_ldirs, is_system)
     if !lp_hash_libraries(pf, dirs.ldirs, ld.extra_ld_libs, mut disk, mut ist, mut m) { return .None }
-    if pf.windows && !lp_hash_win_crt_libs(pf, dirs.win_sys_ldirs, ld.user_ldirs, ld.extra_ld_libs, mut disk, mut ist, mut m) {
+    if pf.linker is .LldLink && !lp_hash_win_crt_libs(pf, dirs.win_sys_ldirs, ld.user_ldirs, ld.extra_ld_libs, mut disk, mut ist, mut m) {
         return .None
     }
-    if pf.windows && !lp_hash_win_res(pf, mut disk, mut m) {
+    if pf.linker is .LldLink && !lp_hash_win_res(pf, mut disk, mut m) {
         return .None
     }
-    if (pf.elf || pf.apple) && !lp_hash_posix_implicit_libs(pf, ld.user_ldirs, ld.extra_ld_libs, mut disk, ist, mut m) {
+    if (pf.linker is .Elf || pf.linker is .AppleLd) && !lp_hash_posix_implicit_libs(pf, ld.user_ldirs, ld.extra_ld_libs, mut disk, ist, mut m) {
         return .None
     }
     if !lp_hash_frameworks(pf, dirs.apple_sdk, mut ld.fdirs, ld.extra_ld_frameworks, mut disk, mut ist, mut m) {

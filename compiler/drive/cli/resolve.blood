@@ -1218,20 +1218,14 @@ priv fn cli_build_default_out_stem(entry: str, mode: OutStemMode = .StripRaw) ->
 /// `-o DIR`, so it never gets an implicit path here.
 priv fn cli_build_default_out(entry: str, kind: blood.drive_core.LinkKind, target: str, mode: OutStemMode = .StripRaw) -> Option<str> {
     let stem = cli_build_default_out_stem(entry, mode) ?? return .None
-    let prof: compiler.TargetProfile = match (try blood.drive_core.Target.parse_or_host(target)).ok() {
-        Option.Some(t) => t.profile()
-        Option.None => blood.drive_core.host_target().profile()
+    let files = match (try blood.drive_core.Target.parse_or_host(target)).ok() {
+        Option.Some(t) => t.obj_format().files()
+        Option.None => blood.drive_core.host_target().obj_format().files()
     }
     let name: str = match kind {
-        blood.drive_core.LinkKind.Executable | blood.drive_core.LinkKind.HostExport => "$stem${prof.exe_ext()}"
-        blood.drive_core.LinkKind.Dylib | blood.drive_core.LinkKind.CDylib => match prof.obj_format {
-            compiler.ObjFormat.Wasm | compiler.ObjFormat.Coff => "$stem${prof.dylib_ext()}"
-            compiler.ObjFormat.MachO | compiler.ObjFormat.Elf | .BareElf => "lib$stem${prof.dylib_ext()}"
-        }
-        blood.drive_core.LinkKind.StaticLib => match prof.obj_format {
-            compiler.ObjFormat.Coff => "$stem.lib"
-            compiler.ObjFormat.MachO | compiler.ObjFormat.Elf | compiler.ObjFormat.Wasm | .BareElf => "lib$stem.a"
-        }
+        blood.drive_core.LinkKind.Executable | blood.drive_core.LinkKind.HostExport => "$stem${files.program_ext}"
+        blood.drive_core.LinkKind.Dylib | blood.drive_core.LinkKind.CDylib => "${files.library_prefix}$stem${files.library_ext}"
+        blood.drive_core.LinkKind.StaticLib => "${files.archive_prefix}$stem${files.archive_ext}"
     }
     Option<str>.Some(name)
 }

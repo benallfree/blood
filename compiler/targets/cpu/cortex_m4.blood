@@ -7,6 +7,11 @@ pub const CPU_CORTEX_M4: TargetCpu = TargetCpu {
     volatile_u64: false, vec16: .Eight, widens_f16: false, miscompiles_overflow_masks: false, shares_loop_divisors: true,
 }
 
+pub fn cortex_m4_tools() -> CpuTools {
+    CpuTools { mca_cpu: cortex_m4_mca_cpu, ..embedded_cpu_tools(move "thumbv7em", move "ARM", 8u32) }
+}
+priv fn cortex_m4_mca_cpu(target: LlvmTarget, found: str) -> str { "cortex-m4" }
+
 /// A target for `chip`, a microcontroller with this core and no operating system.
 pub fn cortex_m4_target(target: LlvmTarget, move name: str, move triple: str, chip: TargetChip) -> TargetDefinition {
     TargetDefinition { name: .Some(name), chip: .Some(chip), ..cortex_m4_core(target, move triple, chip.has_fpu) }
@@ -21,7 +26,7 @@ pub fn cortex_m4_core(target: LlvmTarget, move triple: str, fpu: bool) -> Target
         chip: .None,
         c_abi: .Aapcs32, c_narrow_int_ext: .SignZeroExt, c_bool_ext: .ZeroExt,
         c_callers_extend: true, stack_probe_attrs: "",
-        c_ignores_record_align: false, c_packs_stack_args: false,
+        c_ignores_record_align: false, c_packs_stack_args: false, trap_sites_point_to_owner: false,
         clang_triple: .None, std_archive: false,
         variadic_floats_in_gprs: false, objc_stret: false,
         data_layout: "e-m:e-p:32:32-Fi8-i64:64-v128:64:128-a:0:32-n32-S64",

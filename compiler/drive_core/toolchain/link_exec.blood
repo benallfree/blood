@@ -172,8 +172,8 @@ priv fn musl_link_args(t: Target, kind: LinkKind) -> Vec<str> needs { std.os.Lib
 /// a mid-page virtual address, triggering `rosetta error: bss_size overflow` (#955).
 pub fn elf_rosetta_data_anchor_needed(target: Target, kind: LinkKind) -> bool {
     link_is_image(kind)
-        && target.obj_format() is compiler.ObjFormat.Elf
-        && target.arch() is compiler.TargetArch.X86_64
+        && target.toolchain().linker is .Elf
+        && target.arch().tools().rosetta
 }
 
 priv fn elf_rosetta_push_shdr(
@@ -1031,7 +1031,7 @@ priv fn link_resolve_elf_choice_with(
 ) -> ElfLinkChoice needs { std.os.Libc } {
     let target = plan.target
     let canon = target.triple()
-    let is_elf = target.is_elf()
+    let is_elf = target.toolchain().linker is .Elf
     let is_clang = link_cc_is_clang(cc_prog)
     let non_lld = ld_flags_linker_non_lld(ld_flags) is .Some(true)
     let lto_needs_lld = (plan.purpose is .Release) && !(plan.knobs.lto is .Off) && !non_lld

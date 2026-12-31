@@ -698,13 +698,11 @@ priv fn parse_verb_operands(kind: CommandVerb, verb: str, split: SplitFlags) -> 
                     }
                     let trimmed_target = target.trim()
                     if trimmed_target != "" {
-                        let supported_wasm = try { blood.drive_core.Target.parse(trimmed_target)?.is_wasm() } catch { blood.drive_core.TargetInvalid.Unrecognized { .. } => false }
-                        if supported_wasm || blood.drive_core.target_spelling_is_wasm(trimmed_target) {
-                            let purpose = if dev_mode { blood.drive_core.EmitPurpose.Dev } else { blood.drive_core.EmitPurpose.Release }
-                            let knobs = blood.drive_core.BuildKnobs { lto, pgo: pgo.clone(), opt }
-                            if blood.drive_core.wasm_build_knob_error(purpose, supported_wasm, knobs) is Option.Some { value: (flag, reason) } {
-                                fail CliError.BadOperand { verb: verb.clone(), arg: flag, want: reason, refusal: true }
-                            }
+                        let parsed = (try blood.drive_core.Target.parse(trimmed_target)).ok()
+                        let purpose = if dev_mode { blood.drive_core.EmitPurpose.Dev } else { blood.drive_core.EmitPurpose.Release }
+                        let knobs = blood.drive_core.BuildKnobs { lto, pgo: pgo.clone(), opt }
+                        if blood.drive_core.build_knob_refusal(trimmed_target, parsed, purpose, knobs) is Option.Some { value: (flag, reason) } {
+                            fail CliError.BadOperand { verb: verb.clone(), arg: flag, want: reason, refusal: true }
                         }
                     }
                     let link_kind = if has_staticlib { blood.drive_core.LinkKind.StaticLib } else if has_cdylib { blood.drive_core.LinkKind.CDylib } else if has_dylib { blood.drive_core.LinkKind.Dylib } else if has_export_rt { blood.drive_core.LinkKind.HostExport } else { blood.drive_core.LinkKind.Executable }

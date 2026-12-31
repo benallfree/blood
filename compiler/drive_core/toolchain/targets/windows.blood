@@ -11,7 +11,7 @@ pub const WINDOWS_UCRT_FLAG: str = "-fms-runtime-lib=dll"
 
 pub fn windows_toolchain() -> Toolchain {
     Toolchain {
-        c_flags: windows_c_flags, ms_extensions: true, install_hint: windows_install_hint,
+        c_flags: windows_c_flags, ms_extensions: true, build_tools: true,
         platform_args: windows_platform_args, image_args: windows_image_args, kind_args: windows_kind_args,
         alias_args: windows_alias_args, system_libs: windows_system_libs,
         lto: LtoLinker {
@@ -23,7 +23,7 @@ pub fn windows_toolchain() -> Toolchain {
         stage_out: windows_stage_out, direct_command: windows_direct_command,
         resources: true, output_stage: .Some(windows_output_stage), companion_paths: windows_companion_paths,
         program_suffix: ".exe", powershell_bootstrap: true, link_proof: true,
-        ..plain_toolchain()
+        ..plain_toolchain(.LldLink)
     }
 }
 
@@ -33,10 +33,6 @@ priv fn windows_c_flags() -> Vec<str> {
     for f in REPRO_COMP_DIR_FLAGS { out.push(f.clone()) }
     out.push(COFF_ZERO_TIMESTAMP_FLAG.clone())
     out
-}
-
-priv fn windows_install_hint(arch: compiler.TargetArch) -> Option<WindowsSdkHint> {
-    if arch is .Aarch64 { .Some(.Arm64) } else { .Some(.X64) }
 }
 
 /// `/Brepro`, `/STACK:8388608` on executables/hosts, `/OPT:REF` + `/OPT:SAFEICF` on Release

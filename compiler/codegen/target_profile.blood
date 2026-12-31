@@ -136,7 +136,7 @@ priv fn apple_version_below_floor(specified: AppleVersion, floor: AppleVersion) 
 /// The deployment floor `t`'s canonical link triple states, for macOS and every Apple app
 /// destination (reading `apple_link_triple` so the macOS 15.0 floor is stated once).
 pub fn compiler.apple_triple_floor(t: LlvmTarget) -> Option<AppleVersion> {
-    if !target_profile(t).is_darwin() { return .None }
+    if target_system(t).apple_sdk is .None { return .None }
     let parts: Vec<str> = apple_link_triple(t).split("-")
     if parts.len() < 3 { return .None }
     triple_os_version(parts[2])
@@ -331,33 +331,13 @@ pub fn TargetProfile.spelling(p: TargetProfile) -> str { target_definition(p.tar
 pub fn TargetProfile.triple(p: TargetProfile) -> str { target_definition(p.target).triple }
 
 /// The default executable suffix (`".exe"`, `".wasm"`, `".elf"`, or `""`).
-pub fn TargetProfile.exe_ext(p: TargetProfile) -> str {
-    match p.obj_format {
-        ObjFormat.Coff => ".exe",
-        ObjFormat.Wasm => ".wasm",
-        .BareElf => ".elf",
-        ObjFormat.MachO | ObjFormat.Elf => "",
-    }
-}
+pub fn TargetProfile.exe_ext(p: TargetProfile) -> str { p.obj_format.files().program_ext }
 
 /// The default shared library suffix (`".dylib"`, `".so"`, `".dll"`, or `".wasm"`).
-pub fn TargetProfile.dylib_ext(p: TargetProfile) -> str {
-    match p.obj_format {
-        ObjFormat.MachO => ".dylib",
-        ObjFormat.Elf | .BareElf => ".so",
-        ObjFormat.Coff => ".dll",
-        ObjFormat.Wasm => ".wasm",
-    }
-}
+pub fn TargetProfile.dylib_ext(p: TargetProfile) -> str { p.obj_format.files().library_ext }
 
 /// The test runner binary suffix (`".exe"`, `".wasm"`, or `".bin"`).
-pub fn TargetProfile.test_bin_ext(p: TargetProfile) -> str {
-    match p.obj_format {
-        ObjFormat.Coff => ".exe",
-        ObjFormat.Wasm => ".wasm",
-        ObjFormat.MachO | ObjFormat.Elf | .BareElf => ".bin",
-    }
-}
+pub fn TargetProfile.test_bin_ext(p: TargetProfile) -> str { p.obj_format.files().test_ext }
 
 /// The `std.os.Os` / `@target(os = ...)` tag bit index: `0` Linux (including Android), `1` Darwin
 /// (macOS and every Apple app destination), `2` Windows, `3` WASM. Android shares the Linux tag
@@ -885,7 +865,7 @@ priv fn parse_triple_checked(name: str) -> Result<TargetSpec, AppleTripleRejecti
             // An Apple triple may name its OS version. Explicit versions below the canonical floor
             // (including `darwin<N>` below `DARWIN_MIN_MAJOR`, since LLVM maps Darwin 24 to macOS
             // 15.0) are refused rather than silently raised; an omitted version takes the floor.
-            if p.is_darwin() {
+            if target_system(p.target).apple_sdk is .Some(_) {
                 match triple_os_version(os_part) {
                     .Some(specified) => {
                         if os_part.starts_with("darwin") {

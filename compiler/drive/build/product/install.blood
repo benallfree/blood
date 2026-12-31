@@ -97,7 +97,7 @@ fn build_product_link(
     )
     let pre_digest: Option<blood.Hash> = if probe.proof is .Some(native) { .Some(native.input_digest) } else { .None }
     let stage_apple_dsym = plan.debug_symbols
-        && plan.target.is_apple()
+        && plan.target.toolchain().dsym
         && blood.drive_core.link_is_image(plan.kind)
         && std.os.target() is .MacOs
         && plan.state_abi is .None

@@ -209,7 +209,7 @@ priv fn run_script_env_identity(
     if blood.emit.emit_backing_spec_from_cc(cc, purpose, false).raw_native_cpu {
         return .None
     }
-    let c_driver_id = if parsed_target.is_wasm() {
+    let c_driver_id = if parsed_target.toolchain().linker is .WasmLd {
         ""
     } else {
         let id = blood.emit.native_c_driver_id(cc_path, cc, target, blood.drive_core.system_disk()) ?? return .None
@@ -727,7 +727,7 @@ priv enum RunDsymMode {
 priv fn run_script_dsym_mode(host: std.os.Os, target: str, mode: RunBuildMode) -> RunDsymMode {
     if !(host is .MacOs) || !mode.symbols { return .Ignore }
     let .Some(parsed) = (try blood.drive_core.Target.parse(target)).ok() else { return .Ignore }
-    if parsed.is_apple() { .Require } else { .Ignore }
+    if parsed.toolchain().dsym { .Require } else { .Ignore }
 }
 
 priv fn run_dsym_file_stat_ok(st: std.sys.CStat, uid: u32) -> bool {

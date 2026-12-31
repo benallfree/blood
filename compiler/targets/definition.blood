@@ -107,6 +107,10 @@ pub struct TargetSystem {
     pub macho_platform: u32,
     /// Whether an Apple system runs on an Apple Silicon Mac, so its code may need that CPU.
     pub runs_on_mac: bool,
+    /// Whether an image takes a package's C code only when the program reaches the package.
+    pub links_reached_c_only: bool,
+    /// Whether a release build removes branches that constants decide before it writes the objects.
+    pub prunes_dead_branches: bool,
     /// Which section of a package's `ffi` applies besides `common`.
     pub ffi_section: FfiSection,
 }
@@ -169,6 +173,9 @@ pub struct TargetDefinition {
     pub c_ignores_record_align: bool,
     /// Whether C arguments on the stack take only the bytes they need.
     pub c_packs_stack_args: bool,
+    /// Whether a trap site holds a pointer to its function's name. Elsewhere it holds the distance, which
+    /// x86-64 Mach-O can't express when the name is defined in another object.
+    pub trap_sites_point_to_owner: bool,
     /// Whether Objective-C returns a record in memory through `objc_msgSend_stret`.
     pub objc_stret: bool,
     /// The attributes that make functions touch each stack page they claim, or `""`.

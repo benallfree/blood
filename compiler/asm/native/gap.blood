@@ -259,12 +259,7 @@ pub fn NativeTargetGap.text(r: NativeTargetGap) -> str {
 
 /// One-line diagnostic rendering of a native lowering refusal for target `on`.
 pub fn NativeGap.text(g: NativeGap, on: LlvmTarget) -> str {
-    let prefix = match target_profile(on).arch {
-        .X86_64 => "x64"
-        .Aarch64 => "arm64"
-        .Wasm32 => "wasm32"
-        .Thumbv7em => "thumbv7em"
-    }
+    let prefix = target_cpu(on).arch.tools().name
     match g {
         .Layout(ty) => "$prefix: type $ty has no native layout"
         .Local(r) => "$prefix: operand $r out of range"

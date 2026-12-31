@@ -10,7 +10,7 @@ pub fn linux_gnu_toolchain() -> Toolchain {
 }
 
 pub fn linux_musl_toolchain() -> Toolchain {
-    Toolchain { tls_descriptors: musl_tls_descriptors, prepare: musl_prepare, ..linux_toolchain() }
+    Toolchain { musl: true, tls_descriptors: musl_tls_descriptors, prepare: musl_prepare, ..linux_toolchain() }
 }
 
 priv fn linux_toolchain() -> Toolchain {

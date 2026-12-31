@@ -7,7 +7,7 @@ pub const TARGET_MACOS_X64: TargetDefinition = TargetDefinition {
     triple: "x86_64-apple-darwin",
     cpu: CPU_X64,
     c_abi: .SysV64,
-    c_packs_stack_args: false, clang_triple: .Some("x86_64-apple-macosx15.0"), std_archive: false, objc_stret: true, stack_probe_attrs: STACK_PROBE_NATIVE_ATTRS,
+    c_packs_stack_args: false, trap_sites_point_to_owner: true, clang_triple: .Some("x86_64-apple-macosx15.0"), std_archive: false, objc_stret: true, stack_probe_attrs: STACK_PROBE_NATIVE_ATTRS,
     data_layout: "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128",
     cpu_flag: .Some("-march=x86-64-v3"),
     crash_layout: .Some(CrashTargetLayout {

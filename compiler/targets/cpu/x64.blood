@@ -7,6 +7,25 @@ pub const CPU_X64: TargetCpu = TargetCpu {
     volatile_u64: true, vec16: .Sixteen, widens_f16: false, miscompiles_overflow_masks: false, shares_loop_divisors: true,
 }
 
+pub fn x64_tools() -> CpuTools {
+    CpuTools {
+        name: "x64", llvm_backend: "X86", llvm_backend_bit: 1u32, host: .Some(.X86_64),
+        elf_machine: .Some(binfmt.EM_X86_64), pe_machine: .Some("X64"),
+        windows_build_tools: .Some(blood.drive_core.windows_x64_build_tools),
+        is_other_elf: x64_is_other_elf, mca_cpu: x64_mca_cpu, hash_comments: true,
+        rosetta: true, ms_asm_blocks: true,
+    }
+}
+
+priv fn x64_is_other_elf(words: str) -> bool {
+    for w in ["aarch64", "elf32-", "armelf", "arm output"] { if words.contains(w) { return true } }
+    words.contains("i386") && !words.contains("x86-64")
+}
+
+priv fn x64_mca_cpu(target: LlvmTarget, found: str) -> str {
+    if found.starts_with("zen4") { "znver4" } else if found.starts_with("zen3") { "znver3" } else { "x86-64-v3" }
+}
+
 pub fn x64_spin_hint(mut out: str, mut fe: FnEmitter) {
     fe.traps.sites.push(decl_row("@llvm.x86.sse2.pause", "declare void @llvm.x86.sse2.pause() nounwind"))
     inst_push(mut out, fe, "  call void @llvm.x86.sse2.pause()")

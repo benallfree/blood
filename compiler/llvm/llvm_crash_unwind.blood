@@ -675,35 +675,14 @@ priv const WIN_SYM_PATH_BYTES: u64 = WIN_SYM_PATH_WCHARS * 2
 
 /// Emit the Windows `.pdata` function-start guard over already-queried `%rf` and `%ib0`
 /// (`%rf_entry` -> `%rf_done`), producing `%fn_start` (`0` when unknown or inside a chained/split
-/// unwind fragment). On x64, primary `UNWIND_INFO` entries without `UNW_FLAG_CHAININFO` (`0x04`,
-/// bit `0x20` in byte 0) or `RUNTIME_FUNCTION_INDIRECT` (bit 0) yield `BeginAddress`. On ARM64,
-/// only packed single-function entries (`Flag == 1`) guarantee `BeginAddress` is a function start
-/// (`Flag == 0` `.xdata` may describe split fragments without a chain bit, `Flag == 2` is a packed
-/// no-prolog fragment, and `Flag == 3` is a link/jump-island record).
-priv fn push_win_pdata_fn_start(mut out: str, target: LlvmTarget) {
+/// unwind fragment). `read_entry` writes the part that depends on the CPU's unwind records.
+priv fn push_win_pdata_fn_start(mut out: str, read_entry: fn(mut str) -> ()) {
     push_ir_lines(mut out, [
         "  %has_rf = icmp ne ptr %rf, null\n  %has_ib = icmp ne i64 %ib0, 0\n  %rf_ok = and i1 %has_rf, %has_ib",
         "  br label %rf_entry\nrf_entry:\n  br i1 %rf_ok, label %rf_read, label %rf_done",
         "rf_read:\n  %beg32 = load i32, ptr %rf, align 4\n  %beg64 = zext i32 %beg32 to i64\n  %cand_fs = add i64 %ib0, %beg64",
     ])
-    if target_cpu(target).arch is .Aarch64 {
-        push_ir_lines(mut out, [
-            "  %uwd_p = getelementptr inbounds i8, ptr %rf, i64 4\n  %uwd32 = load i32, ptr %uwd_p, align 4",
-            "  %uwd_fl = and i32 %uwd32, 3\n  %is_pk = icmp eq i32 %uwd_fl, 1",
-            "  %arm_fs = select i1 %is_pk, i64 %cand_fs, i64 0\n  br label %rf_done",
-            "rf_done:\n  %fn_start = phi i64 [ 0, %rf_entry ], [ %arm_fs, %rf_read ]",
-        ])
-    } else {
-        push_ir_lines(mut out, [
-            "  %uwi_p = getelementptr inbounds i8, ptr %rf, i64 8\n  %uwi32 = load i32, ptr %uwi_p, align 4",
-            "  %uwi_nz = icmp ne i32 %uwi32, 0\n  %uwi_rb = and i32 %uwi32, 1\n  %uwi_ev = icmp eq i32 %uwi_rb, 0",
-            "  %uwi_can = and i1 %uwi_nz, %uwi_ev\n  br i1 %uwi_can, label %rf_x64_uwi, label %rf_done",
-            "rf_x64_uwi:\n  %uwi64 = zext i32 %uwi32 to i64\n  %uwi_va = add i64 %ib0, %uwi64\n  %uwi_ptr = inttoptr i64 %uwi_va to ptr",
-            "  %uwi_b0 = load i8, ptr %uwi_ptr, align 1\n  %uwi_ch = and i8 %uwi_b0, 32\n  %not_ch = icmp eq i8 %uwi_ch, 0",
-            "  %x64_fs = select i1 %not_ch, i64 %cand_fs, i64 0\n  br label %rf_done",
-            "rf_done:\n  %fn_start = phi i64 [ 0, %rf_entry ], [ 0, %rf_read ], [ %x64_fs, %rf_x64_uwi ]",
-        ])
-    }
+    read_entry(mut out)
 }
 
 /// Emit Windows `SymFromAddr` lookup + shared `blood$` demangler (`%sym_try` -> `%sym_after`), populating
@@ -881,7 +860,7 @@ priv fn push_win_stack_probe_ir(mut out: str) {
 /// failure, or frames without a matching symbol fall back directly to
 /// `GetModuleHandleExA`/`GetModuleFileNameA` `module+0x<rva>`. Restores terminal state via
 /// `@blood_restore_abnormal_exit_async` and exits 101.
-pub fn push_windows_crash_runtime(mut out: str, on: CrashInput) {
+pub fn push_windows_crash_runtime(mut out: str, on: CrashInput, read_unwind_entry: fn(mut str) -> ()) {
     let (link, target, library, mode) = (on.link.clone(), on.target, on.library, on.mode)
     let use_dbghelp = !library && (mode is .Program || mode is .HostExport)
     push_err_write_helper(mut out, link, target)
@@ -1079,7 +1058,7 @@ pub fn push_windows_crash_runtime(mut out: str, on: CrashInput) {
         ])
     } else {
         out.push("  store i64 0, ptr %hit_len, align 8\n")
-        push_win_pdata_fn_start(mut out, target)
+        push_win_pdata_fn_start(mut out, read_unwind_entry)
         push_win_sym_lookup(mut out)
         push_ir_lines(mut out, [
             "  %hlen = load i64, ptr %hit_len, align 8\n  %has_nm = icmp ne i64 %hlen, 0",
@@ -1226,6 +1205,9 @@ pub struct PosixCrash {
     /// Writes the C declarations that only this system needs. The flag says whether the image is a
     /// library.
     pub declare: fn(mut str, LlvmTarget, bool) -> ()
+    /// Whether the system's images are Mach-O files, whose symbol tables the handler reads. They are ELF
+    /// files otherwise.
+    pub reads_macho: bool
     /// Sets `%secure`: whether the program runs with more rights than the user who started it.
     pub is_secure: fn(mut str) -> ()
 }
@@ -1242,7 +1224,7 @@ pub fn push_posix_crash_runtime(mut out: str, on: CrashInput, sys: PosixCrash) {
     assert_valid_posix_crash_layout(layout)
     let globals_mode: CrashGlobalsMode = if library { CrashGlobalsMode.Library } else if image is .Resident { CrashGlobalsMode.Resident } else { CrashGlobalsMode.Eager }
     push_crash_globals(mut out, target, globals_mode, rt_tls_model(mode, target), sys)
-    push_unwind_writer(mut out, link, target, layout, target_errno_fn(target), image)
+    push_unwind_writer(mut out, link, target, layout, target_errno_fn(target), image, sys.reads_macho)
     push_crash_handler(mut out, link, layout)
     push_crash_altstack_dtor(mut out, layout, library)
     push_crash_thread_init(mut out, link, layout, library, sys)

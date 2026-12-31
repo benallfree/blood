@@ -262,7 +262,7 @@ fn build_product_verify_installed(mut product: BuildProduct, mut disk: blood.dri
     let target = qv2_target_triple(inv.cmd)
     let parsed_opt = (try blood.drive_core.Target.parse_or_host(target)).ok()
     let need_apple_dsym = symbols && blood.drive_core.link_is_image(kind) && match parsed_opt {
-        .Some(t) => t.is_apple()
+        .Some(t) => t.toolchain().dsym
         .None => false
     }
     if need_apple_dsym && !saved.dev_standalone && !saved.dev_dynamic && saved.dev_private_dir == "" {

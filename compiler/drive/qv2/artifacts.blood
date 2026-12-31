@@ -917,7 +917,7 @@ priv fn qv2_binary_archived(
         mut product, root, plan, dir, cc_path, cc, mut disk, native_host_cache, host_cache_access,
     )?
     build_product_pgo_report(mut product, pgo_report)
-    if symbols && target.is_apple() && blood.drive_core.link_is_image(kind) {
+    if symbols && target.toolchain().dsym && blood.drive_core.link_is_image(kind) {
         build_product_dsym(mut product, dest, mut disk)
     }
     // Release the shared `objs/` reader lease past link and dsymutil, before auto-prune.
@@ -1580,8 +1580,8 @@ fn qv2_artifacts(
         lazy = Qv2LazySites {}
         sites = ImportSites {}
         let library = qv2_target_program(prog, env.shape.kind)
-        let is_wasm = (try blood.drive_core.Target.parse_or_host(triple)).ok() is Option.Some(pt) && pt.is_wasm()
-        let native_spec: blood.emit.NativeLinkSpec = if is_wasm {
+        let reached_only = (try blood.drive_core.Target.parse_or_host(triple)).ok() is Option.Some(pt) && pt.system().links_reached_c_only
+        let native_spec: blood.emit.NativeLinkSpec = if reached_only {
             let reached = qv2_reached_packages(link, env.program.pkgs, env.program.names)
             build_product_reach(mut product, reached)
             let root_key = checkout_dir_key(disk, env.checkout.to_owned()) ?? env.checkout.to_owned()

@@ -298,7 +298,7 @@ pub fn build_comp_dir(root: str) -> str needs { std.os.Libc } {
 /// of which this emitter writes, so both keep their located trap sites and symbol names only.
 pub fn build_line_tables_target(target: str) -> bool {
     match (try blood.drive_core.Target.parse_or_host(target)).ok() {
-        Option.Some(t) => t.is_elf() || t.is_apple()
+        Option.Some(t) => t.toolchain().line_tables
         Option.None => false
     }
 }
@@ -310,7 +310,7 @@ pub fn build_line_tables_target(target: str) -> bool {
 /// `dsymutil`/`atos` preserve `std` line tables.
 pub fn sealed_std_comp_dir(target: str) -> str {
     match (try blood.drive_core.Target.parse_or_host(target)).ok() {
-        .Some(t) if t.is_apple() => "."
+        .Some(t) => t.toolchain().std_comp_dir.clone()
         _ => ""
     }
 }

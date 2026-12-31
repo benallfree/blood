@@ -117,7 +117,22 @@ pub struct LtoLinker {
     pub slash_options: bool = false
 }
 
+/// The linkers whose options, inputs and output Blood knows. A target names the one it uses.
+@derive(Eq, Copy)
+pub enum LinkerFamily {
+    /// Apple's `ld`.
+    AppleLd,
+    /// `ld.lld`, GNU `ld` or mold, writing ELF images that an operating system loads.
+    Elf,
+    /// `lld-link`, writing PE images.
+    LldLink,
+    WasmLd,
+    /// `ld.lld` with a linker script for a chip.
+    ScriptedElf,
+}
+
 pub struct Toolchain {
+    pub linker: LinkerFamily,
     /// The triple that the compiler and linker get.
     pub link_triple: fn(Target) -> str,
     /// Finds the C compiler, or `None` when any clang on the machine will do. The function returns
@@ -133,6 +148,32 @@ pub struct Toolchain {
     pub c_flags: fn() -> Vec<str>,
     /// Whether clang turns on Microsoft's C extensions for the target.
     pub ms_extensions: bool,
+    /// Whether clang gets `-fPIC`. The other targets' code is position-independent without it.
+    pub pic_flag: bool,
+    /// The CPU features that every compile turns on, as clang flags.
+    pub feature_flags: fn() -> Vec<str>,
+    /// Whether a package's C code takes the build's CPU features when it names no CPU.
+    pub c_takes_features: bool,
+    /// Whether the linker reads which symbols have their address taken (`-faddrsig`).
+    pub address_significance: bool,
+    /// Whether a shared library hides the C functions of its packages.
+    pub hides_c_symbols: bool,
+    /// Whether `--symbols` writes DWARF line tables.
+    pub line_tables: bool,
+    /// The folder that debug information names for `std` when it comes compiled.
+    pub std_comp_dir: str,
+    /// Whether builds use musl's headers and start files in place of the system's.
+    pub musl: bool,
+    /// The clang version to prefer over newer ones on Linux.
+    pub preferred_clang: Option<u64>,
+    /// Whether every tool of a cross build is the host's own, so that a finished build can be reused.
+    pub host_tools_only: bool,
+    /// Why the target can't have this kind of output, given the target as the user wrote it.
+    pub refuse_kind: fn(Target, LinkKind, str) -> Option<str>,
+    /// The `--lto` or `--pgo` setting the target can't have, and why.
+    pub refuse_knobs: fn(EmitPurpose, BuildKnobs) -> Option<(str, str)>,
+    /// Whether `blood profile --asm` finds functions in the target's objects.
+    pub profiles_asm: bool,
     /// Whether libLLVM can compile for the target inside the `blood` process.
     pub in_process_llvm: bool,
     /// Whether the C compiler comes from a Linux distribution, whose clang may name its own vendor in
@@ -146,8 +187,8 @@ pub struct Toolchain {
     /// Explains a link that found libraries for another machine, from its error output, the system
     /// Blood runs on and that machine's CPU.
     pub library_hint: fn(str, Target, std.os.Os, Option<compiler.TargetArch>) -> Option<str>,
-    /// The libraries that an install hint for clang names besides clang.
-    pub install_hint: fn(compiler.TargetArch) -> Option<WindowsSdkHint>,
+    /// Whether a build needs Microsoft's libraries for the CPU ([[compiler.CpuTools.windows_build_tools]]).
+    pub build_tools: bool,
 
     /// The linker to run in place of a C compiler.
     pub own_linker: Option<fn() -> str>,
@@ -245,12 +286,16 @@ pub fn Target.toolchain(t: Target) -> Toolchain { t.spec.toolchain() }
 
 /// What a target without an SDK, a system linker or files of its own does. Each toolchain changes
 /// the parts that differ.
-pub fn plain_toolchain() -> Toolchain {
+pub fn plain_toolchain(linker: LinkerFamily) -> Toolchain {
     Toolchain {
+        linker, pic_flag: false, feature_flags: no_feature_flags, c_takes_features: false,
+        address_significance: true, hides_c_symbols: false, line_tables: false,
+        std_comp_dir: "", musl: false, preferred_clang: .None, host_tools_only: false,
+        refuse_kind: refuse_no_kind, refuse_knobs: refuse_no_knobs, profiles_asm: false,
         link_triple: canonical_triple, find_compiler: .None, missing_sdk: no_missing_sdk, sdk_flags: no_sdk_flags,
         c_flags: reproducible_c_flags, ms_extensions: false, in_process_llvm: false,
         distribution_clang: false, unsupported_compiler: .None, failure_hint: .None, library_hint: no_library_hint,
-        install_hint: no_install_hint,
+        build_tools: false,
         own_linker: .None, link_driver: same_link_driver, sdk_lld: .None,
         links_directly: no_direct_link, tls_descriptors: no_tls_descriptors, mold: false,
         platform_args: no_platform_args, image_args: no_image_args, kind_args: no_kind_args,
@@ -273,11 +318,14 @@ pub fn no_lto_linker() -> LtoLinker {
     }
 }
 
+priv fn no_feature_flags() -> Vec<str> { [] }
+priv fn refuse_no_kind(target: Target, kind: LinkKind, shown: str) -> Option<str> { .None }
+priv fn refuse_no_knobs(purpose: EmitPurpose, knobs: BuildKnobs) -> Option<(str, str)> { .None }
 priv fn canonical_triple(target: Target) -> str { target.triple() }
 priv fn no_missing_sdk(target: Target, links: bool) -> Option<str> { .None }
 priv fn no_sdk_flags(move flags: Vec<str>, target: Target, found_cc: str, asked_cc: str) -> Vec<str> { flags }
 priv fn no_library_hint(stderr: str, target: Target, os: std.os.Os, host_arch: Option<compiler.TargetArch>) -> Option<str> { .None }
-priv fn no_install_hint(arch: compiler.TargetArch) -> Option<WindowsSdkHint> { .None }
+
 priv fn same_link_driver(kind: LinkKind, cc_path: str, lto: LtoMode) -> str { cc_path.clone() }
 priv fn no_tls_descriptors(arch: compiler.TargetArch) -> bool { false }
 priv fn no_direct_link(lld: LinkLld) -> bool { false }

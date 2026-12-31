@@ -18,7 +18,7 @@ pub const SYSTEM_LINUX_GNU: TargetSystem = TargetSystem {
     dso_local_data: true, small_memory: false,
     tls_by_accessor: false, initial_exec_tls: true, export_mark: .None, runs_test_batches: true,
     std_os: .Linux, freestanding: false, apple_sdk: .None, macho_platform: 0, runs_on_mac: false,
-    ffi_section: .Linux,
+    ffi_section: .Linux, links_reached_c_only: false, prunes_dead_branches: false,
 }
 pub const SYSTEM_LINUX_MUSL: TargetSystem = TargetSystem { env: .Musl, ..SYSTEM_LINUX_GNU }
 
@@ -133,7 +133,7 @@ priv fn linux_is_secure(mut out: str) {
 }
 
 priv fn linux_crash_runtime(mut out: str, on: CrashInput) {
-    push_posix_crash_runtime(mut out, on, PosixCrash { thread_key_bits: 32, declare: linux_crash_declare, is_secure: linux_is_secure })
+    push_posix_crash_runtime(mut out, on, PosixCrash { thread_key_bits: 32, reads_macho: false, declare: linux_crash_declare, is_secure: linux_is_secure })
 }
 
 /// `syscall(SYS_futex, address, {WAIT,WAKE}_PRIVATE, value, 0, 0, 0)`, with the CPU's number for the call.

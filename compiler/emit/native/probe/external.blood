@@ -59,7 +59,7 @@ priv fn np_has_external_c_ext(path: str) -> bool {
 priv fn np_is_msvc_x86_triple(triple: str) -> bool needs { std.os.Libc } {
     let trimmed = triple.trim()
     if cc_target_resolved(trimmed) is Option.Some(t) {
-        return t.toolchain().ms_extensions && t.arch() is compiler.TargetArch.X86_64
+        return t.toolchain().ms_extensions && t.arch().tools().ms_asm_blocks
     }
     if trimmed == "" { return false }
     let low = std.text.lower(trimmed)

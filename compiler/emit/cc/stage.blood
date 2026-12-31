@@ -365,7 +365,7 @@ priv fn emit_llvm_options_at(cc: CcIdentity, forced: Option<i32>) -> ObjOptions 
     emit_push_feature(mut features, xclang_features)
     if forced is Option.Some { value: f } { level = f }
     let elf = match pt_opt {
-        Option.Some { value: pt } => pt.is_elf()
+        Option.Some { value: pt } => pt.obj_format().files().symbol_sections
         Option.None => false
     }
     // LibLLVM trusts IR the front end already checked across all optimization levels (including

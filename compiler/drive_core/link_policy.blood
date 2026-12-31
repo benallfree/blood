@@ -373,6 +373,16 @@ pub fn target_spelling_is_wasm(target: str) -> bool {
     lo.starts_with("wasm32") || lo.starts_with("wasm64") || (try { Target.parse(t)?.is_wasm() } catch { TargetInvalid.Unrecognized { .. } => false })
 }
 
+/// The `--lto` or `--pgo` setting in `knobs` that a build for `target` can't have, and why. `spelling` is
+/// what the user wrote, for a WebAssembly target that Blood doesn't support.
+pub fn build_knob_refusal(spelling: str, target: Option<Target>, purpose: EmitPurpose, knobs: BuildKnobs) -> Option<(str, str)> {
+    let .Some(t) = target else {
+        return if target_spelling_is_wasm(spelling) { wasm_build_knob_error(purpose, false, knobs) } else { .None }
+    }
+    let refuse = t.toolchain().refuse_knobs
+    refuse(purpose, knobs).clone()
+}
+
 priv fn lto_mode_name(mode: LtoMode) -> str {
     match mode {
         LtoMode.Off => "off"

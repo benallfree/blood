@@ -652,7 +652,7 @@ priv fn emit_prepare_release_bundle(mut prog: blood.query.ClosedBundle) fails { 
 /// because pruning only deletes dead arms and blocks).
 priv fn emit_prune_release_branches(mut prog: blood.query.ClosedBundle) {
     let .Some(target) = compiler.target_from_triple(prog.target) else { return }
-    if !compiler.target_is_wasm(target) { return }
+    if !compiler.target_system(target).prunes_dead_branches { return }
     if !(prog.const_trap is blood.query.ConstTrap.None) { return }
     let n = prog.units.len()
     if n == 0 || !emit_bundle_index_exact(prog) { return }

@@ -18,8 +18,15 @@ pub fn apple_toolchain() -> Toolchain {
             objects_command: apple_archive_objects_command,
         }),
         companion_paths: apple_companion_paths, dsym: true, link_proof: true,
-        ..plain_toolchain()
+        address_significance: false, hides_c_symbols: true, line_tables: true, std_comp_dir: ".",
+        refuse_kind: apple_refuse_kind, profiles_asm: true,
+        ..plain_toolchain(.AppleLd)
     }
+}
+
+priv fn apple_refuse_kind(target: Target, kind: LinkKind, shown: str) -> Option<str> {
+    if !link_is_apple_app(target) || link_is_archive(kind) { return .None }
+    .Some("Apple app targets build static archives only: pass --staticlib")
 }
 
 /// The triple with the oldest system version the image runs on.

@@ -315,26 +315,10 @@ pub fn qv2_link_refusal(kind: blood.drive_core.LinkKind, target: str, emit_heade
         return .Some(why)
     }
     let parsed_opt = (try blood.drive_core.Target.parse_or_host(target)).ok()
-    if parsed_opt is .Some(pt) && blood.drive_core.link_is_apple_app(pt) && !blood.drive_core.link_is_archive(kind) {
-        return .Some("Apple app targets build static archives only: pass --staticlib")
-    }
-    if parsed_opt is .Some(pt) && pt.is_wasm()
-        && kind is .Dylib | .HostExport
-    {
-        let shown = if target != "" {
-            target.clone()
-        } else {
-            blood.drive_core.host_target_triple()
-        }
-        if kind is .Dylib {
-            return .Some(
-                "--emit dylib is not supported for WebAssembly target '$shown'; pass --emit cdylib"
-            )
-        }
-        return .Some("--export-rt is not supported for WebAssembly target '$shown'")
-    }
-    if parsed_opt is .Some(pt) && pt.is_bare_elf() && !(kind is .Executable) {
-        return .Some("'${pt.triple()}' builds a complete flash image only: pass --emit exe")
+    if parsed_opt is .Some(pt) {
+        let shown = if target != "" { target.clone() } else { blood.drive_core.host_target_triple() }
+        let refuse_kind = pt.toolchain().refuse_kind
+        if refuse_kind(pt, kind, shown) is .Some(why) { return .Some(why.clone()) }
     }
     if kind is blood.drive_core.LinkKind.StaticLib {
         let archive_shown = if target != "" { target.clone() } else { blood.drive_core.host_target_triple() }
@@ -790,8 +774,8 @@ pub fn qv2_state_abi(prog: blood.query.ClosedBundle, state: Option<blood_core.De
 
 /// Package metadata names Blood source roots, not the manifest directories that own C files.
 pub fn qv2_wasm_filter_native(mut disk: blood.drive_core.Disk, root: str, reached: Set<str>, spec: blood.emit.NativeLinkSpec, target: str) -> blood.emit.NativeLinkSpec needs { std.os.Libc } {
-    let is_wasm = (try blood.drive_core.Target.parse_or_host(target)).ok() is .Some(pt) && pt.is_wasm()
-    if spec.c_sources.len() == 0 || !is_wasm { return spec.clone() }
+    let reached_only = (try blood.drive_core.Target.parse_or_host(target)).ok() is .Some(pt) && pt.system().links_reached_c_only
+    if spec.c_sources.len() == 0 || !reached_only { return spec.clone() }
     blood.emit.wasm_filter_sources(mut disk, root, reached, spec.clone())
 }
 

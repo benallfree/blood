@@ -936,25 +936,6 @@ priv fn elf_sys_artifact_name(operand: str) -> bool {
         || is_ld_linux_loader_name(base)
 }
 
-/// Whether the linker output emulation in `after` (following `is incompatible with `) disagrees
-/// with `arch`, e.g. `ld.lld` selecting `elf64-x86-64` when targeting AArch64.
-priv fn low_line_elf_output_contradicts(after: str, arch: compiler.TargetArch) -> bool {
-    match arch {
-        .Aarch64 => after.contains("x86-64")
-            || after.contains("i386")
-            || after.contains("elf32-")
-            || after.contains("bigaarch64")
-            || after.contains("armelf")
-            || after.contains("arm output")
-        .X86_64 => after.contains("aarch64")
-            || after.contains("elf32-")
-            || after.contains("armelf")
-            || after.contains("arm output")
-            || (after.contains("i386") && !after.contains("x86-64"))
-        .Wasm32 | .Thumbv7em => false
-    }
-}
-
 /// Whether `stderr` from a Linux glibc link indicates a missing or wrong-architecture cross
 /// sysroot: an ELF incompatibility naming a CRT/libc/libgcc file or contradicting `t.arch()`, or
 /// (when cross-linking) a skipped incompatible CRT/libc/libgcc file, a missing one, or `-lc`.
@@ -970,7 +951,8 @@ priv fn stderr_is_linux_glibc_cross_sysroot(
         if (try std.text.find_from(low, incomp_needle, 0)).ok() is .Some(at) {
             let after = low[at + incomp_needle.len()..low.len()].clone()
             if after.contains("elf") || after.contains(" output") {
-                if low_line_elf_output_contradicts(after, t.arch()) { return true }
+                let is_other_elf = t.arch().tools().is_other_elf
+                if is_other_elf(after) { return true }
                 let before = low[0..at].trim_end()
                 let op = after_last_sep(before, "input file ")
                     ?? after_last_sep(before, ": ")
@@ -1036,7 +1018,7 @@ priv fn wasm_ld_name_major(prog: str) -> Option<u64> {
 priv fn is_wasm_ld_invocation(cc_prog: str, target: Option<Target>) -> bool {
     if cc_prog == "" { return false }
     match target {
-        .Some(t) => t.is_wasm() && (link_prog_is_wasm_ld(cc_prog) || !link_cc_is_clang(cc_prog))
+        .Some(t) => t.toolchain().linker is .WasmLd && (link_prog_is_wasm_ld(cc_prog) || !link_cc_is_clang(cc_prog))
         .None => link_prog_is_wasm_ld(cc_prog)
     }
 }
@@ -1119,12 +1101,12 @@ pub enum CcFailure {
     }
 }
 
-priv fn win_target_or_stderr_is_arm64(target: Option<Target>, stderr: str) -> bool {
-    if target is .Some(t) {
-        return t.arch() is compiler.TargetArch.Aarch64
-    }
+/// The build tools for `target`, or for the CPU that a linker's message names.
+priv fn windows_link_build_tools(target: Option<Target>, stderr: str) -> WindowsBuildTools {
+    if target is .Some(t) && t.arch().tools().windows_build_tools is .Some(tools) { return tools() }
     let low = ascii_lower(stderr)
-    low.contains("aarch64") || low.contains("\\arm64") || low.contains("/arm64") || low.contains("'arm64'")
+    let arm64 = target is .None && (low.contains("aarch64") || low.contains("\\arm64") || low.contains("/arm64") || low.contains("'arm64'"))
+    if arm64 { windows_arm64_build_tools() } else { windows_x64_build_tools() }
 }
 
 /// Actionable prerequisite install hint for a failed `clang` / `wasm-ld` invocation, with
@@ -1147,7 +1129,7 @@ priv fn cc_prereq_hint_for(
                 }
             }
             if link_cc_is_clang(cc_prog) {
-                let win_sdk: Option<WindowsSdkHint> = if os is .Windows { windows_sdk_hint_for(target, host_arch) } else { .None }
+                let win_sdk: Option<WindowsBuildTools> = if os is .Windows { windows_build_tools_for(target, host_arch) } else { .None }
                 let how = clang_install_how(os, win_sdk)
                 let env_ex = clang_env_example(os)
                 return match os {
@@ -1174,10 +1156,7 @@ priv fn cc_prereq_hint_for(
                 return .Some("hint: the linker builds for $cpu, but got a file for $other.$retarget To build for $cpu, link the $cpu version of that file. If `LIB` points to Windows or Visual Studio libraries for $other, clear it$prompt.")
             }
             if os is .Windows && (stderr_is_missing_windows_sdk(stderr) || ascii_lower(stderr).contains("conflicts with target machine type")) {
-                if win_target_or_stderr_is_arm64(target, stderr) {
-                    return .Some("hint: Windows ARM64 SDK or MSVC CRT libraries were not found for `aarch64-pc-windows-msvc`. Install the Visual Studio ARM64 C++ build tools component (`Microsoft.VisualStudio.Component.VC.Tools.ARM64`) and Windows SDK via Visual Studio Installer or `$WINDOWS_BUILD_TOOLS_ARM64_WINGET`, or run from an ARM64 Visual Studio Developer Prompt.")
-                }
-                return .Some("hint: Windows SDK or MSVC CRT libraries were not found. Install Visual Studio Build Tools with the C++ desktop workload (`$WINDOWS_BUILD_TOOLS_WINGET`) or run from the `x64 Native Tools Command Prompt`.")
+                return .Some(windows_link_build_tools(target, stderr).missing.clone())
             }
             if !is_wasm_ld_invocation(cc_prog, target) && clang_major is .Some(major) && major < MIN_CLANG_MAJOR {
                 let how = clang_install_how(os, .None)
@@ -1228,7 +1207,7 @@ pub const CLANG_PROBE_TIMEOUT_NS: u64 = 15_000_000_000
 
 priv fn target_wasm_triple(target: Option<Target>) -> str {
     match target {
-        .Some(t) => if t.is_wasm() { t.triple() } else { WASM32_UNKNOWN.triple() }
+        .Some(t) => if t.toolchain().linker is .WasmLd { t.triple() } else { WASM32_UNKNOWN.triple() }
         .None => WASM32_UNKNOWN.triple()
     }
 }
@@ -1276,7 +1255,7 @@ priv fn stderr_is_missing_wasm_backend(stderr: str, target: Option<Target>) -> O
         return .None
     }
     match target {
-        .Some(t) => if t.is_wasm() { .Some(t.triple()) } else { .None }
+        .Some(t) => if t.toolchain().linker is .WasmLd { .Some(t.triple()) } else { .None }
         .None => {
             if low.contains("wasm32-wasip1") || low.contains("wasm32-unknown-wasi") || low.contains("wasm32-wasi") {
                 return .Some(WASM32_WASI.triple())

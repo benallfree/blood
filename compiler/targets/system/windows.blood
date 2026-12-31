@@ -11,7 +11,7 @@ pub const SYSTEM_WINDOWS: TargetSystem = TargetSystem {
     dso_local_data: true, small_memory: false,
     tls_by_accessor: false, initial_exec_tls: false, export_mark: .DllExport, runs_test_batches: true,
     std_os: .Windows, freestanding: false, apple_sdk: .None, macho_platform: 0, runs_on_mac: false,
-    ffi_section: .Windows,
+    ffi_section: .Windows, links_reached_c_only: false, prunes_dead_branches: false,
 }
 
 priv const DECL_WAKE_BY_ADDRESS_ALL_LINE: str = base_c_decl_line("WakeByAddressAll", PtrWidth.B64)
@@ -188,6 +188,37 @@ priv fn windows_test_done_c_functions(mut decls: Vec<EmitRow>, target: LlvmTarge
 }
 
 /// The hooks of Windows on x86-64.
+/// Finds the start of a function from its x86-64 unwind record. A primary `UNWIND_INFO` without
+/// `UNW_FLAG_CHAININFO` (`0x04`, bit `0x20` in byte 0) or `RUNTIME_FUNCTION_INDIRECT` (bit 0) has it in
+/// `BeginAddress`.
+priv fn windows_x64_function_start(mut out: str) {
+    push_ir_lines(mut out, [
+        "  %uwi_p = getelementptr inbounds i8, ptr %rf, i64 8\n  %uwi32 = load i32, ptr %uwi_p, align 4",
+        "  %uwi_nz = icmp ne i32 %uwi32, 0\n  %uwi_rb = and i32 %uwi32, 1\n  %uwi_ev = icmp eq i32 %uwi_rb, 0",
+        "  %uwi_can = and i1 %uwi_nz, %uwi_ev\n  br i1 %uwi_can, label %rf_x64_uwi, label %rf_done",
+        "rf_x64_uwi:\n  %uwi64 = zext i32 %uwi32 to i64\n  %uwi_va = add i64 %ib0, %uwi64\n  %uwi_ptr = inttoptr i64 %uwi_va to ptr",
+        "  %uwi_b0 = load i8, ptr %uwi_ptr, align 1\n  %uwi_ch = and i8 %uwi_b0, 32\n  %not_ch = icmp eq i8 %uwi_ch, 0",
+        "  %x64_fs = select i1 %not_ch, i64 %cand_fs, i64 0\n  br label %rf_done",
+        "rf_done:\n  %fn_start = phi i64 [ 0, %rf_entry ], [ 0, %rf_read ], [ %x64_fs, %rf_x64_uwi ]",
+    ])
+}
+
+/// Finds the start of a function from its arm64 unwind record. Only a packed record of a whole function
+/// (`Flag == 1`) has it in `BeginAddress`: `Flag == 0` `.xdata` may describe split fragments without a
+/// chain bit, `Flag == 2` is a packed fragment without a prolog, and `Flag == 3` is a link or
+/// jump-island record.
+priv fn windows_arm64_function_start(mut out: str) {
+    push_ir_lines(mut out, [
+        "  %uwd_p = getelementptr inbounds i8, ptr %rf, i64 4\n  %uwd32 = load i32, ptr %uwd_p, align 4",
+        "  %uwd_fl = and i32 %uwd32, 3\n  %is_pk = icmp eq i32 %uwd_fl, 1",
+        "  %arm_fs = select i1 %is_pk, i64 %cand_fs, i64 0\n  br label %rf_done",
+        "rf_done:\n  %fn_start = phi i64 [ 0, %rf_entry ], [ %arm_fs, %rf_read ]",
+    ])
+}
+
+priv fn windows_x64_crash_runtime(mut out: str, on: CrashInput) { push_windows_crash_runtime(mut out, on, windows_x64_function_start) }
+priv fn windows_arm64_crash_runtime(mut out: str, on: CrashInput) { push_windows_crash_runtime(mut out, on, windows_arm64_function_start) }
+
 pub fn windows_hooks() -> TargetHooks {
     TargetHooks {
         main_start: .Some(MainStart { slot_bytes: 4, slots: windows_main_slots, begin: windows_main_begin }),
@@ -204,8 +235,8 @@ pub fn windows_hooks() -> TargetHooks {
             globals: windows_thread_exit_globals, attach: windows_thread_exit_attach, after_flush: windows_thread_exit_after_flush,
         }),
         arm_feature: windows_arm_feature, cpu: x64_cpu_hooks(), futex_wake_all: windows_futex_wake_all,
-        freestanding_runtime: .None, crash_runtime: push_windows_crash_runtime, chip_startup: .None, machine: .None,
+        freestanding_runtime: .None, crash_runtime: windows_x64_crash_runtime, chip_startup: .None, machine: .None,
     }
 }
 
-pub fn windows_arm64_hooks() -> TargetHooks { TargetHooks { cpu: arm64_cpu_hooks(), ..windows_hooks() } }
+pub fn windows_arm64_hooks() -> TargetHooks { TargetHooks { cpu: arm64_cpu_hooks(), crash_runtime: windows_arm64_crash_runtime, ..windows_hooks() } }
