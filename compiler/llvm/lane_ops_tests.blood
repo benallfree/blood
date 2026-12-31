@@ -381,7 +381,7 @@ test "f16 SIMD FMA widens through f64 without hardware FP16 FMA and keeps intrin
     ]
     for (tgt, cpu, feats, wb, want) in q_cases {
         let attrs = TargetCpuAttrs { cpu: cpu.clone(), features: feats.clone() }
-        assert (if target_is_arm64(tgt) { arm64_has_f16_fma(attrs) } else { x64_has_f16_fma(attrs, wb) }) == want
+        assert (if (target_cpu(tgt).arch is .Aarch64) { arm64_has_f16_fma(attrs) } else { x64_has_f16_fma(attrs, wb) }) == want
     }
 
     // IR shape across widths 2, 4, 8 for widened vs hardware-FP16 targets.

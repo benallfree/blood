@@ -102,7 +102,7 @@ test "all 25 TARGET_PROFILES rows agree on lookup, triple parsing, CAbi, ObjForm
     assert target_errno_fn(an.target) == "__errno"
     assert an.exe_ext() == "" && an.obj_format.files().library_ext == ".so" && an.test_bin_ext() == ".bin"
     assert an.os_tag() == 0u8 && !an.is_darwin() && !an.is_apple_app() && !an.is_apple_arm64()
-    assert !an.is_windows() && !(an.obj_format is .Wasm) && target_is_arm64(LlvmTarget.Aarch64Android)
+    assert !an.is_windows() && !(an.obj_format is .Wasm) && (target_cpu(LlvmTarget.Aarch64Android).arch is .Aarch64)
     assert an.blame_section == BlameSection.DotBloodBlame && an.blame_section_name() == ".blood_blame"
     assert SYSTEM_ANDROID.apple_sdk is .None && !SYSTEM_ANDROID.runs_on_mac
     assert aapcs_align_for(LlvmTarget.Aarch64Android) is AapcsAlign.Unadjusted
@@ -207,7 +207,7 @@ test "the ten Apple arm64 rows share Darwin facts and state SDK, triple and floo
         assert p.endian == Endian.Little
         assert p.os_tag() == 1u8 && p.is_darwin()
         assert p.is_apple_app() == (i != 0u64)
-        assert p.is_apple_arm64() && target_is_arm64(targets[i])
+        assert p.is_apple_arm64() && (target_cpu(targets[i]).arch is .Aarch64)
         assert p.spelling() == spellings[i]
         assert p.triple() == triples[i]
         assert target_from_name_or_triple(spellings[i]) == .Some(TargetSpec.from_llvm(targets[i]))

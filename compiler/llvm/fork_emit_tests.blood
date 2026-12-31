@@ -465,7 +465,7 @@ test "native dev backends lower all Fork steps and fail closed on missing glue o
     }
 
     let md = fke_with_entry(base, move f_drop)
-    let dx = lower_dev(md.clone(), 0, syms.clone(), sites.clone(), .X86_64Linux)?
+    let dx = lower_dev(md, 0, syms, sites.clone(), .X86_64Linux)?
     let da = lower_dev(md, 0, syms, sites.clone(), .Aarch64MacOs)?
     assert fke_has_reloc(dx, "__blood_drop_strtag")
     assert fke_has_reloc(da, "__blood_drop_strtag")
@@ -474,13 +474,13 @@ test "native dev backends lower all Fork steps and fail closed on missing glue o
     let m_empty = base.clone()
     let (empty_opt, empty_task) = append_fork_task_outcome(mut m_empty, [])
     let me = fke_with_entry(m_empty, make_fork_seal_entry(empty_task, 1))
-    let ex = try lower_dev(me.clone(), 0, syms.clone(), sites.clone(), .X86_64Linux)
+    let ex = try lower_dev(me, 0, syms, sites.clone(), .X86_64Linux)
     let ea = try lower_dev(me, 0, syms, sites, .Aarch64MacOs)
     assert ex is .Err(.Layout(tx)) && tx == empty_opt
     assert ea is .Err(.Layout(ta)) && ta == empty_opt
 
     let no_glue = NativeProgram { owner: "no_glue" }
-    let x_gap = try lower_dev(md.clone(), 0, syms.clone(), no_glue.clone(), .X86_64Linux)
+    let x_gap = try lower_dev(md, 0, syms, no_glue.clone(), .X86_64Linux)
     let a_gap = try lower_dev(md, 0, syms, no_glue.clone(), .Aarch64MacOs)
     let n_gap = try native_image(md, [0], syms, .X86_64Linux, .None)
     assert x_gap is .Err(.Place(.DropSlotNeedsGlue))
@@ -488,14 +488,14 @@ test "native dev backends lower all Fork steps and fail closed on missing glue o
     assert n_gap is .Err(.Place(.DropSlotNeedsGlue))
 
     let mo = fke_with_entry(base, f_open.clone())
-    let mx_miss = try lower_dev(mo.clone(), 0, syms.clone(), no_glue.clone(), .X86_64Linux)
+    let mx_miss = try lower_dev(mo, 0, syms, no_glue.clone(), .X86_64Linux)
     let ma_miss = try lower_dev(mo, 0, syms, no_glue, .Aarch64MacOs)
     assert mx_miss is .Err(.Call(.MissingClosureThunk))
     assert ma_miss is .Err(.Call(.MissingClosureThunk))
 
     let tail_sites = NativeProgram { owner: "tail_thunk" }
     tail_sites.thunks.insert(1, .Tail("clean_tail"))
-    let mx_tail = try lower_dev(mo.clone(), 0, syms.clone(), tail_sites.clone(), .X86_64Linux)
+    let mx_tail = try lower_dev(mo, 0, syms, tail_sites.clone(), .X86_64Linux)
     let ma_tail = try lower_dev(mo, 0, syms, tail_sites, .Aarch64MacOs)
     assert mx_tail is .Err(.Call(.MissingClosureAdapter))
     assert ma_tail is .Err(.Call(.MissingClosureAdapter))
