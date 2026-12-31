@@ -41,12 +41,14 @@ test "a package target holds the chip, and its triple names it" {
     assert found.description == compiler.ChipDescription {
         chip: compiler.TargetChip {
             flash_origin: 0x0800_0000, flash_bytes: 0x10_0000, ram_origin: 0x2000_0000, ram_bytes: 131072,
-            irq_count: 82, has_fpu: true, uf2_family: .None,
+            irq_count: 82, core: .CortexM4F, uf2_family: .None,
         },
         startup: .None,
     }
     let soft = target_resolved([target_named("f405").replace(".CortexM4F", ".CortexM4")], "f405")?
-    assert soft.triple == "thumbv7em-f405-none-eabi" && !soft.description.chip.has_fpu
+    let small = target_resolved([target_named("rp2040").replace(".CortexM4F", ".CortexM0Plus").replace("interrupts: 82", "interrupts: 26")], "rp2040")?
+    assert small.triple == "thumbv6m-rp2040-none-eabi" && small.description.chip.core == .CortexM0Plus
+    assert soft.triple == "thumbv7em-f405-none-eabi" && soft.description.chip.core == .CortexM4
 }
 
 test "start-up writes keep their order, their revisions and where the revision is" {
@@ -77,6 +79,7 @@ test "a target that can't be built is refused where it is written" {
         (target_named("STM32"), "lowercase letter"),
         (target_named("a1").replace(".CortexM4F", ".CortexM9"), "CortexM9"),
         (target_named("a1").replace("interrupts: 82", "interrupts: 113"), "at most 112"),
+        (target_named("a1").replace(".CortexM4F", ".CortexM0Plus"), "at most 32"),
         (target_named("a1").replace(", interrupts: 82", ""), "interrupts"),
         (target_named("a1").replace("131072", "0x1_0000_0000"), "32-bit number"),
         (target_named("a1").replace("131072", "128K"), ""),

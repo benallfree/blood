@@ -49,6 +49,7 @@ test "TargetSpec covers all 27 distinct targets with zero-alloc projections and 
             .Wasm32 => .Some("-msimd128"),
             .Thumbv7em if env is .Eabi => .Some("-mcpu=cortex-m4+nofp"),
             .Thumbv7em => .Some("-mcpu=cortex-m4"),
+            .Thumbv6m => .Some("-mcpu=cortex-m0plus"),
             .Aarch64 if p.os is .Linux => .Some("-march=armv8.2-a+dotprod+lse"),
             .Aarch64 if p.os is .Windows => .Some("-march=armv8-a+lse+crypto"),
             .Aarch64 if target_system(p.target).runs_on_mac => .Some("-mcpu=apple-m1"),

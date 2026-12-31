@@ -120,6 +120,10 @@ pub struct TargetSystem {
 @derive(std.Eq, Copy)
 pub enum ExportMark { None, DllExport, WasmName }
 
+/// A microcontroller core that Blood has. `compiler/targets/cpu/` has a file for each.
+@derive(std.Eq, std.Ord, std.Hash, std.Show, bind.Pack, Copy)
+pub enum ChipCore { CortexM4, CortexM4F, CortexM0Plus }
+
 /// The chip layer: the memory and interrupts of a microcontroller, and what its files need. The
 /// linker script, the vector table and the UF2 file are made from it.
 @derive(std.Eq, std.Show, bind.Pack, Copy)
@@ -131,8 +135,7 @@ pub struct TargetChip {
     pub ram_bytes: u32,
     /// Peripheral interrupt lines after the 16 core exceptions.
     pub irq_count: u32,
-    /// Whether the core computes `f32` in hardware.
-    pub has_fpu: bool,
+    pub core: ChipCore,
     /// The id that marks UF2 files for this chip, on the chips with USB.
     pub uf2_family: Option<u32>,
 }
@@ -154,7 +157,7 @@ pub struct TargetDefinition {
     pub cpu: TargetCpu,
     pub system: TargetSystem,
     /// The microcontroller the image is for. `None` when an operating system or WebAssembly host
-    /// loads it, and for the Cortex-M4 targets whose chip comes from a package
+    /// loads it, and for the targets whose chip comes from a package
     /// ([[ChipDescription]]).
     pub chip: Option<TargetChip>,
     pub c_abi: CAbi,

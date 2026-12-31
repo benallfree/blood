@@ -26,7 +26,7 @@ test "Linux musl shares machine layout with GNU but has a distinct triple and ob
         let triple = "$arch-unknown-linux-musl"
         let musl = blood.drive_core.Target.parse(triple)?
         let gnu = blood.drive_core.Target.parse("$arch-unknown-linux-gnu")?
-        assert musl.env() is compiler.ParsedEnv.Musl && gnu.env() is compiler.ParsedEnv.Gnu
+        assert musl.spec.env() is compiler.ParsedEnv.Musl && gnu.spec.env() is compiler.ParsedEnv.Gnu
         assert musl.triple() == triple && musl.triple() != gnu.triple()
         assert musl.profile() == gnu.profile()
         let a = cc_identity_probed("clang", musl.triple(), blood.drive_core.EmitPurpose.Release, "", blood.drive_core.LtoMode.Off)
@@ -948,7 +948,7 @@ test "cc_identity_flags gives compilation-dir flags to all targets, UCRT to Wind
             let flags = cc_identity_flags(purpose, p.triple(), "", .Off)
             assert flags.contains(blood.drive_core.WINDOWS_UCRT_FLAG) == p.is_windows()
             for rf in blood.drive_core.REPRO_COMP_DIR_FLAGS { assert flags.contains(rf) }
-            assert flags.contains(blood.drive_core.COFF_ZERO_TIMESTAMP_FLAG) == p.is_coff()
+            assert flags.contains(blood.drive_core.COFF_ZERO_TIMESTAMP_FLAG) == (p.obj_format is .Coff)
             assert flags.contains("-fPIC") == (p.obj_format is .Elf)
             if p.is_windows() {
                 let k = TARGET_NATIVE_FORWARD_FLAGS.len()
@@ -2342,7 +2342,7 @@ test "Windows COFF flag keys compiler identity, keeps backing eligible, and zero
             match blood.drive_core.physical_host_target().arch() {
                 .X86_64 => ("x86_64-pc-windows-msvc", 0x64, 0x86)
                 .Aarch64 => ("aarch64-pc-windows-msvc", 0x64, 0xaa)
-                .Wasm32 | .Thumbv7em => return
+                .Wasm32 | .Thumbv7em | .Thumbv6m => return
             }
         let cc_path = blood.drive_core.cc_program()
         if !blood.drive_core.link_cc_is_clang(cc_path) { return }

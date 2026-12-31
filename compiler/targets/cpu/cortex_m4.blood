@@ -7,45 +7,34 @@ pub const CPU_CORTEX_M4: TargetCpu = TargetCpu {
     volatile_u64: false, vec16: .Eight, widens_f16: false, miscompiles_overflow_masks: false, shares_loop_divisors: true,
 }
 
+pub const CORTEX_M4_NAME: ChipCoreName =
+    ChipCoreName { core: .CortexM4, word: "CortexM4", arch: "thumbv7em", env: "eabi", max_interrupts: 112 }
+pub const CORTEX_M4F_NAME: ChipCoreName =
+    ChipCoreName { core: .CortexM4F, word: "CortexM4F", arch: "thumbv7em", env: "eabihf", max_interrupts: 112 }
+
+/// These have no chip. A package describes it.
+pub const TARGET_CORTEX_M4: TargetDefinition =
+    cortex_m_core(.CortexM4, move "thumbv7em-unknown-none-eabi", CPU_CORTEX_M4, move "-mcpu=cortex-m4+nofp")
+/// The floating-point unit's registers pass `f32`.
+pub const TARGET_CORTEX_M4F: TargetDefinition = TargetDefinition {
+    system: SYSTEM_BARE_METAL_HARD_FLOAT,
+    ..cortex_m_core(.CortexM4F, move "thumbv7em-unknown-none-eabihf", CPU_CORTEX_M4, move "-mcpu=cortex-m4")
+}
+
 pub fn cortex_m4_tools() -> CpuTools {
     CpuTools { mca_cpu: cortex_m4_mca_cpu, ..embedded_cpu_tools(move "thumbv7em", move "ARM", 8u32) }
 }
 priv fn cortex_m4_mca_cpu(target: LlvmTarget, found: str) -> str { "cortex-m4" }
 
-/// A target for `chip`, a microcontroller with this core and no operating system.
-pub fn cortex_m4_target(target: LlvmTarget, move name: str, move triple: str, chip: TargetChip) -> TargetDefinition {
-    TargetDefinition { name: .Some(name), chip: .Some(chip), ..cortex_m4_core(target, move triple, chip.has_fpu) }
-}
-
-/// This core with no chip named. One with the floating-point unit passes `f32` in its registers.
-pub fn cortex_m4_core(target: LlvmTarget, move triple: str, fpu: bool) -> TargetDefinition {
-    TargetDefinition {
-        target, name: .None, triple,
-        cpu: CPU_CORTEX_M4,
-        system: if fpu { SYSTEM_BARE_METAL_HARD_FLOAT } else { SYSTEM_BARE_METAL },
-        chip: .None,
-        c_abi: .Aapcs32, c_narrow_int_ext: .SignZeroExt, c_bool_ext: .ZeroExt,
-        c_callers_extend: true, stack_probe_attrs: "",
-        c_ignores_record_align: false, c_packs_stack_args: false, trap_sites_point_to_owner: false,
-        clang_triple: .None, std_archive: false,
-        variadic_floats_in_gprs: false, objc_stret: false,
-        data_layout: "e-m:e-p:32:32-Fi8-i64:64-v128:64:128-a:0:32-n32-S64",
-        cpu_flag: .Some(if fpu { "-mcpu=cortex-m4" } else { "-mcpu=cortex-m4+nofp" }),
-        crash_layout: .None,
-        setjmp: SETJMP_UNIX,
-        create_new_open_flags: .None,
+/// The floating-point unit is off after a reset. CPACR turns it on, before any compiled code can
+/// touch one of its registers.
+pub fn cortex_m4_code(floats: bool) -> CortexMCode {
+    let floats_on = if floats { "movw r0, #0xED88\\0Amovt r0, #0xE000\\0Aldr r1, [r0]\\0Aorr r1, r1, #0xF00000\\0Astr r1, [r0]\\0Adsb\\0Aisb\\0A" } else { "" }
+    CortexMCode {
+        reset: "cpsid i\\0A${floats_on}b __blood_start",
+        halt: "cpsid i\\0Amovw r0, :lower16:__blood_trap_reset\\0Acbz r0, 1f\\0Amovw r0, #0xED0C\\0Amovt r0, #0xE000\\0Amovw r1, #0x0004\\0Amovt r1, #0x05FA\\0Adsb\\0Astr r1, [r0]\\0Adsb\\0A1:\\0Awfi\\0Ab 1b",
+        thread_pointer: "movw r0, :lower16:__blood_tls_base\\0Amovt r0, :upper16:__blood_tls_base\\0Abx lr",
+        floats, unaligned_words: true, atomic_calls: [8], push_helpers: cortex_m4_helpers,
     }
 }
-
-priv fn cortex_m_freestanding_runtime(rt: RtInput) -> Result<str, BodyGap> { try cortex_m_rt_ir(rt) }
-
-/// The hooks of a Cortex-M target whose chip needs `chip_startup`.
-pub fn cortex_m_hooks(chip_startup: Option<fn() -> ChipStartup>) -> TargetHooks {
-    TargetHooks {
-        freestanding_runtime: .Some(cortex_m_freestanding_runtime), chip_startup, cpu: cortex_m4_cpu_hooks(), ..single_thread_hooks()
-    }
-}
-
-priv fn cortex_m4_cpu_hooks() -> CpuHooks {
-    CpuHooks { flags: CpuFlagHooks { named_cpu: arm_named_cpu, ..plain_cpu_flags() }, ..software_cpu_hooks() }
-}
+priv fn cortex_m4_helpers(mut out: str) {}

@@ -1,8 +1,0 @@
-/// Programs for a Cortex-M4 whose chip a package describes.
-///
-/// The compiler has the core. The memory, interrupts and start-up writes come from the package in a
-/// [[ChipDescription]]. The triple of such a target has the chip's name where these have `unknown`.
-namespace compiler;
-
-pub const TARGET_CORTEX_M4: TargetDefinition = cortex_m4_core(.CortexM4, move "thumbv7em-unknown-none-eabi", false)
-pub const TARGET_CORTEX_M4F: TargetDefinition = cortex_m4_core(.CortexM4F, move "thumbv7em-unknown-none-eabihf", true)

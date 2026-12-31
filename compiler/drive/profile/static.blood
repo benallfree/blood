@@ -172,7 +172,7 @@ pub fn prof_static_target_info(target_triple: str) -> ProfStaticTargetInfo {
             let arch = match ta {
                 compiler.TargetArch.Aarch64 => ProfArch.Aarch64
                 compiler.TargetArch.X86_64 => ProfArch.X86_64
-                compiler.TargetArch.Wasm32 | .Thumbv7em => ProfArch.Other
+                compiler.TargetArch.Wasm32 | .Thumbv7em | .Thumbv6m => ProfArch.Other
             }
             let matches_host = ta.tools().host == .Some(host_cpu)
             ProfStaticTargetInfo {

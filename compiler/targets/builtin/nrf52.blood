@@ -5,19 +5,19 @@
 namespace compiler;
 
 pub const TARGET_NRF52805: TargetDefinition =
-    cortex_m4_target(.Nrf52805, move "nrf52805", move "thumbv7em-nrf52805-none-eabi", CHIP_NRF52805)
+    chip_target(.Nrf52805, move "nrf52805", move "thumbv7em-nrf52805-none-eabi", CHIP_NRF52805)
 pub const TARGET_NRF52810: TargetDefinition =
-    cortex_m4_target(.Nrf52810, move "nrf52810", move "thumbv7em-nrf52810-none-eabi", CHIP_NRF52810)
+    chip_target(.Nrf52810, move "nrf52810", move "thumbv7em-nrf52810-none-eabi", CHIP_NRF52810)
 pub const TARGET_NRF52811: TargetDefinition =
-    cortex_m4_target(.Nrf52811, move "nrf52811", move "thumbv7em-nrf52811-none-eabi", CHIP_NRF52811)
+    chip_target(.Nrf52811, move "nrf52811", move "thumbv7em-nrf52811-none-eabi", CHIP_NRF52811)
 pub const TARGET_NRF52820: TargetDefinition =
-    cortex_m4_target(.Nrf52820, move "nrf52820", move "thumbv7em-nrf52820-none-eabi", CHIP_NRF52820)
+    chip_target(.Nrf52820, move "nrf52820", move "thumbv7em-nrf52820-none-eabi", CHIP_NRF52820)
 pub const TARGET_NRF52832: TargetDefinition =
-    cortex_m4_target(.Nrf52832, move "nrf52832", move "thumbv7em-nrf52832-none-eabihf", CHIP_NRF52832)
+    chip_target(.Nrf52832, move "nrf52832", move "thumbv7em-nrf52832-none-eabihf", CHIP_NRF52832)
 pub const TARGET_NRF52833: TargetDefinition =
-    cortex_m4_target(.Nrf52833, move "nrf52833", move "thumbv7em-nrf52833-none-eabihf", CHIP_NRF52833)
+    chip_target(.Nrf52833, move "nrf52833", move "thumbv7em-nrf52833-none-eabihf", CHIP_NRF52833)
 pub const TARGET_NRF52840: TargetDefinition =
-    cortex_m4_target(.Nrf52840, move "nrf52840", move "thumbv7em-nrf52840-none-eabihf", CHIP_NRF52840)
+    chip_target(.Nrf52840, move "nrf52840", move "thumbv7em-nrf52840-none-eabihf", CHIP_NRF52840)
 
 priv fn nrf52805_startup() -> ChipStartup { nrf52_startup(.Nrf52805) }
 priv fn nrf52810_startup() -> ChipStartup { nrf52_startup(.Nrf52810) }

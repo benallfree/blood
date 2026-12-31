@@ -28,10 +28,6 @@ pub struct ResolvedTarget {
     pub triple: str
     pub description: compiler.ChipDescription
 }
-
-/// The vector table is aligned to 512 bytes, room for the 16 core exceptions and this many
-/// interrupts.
-priv const TARGET_MAX_INTERRUPTS: u32 = 112
 /// A flash image starts at a multiple of the vector table's alignment.
 priv const TARGET_FLASH_ALIGN: u32 = 512
 /// The most words one `CopyWords` may copy.
@@ -167,6 +163,13 @@ priv fn pkg_target_board(tree: blood.Surface, id: blood.SurfaceExprId, fields: V
     }
 }
 
+/// The words `cpu` takes, for a message.
+priv fn pkg_core_words() -> str {
+    let words: Vec<str> = []
+    for row in compiler.CHIP_CORES { words.push("`.${row.word}`") }
+    "one of ${std.text.join(words, ", ")}"
+}
+
 priv fn pkg_target(tree: blood.Surface, id: blood.SurfaceExprId) -> PackageTarget fails { ManifestError } {
     let fields = pkg_fields(
         tree, id, "Target",
@@ -184,16 +187,16 @@ priv fn pkg_target(tree: blood.Surface, id: blood.SurfaceExprId) -> PackageTarge
         return PackageTarget { name, layer: pkg_target_board(tree, id, fields, base_id)? }
     }
     let cpu_id = pkg_need(tree, id, fields, "Target", "cpu")?
-    let has_fpu = match pkg_word(tree, cpu_id, "cpu", "`.CortexM4` or `.CortexM4F`")? {
-        "CortexM4F" => true
-        "CortexM4" => false
-        word => fail ManifestError.UnknownWord { at: tree.exprs[cpu_id.index()].span, field: "cpu", word: word.clone() }
+    let word = pkg_word(tree, cpu_id, "cpu", pkg_core_words())?
+    let .Some(core) = compiler.chip_core_named(word) else {
+        fail ManifestError.UnknownWord { at: tree.exprs[cpu_id.index()].span, field: "cpu", word: word.clone() }
     }
     let flash = pkg_target_memory(tree, id, fields, "flash")?
     let ram = pkg_target_memory(tree, id, fields, "ram")?
     let irq_count = pkg_target_u32(tree, id, fields, "Target", "interrupts")?
-    if irq_count > TARGET_MAX_INTERRUPTS {
-        fail pkg_target_shape(tree, pkg_need(tree, id, fields, "Target", "interrupts")?, "interrupts", "at most 112")
+    let most = core.name().max_interrupts
+    if irq_count > most {
+        fail pkg_target_shape(tree, pkg_need(tree, id, fields, "Target", "interrupts")?, "interrupts", "at most $most")
     }
     let uf2_family: Option<u32> = if pkg_field(fields, "uf2_family") is .Some(_) {
         .Some(pkg_target_u32(tree, id, fields, "Target", "uf2_family")?)
@@ -204,7 +207,7 @@ priv fn pkg_target(tree: blood.Surface, id: blood.SurfaceExprId) -> PackageTarge
             description: compiler.ChipDescription {
                 chip: compiler.TargetChip {
                     flash_origin: flash.origin, flash_bytes: flash.bytes, ram_origin: ram.origin, ram_bytes: ram.bytes,
-                    irq_count, has_fpu, uf2_family,
+                    irq_count, core, uf2_family,
                 },
                 startup: pkg_target_startup(tree, fields, flash.origin)?,
             },
@@ -283,7 +286,7 @@ priv fn pkg_describe_target(found: Vec<PkgFound>, target: PackageTarget, path: s
 priv fn pkg_found_target(found: Vec<PkgFound>, name: str) -> Option<ResolvedTarget> fails { WorkspaceFault } {
     let .Some((target, path)) = pkg_declared_target(found, name)? else { return .None }
     let description = pkg_describe_target(found, target, path, [])?
-    .Some(ResolvedTarget { triple: compiler.cortex_m4_chip_triple(name, description.chip.has_fpu), description })
+    .Some(ResolvedTarget { triple: description.chip.core.triple(name), description })
 }
 
 /// The triple of the target called `name` in the packages of the checkout above `root`, its

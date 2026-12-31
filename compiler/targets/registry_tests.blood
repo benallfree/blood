@@ -40,21 +40,26 @@ test "a target has a chip exactly when it has no operating system or host" {
     }
 }
 
-test "a Cortex-M4 triple names its chip, and Blood's own chips keep their targets" {
-    for (fpu, target) in [(true, LlvmTarget.CortexM4F), (false, LlvmTarget.CortexM4)] {
-        let triple = cortex_m4_chip_triple("stm32f405", fpu)
-        assert target_from_name_or_triple(triple) == .Some(TargetSpec.CortexM4 { fpu })
+test "a triple names a core and its chip, and Blood's own chips keep their targets" {
+    for row in CHIP_CORES {
+        let target = row.core.definition().target
+        let triple = row.core.triple("stm32f405")
+        assert row.core.name().word == row.word && chip_core_named(row.word) == .Some(row.core)
+        assert target_from_name_or_triple(triple) == .Some(TargetSpec.Chip(row.core))
         assert target_from_triple(triple) == .Some(target) && packaged_chip_name(" $triple ") == .Some("stm32f405")
         let d = target_definition(target)
         assert d.target == target && d.name is .None && d.chip is .None
         assert target_from_triple(d.triple) == .Some(target) && packaged_chip_name(d.triple) is .None
-        // Everything but the chip is what a built-in Cortex-M4 has.
-        let own = target_definition(if fpu { .Nrf52840 } else { .Nrf52810 })
-        assert d.profile() == TargetProfile { target, ..own.profile() }
-        assert d.data_layout == own.data_layout && d.cpu_flag == own.cpu_flag && d.system == own.system
-        assert packaged_chip_name(own.triple) is .None
     }
-    for text in ["thumbv7em-none-eabihf", "thumbv7em-a-b-none-eabihf", "thumbv7em-STM-none-eabi", "thumbv7m-stm32-none-eabi", "thumbv7em-linux-none-eabi", "thumbv7em-stm32-none-gnu"] {
+    assert chip_core_named("CortexM9") is .None
+    for (own, core) in [(LlvmTarget.Nrf52840, ChipCore.CortexM4F), (LlvmTarget.Nrf52810, ChipCore.CortexM4)] {
+        // Everything but the chip is what the core has.
+        let (chip, d) = (target_definition(own), core.definition())
+        assert chip.profile() == TargetProfile { target: own, ..d.profile() }
+        assert d.data_layout == chip.data_layout && d.cpu_flag == chip.cpu_flag && d.system == chip.system
+        assert packaged_chip_name(chip.triple) is .None
+    }
+    for text in ["thumbv7em-none-eabihf", "thumbv7em-a-b-none-eabihf", "thumbv7em-STM-none-eabi", "thumbv7m-stm32-none-eabi", "thumbv6m-stm32-none-eabihf", "thumbv7em-linux-none-eabi", "thumbv7em-stm32-none-gnu"] {
         assert target_from_name_or_triple(text) is .None
     }
 }

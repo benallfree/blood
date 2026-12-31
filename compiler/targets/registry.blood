@@ -33,9 +33,27 @@ pub fn TargetSpec.definition(s: TargetSpec) -> TargetDefinition {
         .Nrf52(.Nrf52832) => TARGET_NRF52832,
         .Nrf52(.Nrf52833) => TARGET_NRF52833,
         .Nrf52(.Nrf52840) => TARGET_NRF52840,
-        .CortexM4 { fpu: false } => TARGET_CORTEX_M4,
-        .CortexM4 { fpu: true } => TARGET_CORTEX_M4F,
+        .Chip(core) => core.definition(),
     }
+}
+
+/// The names of every core a package can use.
+pub const CHIP_CORES: [ChipCoreName; 3] = [CORTEX_M0PLUS_NAME, CORTEX_M4_NAME, CORTEX_M4F_NAME]
+
+/// How a package and a triple name `core`.
+pub fn ChipCore.name(core: ChipCore) -> ChipCoreName {
+    match core { .CortexM4 => CORTEX_M4_NAME, .CortexM4F => CORTEX_M4F_NAME, .CortexM0Plus => CORTEX_M0PLUS_NAME }
+}
+
+/// The target for a chip with this core that a package describes.
+@budget(max_heap_allocs: 0)
+pub fn ChipCore.definition(core: ChipCore) -> TargetDefinition {
+    match core { .CortexM4 => TARGET_CORTEX_M4, .CortexM4F => TARGET_CORTEX_M4F, .CortexM0Plus => TARGET_CORTEX_M0PLUS }
+}
+
+/// What the start-up code and the helpers need to know about `core`.
+pub fn ChipCore.code(core: ChipCore) -> CortexMCode {
+    match core { .CortexM4 => cortex_m4_code(false), .CortexM4F => cortex_m4_code(true), .CortexM0Plus => cortex_m0plus_code() }
 }
 
 /// The definition `t` names. Linux is glibc's; the two C libraries share a machine layout.
@@ -55,7 +73,7 @@ pub fn TargetSpec.toolchain(s: TargetSpec) -> blood.drive_core.Toolchain {
         .Windows => blood.drive_core.windows_toolchain(),
         .Android => blood.drive_core.android_toolchain(),
         .Wasm32 => blood.drive_core.wasm_toolchain(),
-        .Nrf52 | .CortexM4 => blood.drive_core.bare_metal_toolchain(),
+        .Nrf52 | .Chip => blood.drive_core.bare_metal_toolchain(),
     }
 }
 
@@ -70,7 +88,7 @@ pub fn TargetSpec.dev_images(s: TargetSpec) -> Option<blood.emit.DevImages> {
 }
 
 /// Every CPU.
-pub const TARGET_ARCHES: [TargetArch; 4] = [.Aarch64, .X86_64, .Wasm32, .Thumbv7em]
+pub const TARGET_ARCHES: [TargetArch; 5] = [.Aarch64, .X86_64, .Wasm32, .Thumbv7em, .Thumbv6m]
 
 /// What outside tools call `a`.
 pub fn TargetArch.tools(a: TargetArch) -> CpuTools {
@@ -79,6 +97,7 @@ pub fn TargetArch.tools(a: TargetArch) -> CpuTools {
         .X86_64 => x64_tools(),
         .Wasm32 => embedded_cpu_tools(move "wasm32", move "WebAssembly", 4u32),
         .Thumbv7em => cortex_m4_tools(),
+        .Thumbv6m => cortex_m0plus_tools(),
     }
 }
 
@@ -109,6 +128,6 @@ pub fn TargetSpec.hooks(s: TargetSpec) -> TargetHooks {
         .Wasm32(.Freestanding) => wasm32_unknown_hooks(),
         .Wasm32(.WasiP1) => wasm32_wasi_hooks(),
         .Nrf52(chip) => nrf52_hooks(chip),
-        .CortexM4 => cortex_m_hooks(.None),
+        .Chip => cortex_m_hooks(.None),
     }
 }

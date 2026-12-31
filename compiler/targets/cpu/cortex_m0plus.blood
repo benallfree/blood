@@ -1,0 +1,66 @@
+/// Arm's Cortex-M0+. Its instruction set is Armv6-M, which the Cortex-M0 has too, so this is also the
+/// core for chips with that one.
+///
+/// It is the Cortex-M4 without the instructions to divide, to count leading zeros, to multiply into 64
+/// bits, to change a value atomically, and to use a word at any address.
+namespace compiler;
+
+pub const CPU_CORTEX_M0PLUS: TargetCpu = TargetCpu { arch: .Thumbv6m, ..CPU_CORTEX_M4 }
+
+pub const CORTEX_M0PLUS_NAME: ChipCoreName =
+    ChipCoreName { core: .CortexM0Plus, word: "CortexM0Plus", arch: "thumbv6m", env: "eabi", max_interrupts: 32 }
+
+/// This has no chip. A package describes it.
+pub const TARGET_CORTEX_M0PLUS: TargetDefinition =
+    cortex_m_core(.CortexM0Plus, move "thumbv6m-unknown-none-eabi", CPU_CORTEX_M0PLUS, move "-mcpu=cortex-m0plus")
+
+pub fn cortex_m0plus_tools() -> CpuTools {
+    CpuTools { mca_cpu: cortex_m0plus_mca_cpu, ..embedded_cpu_tools(move "thumbv6m", move "ARM", 8u32) }
+}
+priv fn cortex_m0plus_mca_cpu(target: LlvmTarget, found: str) -> str { "cortex-m0plus" }
+
+/// Addresses come from words behind the code (`ldr r0, =...`), and only `bl` reaches a function far
+/// away.
+pub fn cortex_m0plus_code() -> CortexMCode {
+    CortexMCode {
+        reset: "cpsid i\\0Abl __blood_start",
+        halt: "cpsid i\\0Aldr r0, =__blood_trap_reset\\0Acmp r0, #0\\0Abeq 1f\\0Aldr r0, =0xE000ED0C\\0Aldr r1, =0x05FA0004\\0Adsb\\0Astr r1, [r0]\\0Adsb\\0A1:\\0Awfi\\0Ab 1b\\0A.ltorg",
+        thread_pointer: "ldr r0, =__blood_tls_base\\0Abx lr\\0A.ltorg",
+        floats: false, unaligned_words: false, atomic_calls: [1, 2, 4, 8], push_helpers: cortex_m0plus_helpers,
+    }
+}
+
+/// The Arm EABI's helpers for the missing instructions. Compiled code checks for a zero divisor before
+/// it divides.
+priv fn cortex_m0plus_helpers(mut out: str) {
+    // One bit of the quotient at a time. `%top` is the bit that shifting the remainder loses.
+    push_ir_fn(mut out, "define hidden { i32, i32 } @__aeabi_uidivmod(i32 %n, i32 %d) #0", [
+        ("entry", ["br label %bit"]),
+        ("bit", ["%i = phi i32 [ 32, %entry ], [ %in, %bit ]", "%q = phi i32 [ %n, %entry ], [ %qn, %bit ]", "%r = phi i32 [ 0, %entry ], [ %rn, %bit ]", "%top = icmp slt i32 %r, 0", "%rs = shl i32 %r, 1", "%qt = lshr i32 %q, 31", "%rb = or i32 %rs, %qt", "%fits = icmp uge i32 %rb, %d", "%take = or i1 %top, %fits", "%sub = select i1 %take, i32 %d, i32 0", "%rn = sub i32 %rb, %sub", "%one = zext i1 %take to i32", "%qs = shl i32 %q, 1", "%qn = or i32 %qs, %one", "%in = sub i32 %i, 1", "%more = icmp ne i32 %in, 0", "br i1 %more, label %bit, label %done"]),
+        ("done", ["%p0 = insertvalue { i32, i32 } poison, i32 %qn, 0", "%p1 = insertvalue { i32, i32 } %p0, i32 %rn, 1", "ret { i32, i32 } %p1"]),
+    ])
+    push_ir_fn(mut out, "define hidden { i32, i32 } @__aeabi_idivmod(i32 %n, i32 %d) #0", [
+        ("entry", ["%ns = ashr i32 %n, 31", "%ds = ashr i32 %d, 31", "%nx = xor i32 %n, %ns", "%na = sub i32 %nx, %ns", "%dx = xor i32 %d, %ds", "%da = sub i32 %dx, %ds", "%u = call { i32, i32 } @__aeabi_uidivmod(i32 %na, i32 %da)", "%uq = extractvalue { i32, i32 } %u, 0", "%ur = extractvalue { i32, i32 } %u, 1", "%qs = xor i32 %ns, %ds", "%qx = xor i32 %uq, %qs", "%q = sub i32 %qx, %qs", "%rx = xor i32 %ur, %ns", "%r = sub i32 %rx, %ns", "%p0 = insertvalue { i32, i32 } poison, i32 %q, 0", "%p1 = insertvalue { i32, i32 } %p0, i32 %r, 1", "ret { i32, i32 } %p1"]),
+    ])
+    for (name, both) in [("__aeabi_uidiv", "__aeabi_uidivmod"), ("__aeabi_idiv", "__aeabi_idivmod")] {
+        push_ir_fn(mut out, "define hidden i32 @$name(i32 %n, i32 %d) #0", [
+            ("entry", ["%u = call { i32, i32 } @$both(i32 %n, i32 %d)", "%q = extractvalue { i32, i32 } %u, 0", "ret i32 %q"]),
+        ])
+    }
+    // Halve the search five times. `%x5` still has its top bit clear only when `%x` is 0.
+    let zeros: Vec<str> = []
+    let had = "%x"
+    let halves: [(u64, u64); 5] = [(1, 16), (2, 8), (3, 4), (4, 2), (5, 1)]
+    for (step, bits) in halves {
+        let limit: u64 = 1 << (32 - bits)
+        zeros.append_move(["%low$step = icmp ult i32 $had, ${limit}", "%s$step = select i1 %low$step, i32 $bits, i32 0", "%x$step = shl i32 $had, %s$step"])
+        had = "%x$step"
+    }
+    zeros.append_move(["%n2 = add i32 %s1, %s2", "%n3 = add i32 %n2, %s3", "%n4 = add i32 %n3, %s4", "%n5 = add i32 %n4, %s5", "%none = icmp eq i32 %x, 0", "%n = select i1 %none, i32 32, i32 %n5", "ret i32 %n"])
+    push_ir_fn(mut out, "define hidden i32 @__clzsi2(i32 %x) #0", [("entry", zeros)])
+    // The product of two 64-bit numbers, from the 16-bit halves of their low words. It is assembly
+    // because LLVM could turn the same steps back into a 64-bit product, which calls this function.
+    push_ir_fn(mut out, "define hidden i64 @__aeabi_lmul(i64 %a, i64 %b) naked nounwind", [
+        ("entry", ["call void asm sideeffect \"push {r4, r5, r6, lr}\\0Amuls r1, r2, r1\\0Amuls r3, r0, r3\\0Aadds r1, r1, r3\\0Alsrs r3, r0, #16\\0Auxth r0, r0\\0Alsrs r4, r2, #16\\0Auxth r2, r2\\0Amovs r5, r0\\0Amuls r5, r2, r5\\0Amovs r6, r0\\0Amuls r6, r4, r6\\0Amuls r2, r3, r2\\0Amuls r3, r4, r3\\0Aadds r1, r1, r3\\0Alsls r0, r6, #16\\0Alsrs r6, r6, #16\\0Aadds r0, r0, r5\\0Aadcs r1, r6\\0Alsls r3, r2, #16\\0Alsrs r2, r2, #16\\0Aadds r0, r0, r3\\0Aadcs r1, r2\\0Apop {r4, r5, r6, pc}\", \"\"()", "unreachable"]),
+    ])
+}

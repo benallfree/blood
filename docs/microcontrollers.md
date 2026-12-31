@@ -1,7 +1,7 @@
 # Microcontrollers
 
-Blood builds programs for Cortex-M4 chips with no operating system. It has targets for seven nRF52 chips, and a package can
-describe other chips and boards.
+Blood builds programs for Cortex-M4, Cortex-M0 and Cortex-M0+ chips with no operating system. It has targets for seven nRF52
+chips, and a package can describe other chips and boards.
 
 ## nRF52 targets
 
@@ -29,7 +29,7 @@ Their outputs are `exe` and `ir`.
 
 ## Targets from a package
 
-A package can describe a Cortex-M4 microcontroller that Blood has no target for. This is all of a package for ST's
+A package can describe a microcontroller that Blood has no target for, when Blood has its core. This is all of a package for ST's
 STM32F405:
 
 ```blood
@@ -55,12 +55,17 @@ reads the description and runs no code from the package.
 | Field | Meaning |
 | --- | --- |
 | `name` | A lowercase letter, then lowercase letters, digits or `_`. Blood's own target names and words used in triples are refused, and so is a name that two packages describe. |
-| `cpu` | `.CortexM4F` with the single-precision FPU, or `.CortexM4` without it |
+| `cpu` | `.CortexM4F` for a Cortex-M4 with the single-precision FPU, `.CortexM4` for one without it, or `.CortexM0Plus` for a Cortex-M0 or Cortex-M0+ |
 | `flash`, `ram` | `Memory { origin, bytes }`. The vector table is at the start of flash. Give one contiguous block of RAM. |
-| `interrupts` | How many interrupts the chip has after the 16 core exceptions, at most 112 |
+| `interrupts` | How many interrupts the chip has after the 16 core exceptions, at most 112, or 32 on a Cortex-M0 or Cortex-M0+ |
 | `uf2_family` | Optional. The chip's UF2 family ID, for a UF2 file when the image starts above `flash.origin` |
 | `startup` | Optional. Register writes to make right after reset, in order, before any RAM is set up |
 | `revision` | Optional. Where the chip keeps its silicon revision, for writes that only some revisions need |
+
+The two larger cores are tested in QEMU on an nRF52 and an STM32F405, and `.CortexM0Plus` on a micro:bit, whose nRF51822 has
+a Cortex-M0. That core has no instructions for division, 64-bit products or atomic changes, so the runtime does them in
+software, atomic changes with interrupts masked. An RP2040 needs a boot block with a checksum at the start of its flash,
+which Blood does not write.
 
 A board names the target it is built on, and the part of the memory that its bootloader leaves to the program:
 

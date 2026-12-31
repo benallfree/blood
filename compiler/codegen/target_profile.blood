@@ -142,7 +142,7 @@ pub fn compiler.apple_triple_floor(t: LlvmTarget) -> Option<AppleVersion> {
     triple_os_version(parts[2])
 }
 
-/// A native, WebAssembly or microcontroller build target. Every one but the last two is a row of
+/// A native, WebAssembly or microcontroller build target. Every one but the last three is a row of
 /// `TARGET_PROFILES`, in the same order.
 @derive(std.Eq, std.Ord, std.Hash, std.Show, bind.Pack, Copy)
 pub enum LlvmTarget {
@@ -171,10 +171,11 @@ pub enum LlvmTarget {
     Nrf52832,
     Nrf52833,
     Nrf52840,
-    /// A Cortex-M4 whose chip a package describes, without and with a floating-point unit. Not in
-    /// `TARGET_PROFILES`, because neither builds an image without that package.
+    /// A [[ChipCore]] whose chip a package describes. Not in `TARGET_PROFILES`, because none builds an
+    /// image without that package.
     CortexM4,
     CortexM4F,
+    CortexM0Plus,
 }
 
 /// The instruction set a target's emitted code runs on.
@@ -185,15 +186,18 @@ pub enum TargetArch {
     Wasm32,
     /// Armv7E-M Thumb-2, the Cortex-M4 instruction set.
     Thumbv7em,
+    /// Armv6-M, the instruction set of the Cortex-M0 and Cortex-M0+.
+    Thumbv6m,
 }
 
-/// The canonical LLVM architecture token (`aarch64`, `x86_64`, `wasm32`, `thumbv7em`).
+/// The canonical LLVM architecture token (`aarch64`, `x86_64`, `wasm32`, `thumbv7em`, `thumbv6m`).
 pub fn TargetArch.llvm_name(a: TargetArch) -> str {
     match a {
         TargetArch.Aarch64 => "aarch64",
         TargetArch.X86_64 => "x86_64",
         TargetArch.Wasm32 => "wasm32",
         .Thumbv7em => "thumbv7em",
+        .Thumbv6m => "thumbv6m",
     }
 }
 
@@ -359,17 +363,9 @@ pub fn TargetProfile.os_tag(p: TargetProfile) -> u8 {
 pub fn TargetProfile.is_darwin(p: TargetProfile) -> bool { p.os_tag() == 1u8 }
 
 /// Whether this target runs on Windows: Win32 and UCRT symbols, MSVC driver flags and system
-/// libraries. The container format is [[TargetProfile.is_coff]]'s question.
+/// libraries. `obj_format` has the container format.
 @budget(max_heap_allocs: 0)
 pub fn TargetProfile.is_windows(p: TargetProfile) -> bool { p.os is .Windows }
-
-/// Whether this target emits COFF objects and PE images, whatever OS loads them: COMDAT,
-/// `/alternatename` linkage and `lld-link` syntax. Never implies Win32.
-pub fn TargetProfile.is_coff(p: TargetProfile) -> bool { p.obj_format is .Coff }
-
-/// Whether this target emits WebAssembly.
-@budget(max_heap_allocs: 0)
-pub fn TargetProfile.is_wasm(p: TargetProfile) -> bool { p.obj_format is ObjFormat.Wasm }
 
 /// Whether this target is an Apple app destination (everything Apple except macOS).
 @budget(max_heap_allocs: 0)
@@ -386,10 +382,6 @@ pub fn TargetProfile.is_apple_arm64(p: TargetProfile) -> bool {
 /// Whether `t` emits AArch64 code.
 @budget(max_heap_allocs: 0)
 pub fn compiler.target_is_arm64(t: LlvmTarget) -> bool { target_profile(t).arch is TargetArch.Aarch64 }
-
-/// Whether `t` emits WebAssembly.
-@budget(max_heap_allocs: 0)
-pub fn compiler.target_is_wasm(t: LlvmTarget) -> bool { target_profile(t).is_wasm() }
 
 /// The blame metadata section spelling (empty when omitted on Windows and freestanding wasm32).
 pub fn TargetProfile.blame_section_name(p: TargetProfile) -> str {
@@ -452,7 +444,7 @@ pub enum Nrf52Chip { Nrf52805, Nrf52810, Nrf52811, Nrf52820, Nrf52832, Nrf52833,
 
 /// Closed, valid-by-construction compilation target.
 /// Exact cardinality: 2 macOS + 9 Apple app + 4 Linux + 2 Windows + 1 Android + 2 Wasm32
-/// + 7 nRF52 + 2 Cortex-M4 for chips from packages = 29.
+/// + 7 nRF52 + 3 cores for chips from packages = 30.
 @derive(std.Eq, std.Ord, std.Show, bind.Pack, Copy)
 pub enum TargetSpec {
     Darwin(DarwinTarget),
@@ -461,13 +453,13 @@ pub enum TargetSpec {
     Android,
     Wasm32(WasmEnv),
     Nrf52(Nrf52Chip),
-    /// A Cortex-M4 whose chip a package describes ([[ChipDescription]]).
-    CortexM4 { fpu: bool },
+    /// A core whose chip a package describes ([[ChipDescription]]).
+    Chip(ChipCore),
 }
 
 impl std.Hash for TargetSpec {
     fn hash(s: TargetSpec) -> u64 {
-        // Hash the flat (llvm_target, env) pair so all 29 targets stay distinct.
+        // Hash the flat (llvm_target, env) pair so all 30 targets stay distinct.
         std.Hash.hash((s.llvm_target(), s.env()))
     }
 }
@@ -512,8 +504,9 @@ pub fn TargetSpec.from_llvm(t: LlvmTarget) -> TargetSpec {
         .Nrf52832 => .Nrf52(.Nrf52832),
         .Nrf52833 => .Nrf52(.Nrf52833),
         .Nrf52840 => .Nrf52(.Nrf52840),
-        .CortexM4 => .CortexM4 { fpu: false },
-        .CortexM4F => .CortexM4 { fpu: true },
+        .CortexM4 => .Chip(.CortexM4),
+        .CortexM4F => .Chip(.CortexM4F),
+        .CortexM0Plus => .Chip(.CortexM0Plus),
     }
 }
 
@@ -578,20 +571,15 @@ priv fn triple_vendor_is_distro(part: str) -> bool {
 /// `_`, and no word a triple already gives a meaning. The name becomes a triple's vendor field.
 pub fn compiler.chip_name_ok(name: str) -> bool { name != "none" && triple_vendor_is_distro(name) }
 
-/// The vendor field of the Cortex-M4 triple `name` and whether the chip has a floating-point unit,
-/// or `None` for any other text.
-priv fn cortex_m4_triple(name: str) -> Option<(str, bool)> {
+/// The vendor field and the core of the microcontroller triple `name`, or `None` for any other text.
+priv fn chip_triple(name: str) -> Option<(str, ChipCore)> {
     let parts = name.split("-")
-    if parts.len() != 4 || parts[0] != "thumbv7em" || parts[2] != "none" { return .None }
+    if parts.len() != 4 || parts[2] != "none" { return .None }
     if parts[1] != "unknown" && !chip_name_ok(parts[1]) { return .None }
-    if parts[3] == "eabihf" { .Some((parts[1].clone(), true)) }
-    else if parts[3] == "eabi" { .Some((parts[1].clone(), false)) }
-    else { .None }
-}
-
-/// The triple of the Cortex-M4 target a package calls `name`.
-pub fn compiler.cortex_m4_chip_triple(name: str, fpu: bool) -> str {
-    "thumbv7em-$name-none-${if fpu { "eabihf" } else { "eabi" }}"
+    for row in CHIP_CORES {
+        if row.arch == parts[0] && row.env == parts[3] { return .Some((parts[1].clone(), row.core)) }
+    }
+    .None
 }
 
 /// The chip that `triple` names and only a package can describe, or `None` when the compiler has
@@ -599,7 +587,7 @@ pub fn compiler.cortex_m4_chip_triple(name: str, fpu: bool) -> str {
 pub fn compiler.packaged_chip_name(triple: str) -> Option<str> {
     let text = triple.trim()
     if triple_shortcut(text) is .Some(_) { return .None }
-    let .Some((name, _)) = cortex_m4_triple(text) else { return .None }
+    let .Some((name, _)) = chip_triple(text) else { return .None }
     if name == "unknown" { .None } else { .Some(name) }
 }
 
@@ -778,7 +766,7 @@ priv fn parse_triple_checked(name: str) -> Result<TargetSpec, AppleTripleRejecti
     if triple_shortcut(name) is .Some(value) {
         return .Ok(TargetSpec.from_llvm(value))
     }
-    if cortex_m4_triple(name) is .Some((_, fpu)) { return .Ok(.CortexM4 { fpu }) }
+    if chip_triple(name) is .Some((_, core)) { return .Ok(.Chip(core)) }
     let parts: Vec<str> = name.split("-")
     let n: u64 = parts.len()
     if n < 2 || n > 4 { return .Err(.Unrecognized) }

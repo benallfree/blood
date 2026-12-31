@@ -10,7 +10,7 @@ namespace compiler;
 /// pointer in entry 0.
 priv const CORTEX_M_CORE_VECTORS: u64 = 16
 
-/// Emit the self-contained bare-metal runtime IR (`rt.ll`) for the Cortex-M4 target `rt` names.
+/// Emit the self-contained bare-metal runtime IR (`rt.ll`) for the Cortex-M target `rt` names.
 pub fn cortex_m_rt_ir(rt: RtInput) -> str fails { BodyGap } {
     if !(rt.mode is RtMode.Program) {
         fail BodyGap { reason: "a bare-metal target builds a complete image, not a library" }
@@ -23,19 +23,22 @@ pub fn cortex_m_rt_ir(rt: RtInput) -> str fails { BodyGap } {
         .None => built_in_chip(spec) ?? fail BodyGap { reason: "no package describes the chip of ${rt.target}" },
     }
     let chip = described.chip
+    let code = chip.core.code()
     let out = freestanding_rt_ir(rt, spec.llvm_target(), cortex_m_page_source())?
-    push_cortex_m_startup(mut out, chip)
+    push_cortex_m_startup(mut out, chip, code)
     push_register_access(mut out)
     push_chip_init(mut out, match described.startup {
         .Some(startup) => startup.clone(),
         .None => ChipStartup { revision: ChipRevision { at: chip.flash_origin, blank: .None }, writes: [] },
     })
-    push_aeabi_memory(mut out)
+    push_aeabi_memory(mut out, code)
     push_aeabi_shifts(mut out)
     push_aeabi_division(mut out)
     push_aeabi_f32_i64(mut out)
-    push_soft_float(mut out, if chip.has_fpu { .Hardware } else { .Software })
-    push_cortex_m_atomics(mut out)
+    push_soft_float(mut out, if code.floats { .Hardware } else { .Software })
+    push_cortex_m_atomics(mut out, code)
+    let push_helpers = code.push_helpers
+    push_helpers(mut out)
     out
 }
 
@@ -59,7 +62,7 @@ priv fn cortex_m_page_source() -> FreestandingPageSource {
 /// Interrupts are masked before anything else and stay masked. A handler would run in the middle
 /// of the allocator and other code that expects to finish undisturbed, so programs wait for
 /// interrupts with `std.ffi.irq` instead.
-priv fn push_cortex_m_startup(mut out: str, chip: TargetChip) {
+priv fn push_cortex_m_startup(mut out: str, chip: TargetChip, code: CortexMCode) {
     for sym in [
         "stack_top", "vectors_start", "data_load", "data_start", "data_end", "bss_start", "bss_end", "tls_base",
     ] {
@@ -72,15 +75,8 @@ priv fn push_cortex_m_startup(mut out: str, chip: TargetChip) {
     out.push("], section \".vectors\", align 512\n")
     // What `main` returned, for a debugger: there is no caller to report it to.
     out.push("@__blood_exit_status = hidden global i32 0, align 4\n")
-    // Reset enables the FPU (CPACR, coprocessors 10 and 11) before any compiled code can touch a
-    // floating-point register, so it is assembly with no prologue.
-    let fpu_on = if chip.has_fpu { "movw r0, #0xED88\\0Amovt r0, #0xE000\\0Aldr r1, [r0]\\0Aorr r1, r1, #0xF00000\\0Astr r1, [r0]\\0Adsb\\0Aisb\\0A" } else { "" }
-    push_ir_fn(mut out, "define hidden void @__blood_reset() naked noreturn nounwind", [
-        ("entry", [
-            "call void asm sideeffect \"cpsid i\\0A${fpu_on}b __blood_start\", \"\"()",
-            "unreachable",
-        ]),
-    ])
+    // Nothing is set up when these run, so they are assembly with no prologue.
+    push_naked_asm(mut out, "void @__blood_reset()", "noreturn ", code.reset)
     push_ir_fn(mut out, "define hidden void @__blood_start() noreturn #0", [
         // VTOR: a bootloader may have started this image from an address other than 0.
         ("entry", ["%vt = ptrtoint ptr @__blood_vectors_start to i32", "store volatile i32 %vt, ptr inttoptr (i32 -536810232 to ptr), align 4", "call void @__blood_chip_init()", "br label %copy"]),
@@ -92,28 +88,42 @@ priv fn push_cortex_m_startup(mut out: str, chip: TargetChip) {
         ("idle", ["call void asm sideeffect \"wfi\", \"\"()", "br label %idle"]),
     ])
     out.push("declare i32 @main(i32, ptr, ptr)\n")
-    push_ir_fn(mut out, "define hidden void @__blood_halt() naked noreturn nounwind", [
-        // The linker script sets __blood_trap_reset to 0 or 1. 1 asks for a system reset through AIRCR.
-        ("entry", ["call void asm sideeffect \"cpsid i\\0Amovw r0, :lower16:__blood_trap_reset\\0Acbz r0, 1f\\0Amovw r0, #0xED0C\\0Amovt r0, #0xE000\\0Amovw r1, #0x0004\\0Amovt r1, #0x05FA\\0Adsb\\0Astr r1, [r0]\\0Adsb\\0A1:\\0Awfi\\0Ab 1b\", \"\"()", "unreachable"]),
-    ])
+    // The linker script sets __blood_trap_reset to 0 or 1. 1 asks for a system reset through AIRCR.
+    push_naked_asm(mut out, "void @__blood_halt()", "noreturn ", code.halt)
     // `std.ffi.irq.wait`. A masked interrupt still ends `wfi`.
     push_ir_fn(mut out, "define hidden void @__blood_wait_for_interrupt() naked nounwind", [
         ("entry", ["call void asm sideeffect \"dsb\\0Awfi\\0Abx lr\", \"\"()", "unreachable"]),
     ])
     // One thread, so one thread-local block. The function must preserve every register but r0.
-    push_ir_fn(mut out, "define hidden ptr @__aeabi_read_tp() naked nounwind", [
-        ("entry", ["call void asm sideeffect \"movw r0, :lower16:__blood_tls_base\\0Amovt r0, :upper16:__blood_tls_base\\0Abx lr\", \"\"()", "unreachable"]),
+    push_naked_asm(mut out, "ptr @__aeabi_read_tp()", "", code.thread_pointer)
+}
+
+priv fn push_naked_asm(mut out: str, head: str, attrs: str, text: str) {
+    push_ir_fn(mut out, "define hidden $head naked ${attrs}nounwind", [
+        ("entry", ["call void asm sideeffect \"$text\", \"\"()", "unreachable"]),
     ])
 }
 
 /// The Arm EABI memory helpers. LLVM lowers the `llvm.memcpy` family to these, including the calls
 /// inside the shared runtime's own `memcpy`, so they are written as loops over plain loads and
-/// stores. Word accesses may be unaligned, which ARMv7E-M allows for single loads and stores.
-priv fn push_aeabi_memory(mut out: str) {
+/// stores. They use words at any address on a core that allows it, and only aligned words elsewhere.
+priv fn push_aeabi_memory(mut out: str, code: CortexMCode) {
+    let align: u64 = if code.unaligned_words { 1 } else { 4 }
+    let words = "%wn = and i32 %n, -4"
+    let copy_words: Vec<str> = if code.unaligned_words { [words.clone()] } else {
+        ["%da = ptrtoint ptr %d to i32", "%sa = ptrtoint ptr %s to i32", "%both = or i32 %da, %sa", "%off = and i32 %both, 3", "%even = icmp eq i32 %off, 0", "%whole = and i32 %n, -4", "%wn = select i1 %even, i32 %whole, i32 0"]
+    }
+    let fill_words: Vec<str> = if code.unaligned_words { [words] } else {
+        ["%da = ptrtoint ptr %d to i32", "%off = and i32 %da, 3", "%even = icmp eq i32 %off, 0", "%whole = and i32 %n, -4", "%wn = select i1 %even, i32 %whole, i32 0"]
+    }
+    copy_words.push("br label %words")
+    let fill: Vec<str> = ["%b = trunc i32 %c to i8", "%b32 = zext i8 %b to i32", "%w = mul i32 %b32, 16843009"]
+    fill.append_move(fill_words)
+    fill.push("br label %words")
     push_ir_fn(mut out, "define hidden void @__aeabi_memcpy(ptr %d, ptr %s, i32 %n) #0", [
-        ("entry", ["%wn = and i32 %n, -4", "br label %words"]),
+        ("entry", copy_words),
         ("words", ["%i = phi i32 [ 0, %entry ], [ %in, %word ]", "%wm = icmp ult i32 %i, %wn", "br i1 %wm, label %word, label %tail"]),
-        ("word", ["%wsp = getelementptr i8, ptr %s, i32 %i", "%wdp = getelementptr i8, ptr %d, i32 %i", "%w = load i32, ptr %wsp, align 1", "store i32 %w, ptr %wdp, align 1", "%in = add i32 %i, 4", "br label %words"]),
+        ("word", ["%wsp = getelementptr i8, ptr %s, i32 %i", "%wdp = getelementptr i8, ptr %d, i32 %i", "%w = load i32, ptr %wsp, align $align", "store i32 %w, ptr %wdp, align $align", "%in = add i32 %i, 4", "br label %words"]),
         ("tail", ["%j = phi i32 [ %wn, %words ], [ %jn, %byte ]", "%bm = icmp ult i32 %j, %n", "br i1 %bm, label %byte, label %done"]),
         ("byte", ["%bsp = getelementptr i8, ptr %s, i32 %j", "%bdp = getelementptr i8, ptr %d, i32 %j", "%b = load i8, ptr %bsp, align 1", "store i8 %b, ptr %bdp, align 1", "%jn = add i32 %j, 1", "br label %tail"]),
         ("done", ["ret void"]),
@@ -128,9 +138,9 @@ priv fn push_aeabi_memory(mut out: str) {
     ])
     // The EABI passes the length before the fill value, the reverse of C's `memset`.
     push_ir_fn(mut out, "define hidden void @__aeabi_memset(ptr %d, i32 %n, i32 %c) #0", [
-        ("entry", ["%b = trunc i32 %c to i8", "%b32 = zext i8 %b to i32", "%w = mul i32 %b32, 16843009", "%wn = and i32 %n, -4", "br label %words"]),
+        ("entry", fill),
         ("words", ["%i = phi i32 [ 0, %entry ], [ %in, %word ]", "%wm = icmp ult i32 %i, %wn", "br i1 %wm, label %word, label %tail"]),
-        ("word", ["%wdp = getelementptr i8, ptr %d, i32 %i", "store i32 %w, ptr %wdp, align 1", "%in = add i32 %i, 4", "br label %words"]),
+        ("word", ["%wdp = getelementptr i8, ptr %d, i32 %i", "store i32 %w, ptr %wdp, align $align", "%in = add i32 %i, 4", "br label %words"]),
         ("tail", ["%j = phi i32 [ %wn, %words ], [ %jn, %byte ]", "%bm = icmp ult i32 %j, %n", "br i1 %bm, label %byte, label %done"]),
         ("byte", ["%bdp = getelementptr i8, ptr %d, i32 %j", "store i8 %b, ptr %bdp, align 1", "%jn = add i32 %j, 1", "br label %tail"]),
         ("done", ["ret void"]),
@@ -218,26 +228,31 @@ priv fn push_aeabi_division(mut out: str) {
     ])
 }
 
-/// 64-bit atomics, which ARMv7E-M has no instructions for. Each runs with interrupts masked: on one
-/// core that is enough, and it restores the caller's mask so it nests.
-priv fn push_cortex_m_atomics(mut out: str) {
+/// Atomics of the sizes that the core has no instructions for. Each runs with interrupts masked: on
+/// one core that is enough, and it restores the caller's mask so it nests.
+priv fn push_cortex_m_atomics(mut out: str, code: CortexMCode) {
     let enter = "%pm = call i32 asm sideeffect \"mrs $$0, primask\\0Acpsid i\", \"=r,~{memory}\"()"
     let leave = "call void asm sideeffect \"msr primask, $$0\", \"r,~{memory}\"(i32 %pm)"
-    push_ir_fn(mut out, "define hidden i64 @__atomic_load_8(ptr %p, i32 %o) #0", [
-        ("entry", [enter.clone(), "%v = load i64, ptr %p, align 8", leave.clone(), "ret i64 %v"]),
-    ])
-    push_ir_fn(mut out, "define hidden void @__atomic_store_8(ptr %p, i64 %v, i32 %o) #0", [
-        ("entry", [enter.clone(), "store i64 %v, ptr %p, align 8", leave.clone(), "ret void"]),
-    ])
-    push_ir_fn(mut out, "define hidden i64 @__atomic_exchange_8(ptr %p, i64 %v, i32 %o) #0", [
-        ("entry", [enter.clone(), "%old = load i64, ptr %p, align 8", "store i64 %v, ptr %p, align 8", leave.clone(), "ret i64 %old"]),
-    ])
-    for op in ["add", "sub", "and", "or", "xor"] {
-        push_ir_fn(mut out, "define hidden i64 @__atomic_fetch_${op}_8(ptr %p, i64 %v, i32 %o) #0", [
-            ("entry", [enter.clone(), "%old = load i64, ptr %p, align 8", "%new = $op i64 %old, %v", "store i64 %new, ptr %p, align 8", leave.clone(), "ret i64 %old"]),
+    for size in code.atomic_calls {
+        let ty = "i${size * 8}"
+        // A result narrower than a register is widened with zeros.
+        let ret = if size < 4 { "zeroext $ty" } else { ty.clone() }
+        push_ir_fn(mut out, "define hidden $ret @__atomic_load_$size(ptr %p, i32 %o) #0", [
+            ("entry", [enter.clone(), "%v = load $ty, ptr %p, align $size", leave.clone(), "ret $ty %v"]),
+        ])
+        push_ir_fn(mut out, "define hidden void @__atomic_store_$size(ptr %p, $ty %v, i32 %o) #0", [
+            ("entry", [enter.clone(), "store $ty %v, ptr %p, align $size", leave.clone(), "ret void"]),
+        ])
+        push_ir_fn(mut out, "define hidden $ret @__atomic_exchange_$size(ptr %p, $ty %v, i32 %o) #0", [
+            ("entry", [enter.clone(), "%old = load $ty, ptr %p, align $size", "store $ty %v, ptr %p, align $size", leave.clone(), "ret $ty %old"]),
+        ])
+        for op in ["add", "sub", "and", "or", "xor"] {
+            push_ir_fn(mut out, "define hidden $ret @__atomic_fetch_${op}_$size(ptr %p, $ty %v, i32 %o) #0", [
+                ("entry", [enter.clone(), "%old = load $ty, ptr %p, align $size", "%new = $op $ty %old, %v", "store $ty %new, ptr %p, align $size", leave.clone(), "ret $ty %old"]),
+            ])
+        }
+        push_ir_fn(mut out, "define hidden zeroext i1 @__atomic_compare_exchange_$size(ptr %p, ptr %e, $ty %v, i32 %so, i32 %fo) #0", [
+            ("entry", [enter.clone(), "%old = load $ty, ptr %p, align $size", "%want = load $ty, ptr %e, align $size", "%eq = icmp eq $ty %old, %want", "%new = select i1 %eq, $ty %v, $ty %old", "store $ty %new, ptr %p, align $size", "store $ty %old, ptr %e, align $size", leave.clone(), "ret i1 %eq"]),
         ])
     }
-    push_ir_fn(mut out, "define hidden zeroext i1 @__atomic_compare_exchange_8(ptr %p, ptr %e, i64 %v, i32 %so, i32 %fo) #0", [
-        ("entry", [enter.clone(), "%old = load i64, ptr %p, align 8", "%want = load i64, ptr %e, align 8", "%eq = icmp eq i64 %old, %want", "%new = select i1 %eq, i64 %v, i64 %old", "store i64 %new, ptr %p, align 8", "store i64 %old, ptr %e, align 8", leave.clone(), "ret i1 %eq"]),
-    ])
 }
