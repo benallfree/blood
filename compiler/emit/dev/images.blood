@@ -1,0 +1,94 @@
+/// What sets one target's development images apart from another's.
+///
+/// An image is a program that Blood's own code generator wrote for a development build. A target that
+/// can have one names its [[DevImages]] in `TargetSpec.dev_images`. The code that chooses a
+/// generator and plans test runs reads these facts, so it never asks which target it
+/// has.
+namespace blood.emit;
+
+@derive(Copy)
+pub struct DevImages {
+    /// The system and CPU of a computer that runs these images. Only such a computer builds them.
+    pub os: std.os.Os
+    pub arch: std.os.CpuArch
+    /// Whether `blood test` uses the target's own generator when `BLOOD_DEV_BACKEND` is unset.
+    pub tests_by_default: bool
+    /// Whether the program's runtime stays loaded in a worker process, which tests then need.
+    /// `BLOOD_DEV_JIT=0` turns the worker off.
+    pub resident: bool
+    /// Whether a package's C objects, libraries and linker flags can go into an image.
+    pub links_packages: bool
+    /// Whether a cached image is tied to the linker and `libLLVM` that made its runtime, besides the
+    /// C compiler.
+    pub pins_linker: bool
+    /// Whether a program can use the standard library's shared development runtime, or no runtime,
+    /// in place of one built for it.
+    pub shared_runtime: bool
+}
+
+/// Which code generator a development build uses.
+@derive(Eq, bind.Pack, Copy)
+pub enum DevGenerator {
+    Llvm
+    /// Blood's own, for this target.
+    Own(compiler.LlvmTarget)
+}
+
+/// The facts about `on`'s development images, or `None` when only LLVM builds for it.
+pub fn dev_images(on: compiler.LlvmTarget) -> Option<DevImages> { compiler.TargetSpec.from_llvm(on).dev_images() }
+
+/// Whether a cached image of `on` is tied to its linker, as [[DevImages.pins_linker]] says.
+pub fn dev_pins_linker(on: compiler.LlvmTarget) -> bool { dev_images(on) is .Some(images) && images.pins_linker }
+
+/// The name `BLOOD_DEV_BACKEND` picks Blood's own generator for `on` by, or an empty text when Blood
+/// has none.
+pub fn dev_generator_name(on: compiler.LlvmTarget) -> str {
+    let .Some(make) = compiler.target_hooks(on).machine else { return "" }
+    make().name.clone()
+}
+
+/// Every target with development images, in the order of `TARGET_PROFILES`.
+pub fn dev_image_targets() -> Vec<compiler.LlvmTarget> {
+    [p.target for p in compiler.TARGET_PROFILES if dev_images(p.target) is .Some(_)]
+}
+
+/// Whether a package's C objects and link flags reach the program that `generator` builds.
+pub fn DevGenerator.links_packages(generator: DevGenerator) -> bool {
+    match generator {
+        .Llvm => true
+        .Own(on) => dev_images(on) is .Some(images) && images.links_packages
+    }
+}
+
+/// The target whose own generator builds this program, or `None` when LLVM does.
+pub fn dev_image_candidate(purpose: blood.drive_core.EmitPurpose, target: str, opts: ConductBuildOptions) -> Option<compiler.LlvmTarget> needs { std.os.Libc } {
+    let .Own(on) = dev_generator_for(opts) else { return .None }
+    let .Some(images) = dev_images(on) else { return .None }
+    // Line tables need the LLVM object path, whatever BLOOD_DEV_BACKEND says.
+    let fits = !opts.symbols && opts.locate is .Off && opts.kind is .Executable
+        && opts.state_abi is .None && opts.emit_header is .None
+    let host = provide { std.sys.SystemEnv } { std.os.host_arch() }
+    if fits && images.serves(on, purpose, target) && images.runs_on(std.os.target(), host) { .Some(on) } else { .None }
+}
+
+/// Whether these images, which are `on`'s, are what a build for `purpose` and `target` wants.
+pub fn DevImages.serves(images: DevImages, on: compiler.LlvmTarget, purpose: blood.drive_core.EmitPurpose, target: str) -> bool {
+    (purpose is .Dev || purpose is .Test) && compiler.target_from_triple(target) == .Some(on)
+}
+
+pub fn DevImages.runs_on(images: DevImages, os: std.os.Os, arch: Option<std.os.CpuArch>) -> bool {
+    images.os == os && arch == .Some(images.arch)
+}
+
+/// Programs for arm64 macOS, which Blood patches in place and signs itself.
+pub const MACOS_ARM64_DEV_IMAGES: DevImages = DevImages {
+    os: .MacOs, arch: .Aarch64, tests_by_default: true, resident: false, links_packages: true,
+    pins_linker: false, shared_runtime: false,
+}
+
+/// Programs for x86-64 Linux, which a worker loads one function at a time. In-process `libLLVM` is
+/// the default for its tests.
+pub const LINUX_X64_DEV_IMAGES: DevImages = DevImages {
+    os: .Linux, arch: .X86_64, tests_by_default: false, resident: true, links_packages: false,
+    pins_linker: true, shared_runtime: true,
+}

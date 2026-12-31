@@ -1077,7 +1077,7 @@ priv fn dev_prepare_selection_with(mut cs: blood.query.QuerySession, mut selecti
         }
     }
     if prog.target != c.target || !(prog.rt_mode is .Program) { fail blood.dev.Fallback { reason: "not a program" } }
-    if c.backend is .X64 { prog.rt_mode = .Resident }
+    if dev_images(c.on) is .Some(images) && images.resident { prog.rt_mode = .Resident }
     let check = dev_closure_labels_with(prog, layer1)?
     let n_rows = selection.rows.len()
     if dir.bodies.len() < n_rows { dir.bodies.reserve(n_rows - dir.bodies.len()) }
@@ -1091,7 +1091,7 @@ priv fn dev_prepare_selection_with(mut cs: blood.query.QuerySession, mut selecti
     }
     if dir.bodies.len() != selection.rows.len() { fail EmitFault.BodyGap { item: "query", reason: "duplicate unit" } }
     let roots = dev_roots(prog)?
-    let backend = if c.backend is .X64 { "x64" } else { "arm64" }
+    let backend = dev_generator_name(c.on)
     let planned = std.rt.monotonic_ns()
     dev_stats("backend=$backend phase=verify units=${prog.units.len()} plan_ns=${planned - start}")
     let checked = dev_checked_closure(prog, move check)?

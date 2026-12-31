@@ -917,14 +917,14 @@ pub struct NativeBuildProof.DevGuard {
 
 /// Capture a pre-link `.Test` proof for `package` using `package`'s pinned compiler identity and
 /// ordered compiled `c_sources` objects. Returns `.None` when `package` was not pinned on a system
-/// disk, when `opts.dev_backend` is `.X64`, when the pinned `native_objs` do not start with
+/// disk, when `opts.dev_generator` leaves package link inputs out, when the pinned `native_objs` do not start with
 /// `opts.link.inputs.native_objs`, or when the source spec cannot be proved.
 pub fn NativeBuildProof.begin_dev(
     opts: ConductBuildOptions,
     package: DevPackage,
     mut disk: blood.drive_core.Disk,
 ) -> Option<NativeBuildProof.DevGuard> needs { std.os.Libc } {
-    if !disk.is_system() || opts.dev_backend is .Some(.X64) || !package.proved { return .None }
+    if !disk.is_system() || (opts.dev_generator is .Some(generator) && !generator.links_packages()) || !package.proved { return .None }
     let .Some(pin) = package.native_pin else { return .None }
     if !pin.disk_is_system { return .None }
     let declared = opts.link.inputs.native_objs

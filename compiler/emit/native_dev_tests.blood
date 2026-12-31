@@ -297,47 +297,51 @@ test "one uncaptured closure uses a Darwin tail entry but a Linux provider adapt
 }
 
 test "the development selector opts in only by architecture" {
-    assert dev_backend_of(" arm64 ") == .Some(.Arm64)
-    assert dev_backend_of(" X64 ") == .Some(.X64)
-    assert dev_backend_of("llvm") == .Some(.Llvm)
-    assert dev_backend_of("native") == .Some(.Llvm)
+    assert dev_generator_of(" arm64 ") == .Some(.Own(.Aarch64MacOs))
+    assert dev_generator_of(" X64 ") == .Some(.Own(.X86_64Linux))
+    assert dev_generator_of("llvm") == .Some(.Llvm)
+    assert dev_generator_of("native") == .Some(.Llvm)
     // Legacy V1 stays on LLVM: only the K2 helper prefers the host direct backend.
-    assert dev_backend_of("") == .Some(.Llvm)
+    assert dev_generator_of("") == .Some(.Llvm)
     // A typo names no backend: it is diagnosed, never silently LLVM.
-    assert dev_backend_of("x86_64") == .None
-    assert dev_backend_of("x46") == .None
-    assert !dev_arm64_requested(.Dev, "x86_64-apple-darwin", false, .Arm64)
-    assert !dev_arm64_requested(.Dev, "aarch64-apple-darwin", true, .Arm64)
-    assert dev_arm64_requested(.Test, "aarch64-apple-darwin", false, .Arm64)
+    assert dev_generator_of("x86_64") == .None
+    assert dev_generator_of("x46") == .None
+    assert dev_generator_of("machine") == .None
+    let images = dev_images(.Aarch64MacOs) ?? return assert false
+    assert !images.serves(.Aarch64MacOs, .Dev, "x86_64-apple-darwin")
+    assert !images.serves(.Aarch64MacOs, .Release, "aarch64-apple-darwin")
+    assert images.serves(.Aarch64MacOs, .Test, "aarch64-apple-darwin")
+    // A target that LLVM alone builds for has no images, even where Blood has a machine for its CPU.
+    assert dev_images(.Aarch64Linux) is .None && dev_images(.Nrf52840) is .None
 }
 
-test "the auto test backend diagnoses a typo and keeps LLVM only for real choices" {
-    let typo = dev_test_auto_backend_pick(AutoDevInputs { raw_backend: " x86_64 ", direct_host: .Some(.X64) })
+test "the default generator for tests diagnoses a typo and keeps LLVM only for real choices" {
+    let typo = dev_test_auto_generator_pick(AutoDevInputs { raw: " x86_64 ", by_default: .Some(.X86_64Linux) })
     assert typo is .Invalid(raw) && raw == "x86_64"
-    assert dev_unknown_backend_text("x86_64") == "unknown BLOOD_DEV_BACKEND 'x86_64' (expected llvm, arm64 or x64)"
+    assert dev_unknown_generator_text("x86_64") == "unknown BLOOD_DEV_BACKEND 'x86_64' (expected llvm, arm64 or x64)"
     // A typo is never silently LLVM on a host without a direct backend either.
-    let bad = dev_test_auto_backend_pick(AutoDevInputs { raw_backend: "x46" })
+    let bad = dev_test_auto_generator_pick(AutoDevInputs { raw: "x46" })
     assert bad is .Invalid(name) && name == "x46"
     // Explicit LLVM/native, JIT-off and an explicit VM lane keep LLVM.
-    assert dev_test_auto_backend_pick(AutoDevInputs { raw_backend: "llvm", direct_host: .Some(.X64) }) is .Llvm
-    assert dev_test_auto_backend_pick(AutoDevInputs { raw_backend: "native", direct_host: .Some(.Arm64) }) is .Llvm
-    assert dev_test_auto_backend_pick(AutoDevInputs { jit_off: true, direct_host: .Some(.Arm64) }) is .Llvm
-    assert dev_test_auto_backend_pick(AutoDevInputs { raw_backend: "x64", jit_off: true, direct_host: .Some(.X64) }) is .Llvm
-    assert dev_test_auto_backend_pick(AutoDevInputs { vm_lane: true, direct_host: .Some(.X64) }) is .Llvm
+    assert dev_test_auto_generator_pick(AutoDevInputs { raw: "llvm", by_default: .Some(.X86_64Linux) }) is .Llvm
+    assert dev_test_auto_generator_pick(AutoDevInputs { raw: "native", by_default: .Some(.Aarch64MacOs) }) is .Llvm
+    assert dev_test_auto_generator_pick(AutoDevInputs { jit_off: true, by_default: .Some(.Aarch64MacOs) }) is .Llvm
+    assert dev_test_auto_generator_pick(AutoDevInputs { raw: "x64", jit_off: true, by_default: .Some(.X86_64Linux) }) is .Llvm
+    assert dev_test_auto_generator_pick(AutoDevInputs { vm_lane: true, by_default: .Some(.X86_64Linux) }) is .Llvm
     // No direct host (Windows, Linux arm64) stays on LLVM.
-    assert dev_test_auto_backend_pick(AutoDevInputs {}) is .Llvm
+    assert dev_test_auto_generator_pick(AutoDevInputs {}) is .Llvm
     // An unset choice on a supported host prefers its own direct backend.
-    assert dev_test_auto_backend_pick(AutoDevInputs { direct_host: .Some(.X64) }) is .Direct(.X64)
-    assert dev_test_auto_backend_pick(AutoDevInputs { direct_host: .Some(.Arm64) }) is .Direct(.Arm64)
-    assert dev_test_auto_backend_pick(AutoDevInputs { raw_backend: "arm64", vm_lane: true, direct_host: .Some(.X64) }) is .Direct(.Arm64)
+    assert dev_test_auto_generator_pick(AutoDevInputs { by_default: .Some(.X86_64Linux) }) is .Own(.X86_64Linux)
+    assert dev_test_auto_generator_pick(AutoDevInputs { by_default: .Some(.Aarch64MacOs) }) is .Own(.Aarch64MacOs)
+    assert dev_test_auto_generator_pick(AutoDevInputs { raw: "arm64", vm_lane: true, by_default: .Some(.X86_64Linux) }) is .Own(.Aarch64MacOs)
     // Default host direct-backend mapping: macOS arm64 only; Linux x86_64 defaults to LLVM,
     // while explicit BLOOD_DEV_BACKEND=x64 still selects dev_x64.
-    assert dev_test_direct_host_for(.MacOs, true) == .Some(.Arm64)
-    assert dev_test_direct_host_for(.MacOs, false) is .None
-    assert dev_test_direct_host_for(.Linux, false) is .None
-    assert dev_test_direct_host_for(.Linux, true) is .None
-    assert dev_test_direct_host_for(.Windows, false) is .None
-    assert dev_test_auto_backend_pick(AutoDevInputs { raw_backend: "x64" }) is .Direct(.X64)
+    assert dev_test_default_for(.MacOs, .Some(.Aarch64)) == .Some(.Aarch64MacOs)
+    assert dev_test_default_for(.MacOs, .Some(.X86_64)) is .None
+    assert dev_test_default_for(.Linux, .Some(.X86_64)) is .None
+    assert dev_test_default_for(.Linux, .Some(.Aarch64)) is .None
+    assert dev_test_default_for(.Windows, .Some(.X86_64)) is .None
+    assert dev_test_auto_generator_pick(AutoDevInputs { raw: "x64" }) is .Own(.X86_64Linux)
 }
 
 priv fn dev_unit_image(mut uin: compiler.UnitInput) -> compiler.ObjImage fails { DevGap } {

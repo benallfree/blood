@@ -859,7 +859,7 @@ priv fn budget_audit_active() -> bool needs { std.os.Libc } {
 /// The request-wide half of every native/full key. Policy bits are spelled once, in this order.
 /// `None` when `target` cannot be parsed, the C compiler cannot be resolved to a readable regular
 /// executable, a located in-process `libLLVM` cannot be hashed, (for ELF targets) the selected ELF
-/// linker cannot be proved and hashed, a direct `.X64` run on `X86_64Linux` has
+/// linker cannot be proved and hashed, a run of `X86_64Linux`'s own generator has
 /// `target != LINUX_X64` or an unpinned linker choice (not `.At`), `elf_mold_host_toolchain_ready`
 /// disagrees with the observed ELF linker choice, or a located eligible `mold` binary cannot be
 /// hashed, failing closed so neither native/non-pure per-test verdicts nor whole-run replay can
@@ -905,14 +905,14 @@ fn k2_verdict_context_with_hw(identity: blood.emit.BinaryIdentity, library: bloo
     let memo_access: blood.emit.HostCacheAccess = if opts.write_memo { .ReadWrite } else { .ReadOnly }
     let elf_linker: Option<ObservedElfLinker> = if parsed_target.is_elf() {
         let .Some(ld) = observe_elf_linker(parsed_target, cc, memo_access) else { return .None }
-        // `dev_x64_candidate` accepts every `X86_64Linux` target (including `musl`), while
+        // `dev_image_candidate` accepts every `X86_64Linux` target (including `musl`), while
         // `x64_lld_choice_with` hardcodes `LINUX_X64` (so a `musl` fallback `.At` can diverge from
         // a `gnu`-prefixed `ld.lld` on `PATH`) and `dev_x64` links its provider `.so` without
         // `--target=` (so an unpinned choice can pick a distro-prefixed `ld.lld` or default `*.cfg`
         // missed by the `--target=` probe above).
-        if opts.direct && (parsed_target.llvm_target() is .X86_64Linux) &&
-            (blood.emit.dev_test_auto_backend() is .Direct(.X64)) &&
-            (parsed_target != blood.drive_core.LINUX_X64 || !(ld.choice is .At))
+        if opts.direct && blood.emit.dev_test_auto_generator() is .Own(on) && blood.emit.dev_pins_linker(on) &&
+            parsed_target.llvm_target() == on &&
+            (parsed_target.triple() != compiler.target_definition(on).triple || !(ld.choice is .At))
         {
             return .None
         }
@@ -2196,14 +2196,10 @@ priv fn k2_native_spec_is_empty(spec: blood.emit.NativeLinkSpec) -> bool {
     k2_native_row_is_empty(k2_native_row(spec))
 }
 
-/// Map a resolved direct backend to its native C-compilation route. `dev_x64` declines all packages
-/// with native inputs (`compiler/emit/dev/selection.blood`), so only `.Arm64` uses
-/// `dev_provider_cc`.
-priv fn native_route_for_backend(backend: blood.emit.DevBackend) -> NativeCcRoute {
-    match backend {
-        .Arm64 => .DevProvider
-        .Llvm | .X64 => .LlvmTest
-    }
+/// The native C-compilation route of a test that `on`'s own generator builds. Where its images take
+/// no package inputs, a package with them is built by LLVM, so only the others use `dev_provider_cc`.
+priv fn native_route_for(on: compiler.LlvmTarget) -> NativeCcRoute {
+    if blood.emit.DevGenerator.Own(on).links_packages() { .DevProvider } else { .LlvmTest }
 }
 
 /// Select the compiler route a native test build for `t` uses, sharing [[k2_direct_step]] with
@@ -2211,11 +2207,11 @@ priv fn native_route_for_backend(backend: blood.emit.DevBackend) -> NativeCcRout
 priv fn k2_native_cc_route(disk: blood.drive_core.Disk, h: K2TestHost, t: blood.runner.SelectedTest) -> NativeCcRoute needs { std.os.Libc } {
     let picked = k2_direct_step(K2DirectInputs {
         engine: .Native, direct: h.direct, system_disk: disk.is_system(),
-        eligible: blood.runner.direct_native_eligible(t, h.policy), auto: blood.emit.dev_test_auto_backend(),
+        eligible: blood.runner.direct_native_eligible(t, h.policy), auto: blood.emit.dev_test_auto_generator(),
         strict: h.policy.strict, jit: h.policy.jit,
     })
     match picked {
-        .Ok(.Assemble(backend)) => native_route_for_backend(backend)
+        .Ok(.Assemble(on)) => native_route_for(on)
         .Ok(.Declined) | .Ok(.NotAttempted) | .Err => .LlvmTest
     }
 }
@@ -2433,7 +2429,7 @@ priv fn merge_observed_native(
 /// Drop memoized `.Proved` entries in `native_routes` belonging to `pkg` or sharing `cfg_key`
 /// whenever `obs` does not confirm their `(route, digest)`, so later singletons or separate cohorts
 /// re-prove against disk instead of replaying a stale lookup proof. `.Missing` leaves shared
-/// entries untouched (for callers without a native-consuming build, such as `.X64` direct); callers
+/// entries untouched (for callers without a native-consuming build, such as images that take no package inputs); callers
 /// that linked or proved native inputs without capturing a proof pass `.Declined`. `.Proved` on
 /// another route also drops sibling-route entries because a different compiler's digest cannot
 /// confirm they stay current.
@@ -2497,22 +2493,19 @@ priv fn k2_verdicts_invalidate_native_routes(
 
 /// Reconcile shared `native_routes` after a direct-backend attempt that returned no image, was
 /// discarded before execution, or succeeded without capturing a `.Test` proof, without touching
-/// `observed_native`. On non-`.X64` backends, `blood.emit.dev_package` runs `prove_native_inputs`
+/// `observed_native`. Where images take package inputs, `blood.emit.dev_package` runs `prove_native_inputs`
 /// and `dev_selection_image` folds both `proved: false` and `dev_arm64.provision` fallbacks (such
 /// as a failed `dev_native_pin_holds` check or provider I/O error) into `.None`, so `.Missing`
-/// conservatively invalidates as `.Declined`. On `.X64`, `dev_package` skips native inputs, so
+/// conservatively invalidates as `.Declined`. Elsewhere `dev_package` skips native inputs, so
 /// `.Missing` remains a no-op. A non-`.Missing` `obs` keeps entries it confirms.
 priv fn k2_verdicts_invalidate_direct_native(
     mut verdicts: K2Verdicts,
-    backend: blood.emit.DevBackend,
+    on: compiler.LlvmTarget,
     native: blood.emit.NativeLinkSpec,
     obs: ObservedNativeProof,
 ) {
     let effective: ObservedNativeProof = if obs is .Missing {
-        match backend {
-            .Arm64 | .Llvm => .Declined
-            .X64 => .Missing
-        }
+        if blood.emit.DevGenerator.Own(on).links_packages() { .Declined } else { .Missing }
     } else {
         obs.clone()
     }

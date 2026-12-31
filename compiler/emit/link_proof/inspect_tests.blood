@@ -326,7 +326,7 @@ test "native_link_proof_agrees and DevGuard reject mismatched or reordered compi
         let cc_path = blood.drive_core.cc_program()
         let cc = dev_provider_cc(cc_path, target)?
         let spec = NativeLinkSpec { c_sources: [c1, c2] }
-        let opts = ConductBuildOptions { target: target.clone(), cc_path: cc_path.clone(), objs_dir: objs_dir.clone(), link: spec.clone(), dev_backend: .Some(.Arm64) }
+        let opts = ConductBuildOptions { target: target.clone(), cc_path: cc_path.clone(), objs_dir: objs_dir.clone(), link: spec.clone(), dev_generator: .Some(.Own(.Aarch64MacOs)) }
         let disk = blood.drive_core.system_disk()
 
         // Prime cached object for header state B, then build a DevPackage against header state A.

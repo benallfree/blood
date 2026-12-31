@@ -59,6 +59,16 @@ pub fn TargetSpec.toolchain(s: TargetSpec) -> blood.drive_core.Toolchain {
     }
 }
 
+/// The development programs that Blood's own code generator can make for `s`, or `None` when only LLVM
+/// builds for it.
+pub fn TargetSpec.dev_images(s: TargetSpec) -> Option<blood.emit.DevImages> {
+    match s {
+        .Darwin(.MacOs(.Aarch64)) => .Some(blood.emit.MACOS_ARM64_DEV_IMAGES),
+        .Linux { arch: .X86_64, .. } => .Some(blood.emit.LINUX_X64_DEV_IMAGES),
+        _ => .None,
+    }
+}
+
 /// Every word that `@target_feature` takes. The CPUs with words share the bits of one number.
 pub const TARGET_FEATURE_WORDS: [TargetFeatureWord; 7] = X64_FEATURE_WORDS
 pub const TARGET_FEATURE_ALL_MASK: u16 = X64_FEATURE_BITS

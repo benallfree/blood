@@ -3,97 +3,93 @@
 /// one checked BIR body and goes through the compiler's matching native lowerer.
 namespace blood.emit;
 
-@derive(Eq, bind.Pack, Copy)
-pub enum DevBackend { Arm64, Llvm, X64 }
-
-/// Parse a `BLOOD_DEV_BACKEND` spelling. An empty value, `llvm` and `native` select LLVM;
-/// anything else is a typo that names no backend, so the caller reports it (V1 warns and falls
-/// back to LLVM; K2 refuses) rather than quietly compiling with the emitter the user did not ask for. This is the legacy V1 default: only a
-/// K2 targeted native test asks [[dev_test_auto_backend]] to prefer a host direct backend.
-pub fn dev_backend_of(raw: str) -> Option<DevBackend> {
+/// Parse a `BLOOD_DEV_BACKEND` spelling. An empty value, `llvm` and `native` select LLVM, and each
+/// target with development images adds its generator's name. Anything else is a typo, so the caller
+/// reports it (V1 warns and uses LLVM; K2 refuses) rather than quietly compiling with a generator the
+/// user did not ask for. This is the legacy V1 default: only a K2 targeted native test asks
+/// [[dev_test_auto_generator]] to prefer the host's own generator.
+pub fn dev_generator_of(raw: str) -> Option<DevGenerator> {
     let name = raw.trim()
-    if std.text.eq_ignore_ascii_case(name, "x64") { return .Some(.X64) }
-    if std.text.eq_ignore_ascii_case(name, "arm64") { return .Some(.Arm64) }
     if name == "" || std.text.eq_ignore_ascii_case(name, "llvm") || std.text.eq_ignore_ascii_case(name, "native") { return .Some(.Llvm) }
+    for on in dev_image_targets() {
+        if std.text.eq_ignore_ascii_case(name, dev_generator_name(on)) { return .Some(.Own(on)) }
+    }
     .None
 }
 
-/// The K2 selected-test backend decision. `Invalid` carries the typo itself so the caller
-/// diagnoses it instead of quietly compiling with LLVM; `Llvm` is only a real request or a
-/// host/configuration with no runnable direct backend.
+/// The K2 selected-test decision. `Invalid` carries the typo itself so the caller diagnoses it
+/// instead of quietly compiling with LLVM; `Llvm` is only a real request or a host/configuration
+/// where Blood's own generator can't run tests.
 @derive(Eq)
-pub enum AutoDevBackend { Direct(DevBackend), Llvm, Invalid(str) }
+pub enum AutoDevGenerator { Own(compiler.LlvmTarget), Llvm, Invalid(str) }
 
-pub fn dev_unknown_backend_text(raw: str) -> str {
-    "unknown BLOOD_DEV_BACKEND '$raw' (expected llvm, arm64 or x64)"
+pub fn dev_unknown_generator_text(raw: str) -> str {
+    let names: Vec<str> = ["llvm"]
+    for on in dev_image_targets() { names.push(dev_generator_name(on)) }
+    let last = names.pop() ?? ""
+    "unknown BLOOD_DEV_BACKEND '$raw' (expected ${std.text.join(names, ", ")} or $last)"
 }
 
-/// Default host direct backend for K2 selected tests when `BLOOD_DEV_BACKEND` is unset:
-/// macOS arm64 keeps `dev_arm64` (in-process `MAP_JIT`, avoiding the first-load Mach-O
-/// `syspolicyd` penalty); Linux (where in-process `libLLVM` is the default test compiler),
-/// Windows, and all other hosts default to LLVM. Explicit `BLOOD_DEV_BACKEND=x64` still works.
-pub fn dev_test_direct_host_for(os: std.os.Os, is_aarch64: bool) -> Option<DevBackend> {
-    if os is .MacOs && is_aarch64 { .Some(.Arm64) } else { .None }
+/// The target whose own generator `blood test` uses on such a computer when `BLOOD_DEV_BACKEND` is
+/// unset.
+pub fn dev_test_default_for(os: std.os.Os, arch: Option<std.os.CpuArch>) -> Option<compiler.LlvmTarget> {
+    for on in dev_image_targets() {
+        if dev_images(on) is .Some(images) && images.tests_by_default && images.runs_on(os, arch) { return .Some(on) }
+    }
+    .None
 }
 
-/// The K2 selected-test default. Unlike [[dev_backend_of]]'s legacy LLVM default, an unset
-/// backend prefers [[dev_test_direct_host_for]] (arm64 macOS) and uses LLVM on Linux, Windows,
-/// or any host without a default direct backend. Explicit `BLOOD_DEV_BACKEND`, an explicit VM lane
-/// (`BLOOD_TEST_VM=1`) and an explicit JIT-off choice (`BLOOD_DEV_JIT=0`) all win; a typo
-/// is returned as `Invalid` and never becomes an implicit LLVM choice.
-pub fn dev_test_auto_backend() -> AutoDevBackend needs { std.os.Libc } {
+/// The K2 selected-test default. Unlike [[dev_generator_of]]'s legacy LLVM default, an unset
+/// `BLOOD_DEV_BACKEND` prefers [[dev_test_default_for]] and uses LLVM where there is none. An
+/// explicit `BLOOD_DEV_BACKEND`, an explicit VM lane (`BLOOD_TEST_VM=1`) and an explicit JIT-off
+/// choice (`BLOOD_DEV_JIT=0`) all win; a typo is returned as `Invalid` and never becomes an implicit
+/// LLVM choice.
+pub fn dev_test_auto_generator() -> AutoDevGenerator needs { std.os.Libc } {
     let raw = blood.drive_core.env_text("BLOOD_DEV_BACKEND")
     let jit_off = blood.drive_core.env_text("BLOOD_DEV_JIT") == "0"
     let lane = provide { std.sys.SystemEnv } { std.sys.env_knob("TEST_VM") } ?? ""
     let host = provide { std.sys.SystemEnv } { std.os.host_arch() }
-    let direct_host = dev_test_direct_host_for(std.os.target(), host == .Some(.Aarch64))
-    dev_test_auto_backend_pick(AutoDevInputs { raw_backend: raw, jit_off, vm_lane: lane != "" && lane != "0", direct_host })
+    let by_default = dev_test_default_for(std.os.target(), host)
+    dev_test_auto_generator_pick(AutoDevInputs { raw, jit_off, vm_lane: lane != "" && lane != "0", by_default })
 }
 
-/// Named inputs for [[dev_test_auto_backend_pick]] so call sites never pass positional bool flags.
+/// Named inputs for [[dev_test_auto_generator_pick]] so call sites never pass positional bool flags.
 pub struct AutoDevInputs {
-    raw_backend: str = ""
-    jit_off: bool = false
-    vm_lane: bool = false
-    direct_host: Option<DevBackend> = .None
+    pub raw: str = ""
+    pub jit_off: bool = false
+    pub vm_lane: bool = false
+    pub by_default: Option<compiler.LlvmTarget> = .None
 }
 
-/// Pure backend selection: a typo names no backend, explicit LLVM/native wins, an explicit
-/// JIT-off choice leaves x64 without its in-process worker, and only an unset choice on a
-/// supported host picks the host direct backend.
-pub fn dev_test_auto_backend_pick(inp: AutoDevInputs) -> AutoDevBackend {
-    let raw = inp.raw_backend.trim()
+/// Pure selection: a typo names no generator, explicit LLVM/native wins, an explicit JIT-off choice
+/// leaves a resident image without its worker, and only an unset choice picks the default.
+pub fn dev_test_auto_generator_pick(inp: AutoDevInputs) -> AutoDevGenerator {
+    let raw = inp.raw.trim()
     if raw != "" {
-        if dev_backend_of(raw) is .Some(backend) {
-            if backend is .Llvm { return .Llvm }
-            if inp.jit_off && backend is .X64 { return .Llvm }
-            return .Direct(backend)
+        return match dev_generator_of(raw) {
+            .Some(.Own(on)) => if inp.jit_off && dev_images(on) is .Some(images) && images.resident { .Llvm } else { .Own(on) }
+            .Some(.Llvm) => .Llvm
+            .None => .Invalid(raw)
         }
-        return .Invalid(raw)
     }
     if inp.jit_off || inp.vm_lane { return .Llvm }
-    if inp.direct_host is .Some(host) { return .Direct(host) }
+    if inp.by_default is .Some(on) { return .Own(on) }
     .Llvm
 }
 
-/// The backend one build asks for: an explicit per-build choice when its caller made one,
+/// The generator one build asks for: an explicit per-build choice when its caller made one,
 /// else the legacy environment default.
-pub fn dev_backend_for(opts: ConductBuildOptions) -> DevBackend needs { std.os.Libc } {
-    opts.dev_backend ?? dev_backend_from_env()
+pub fn dev_generator_for(opts: ConductBuildOptions) -> DevGenerator needs { std.os.Libc } {
+    opts.dev_generator ?? dev_generator_from_env()
 }
 
-pub fn dev_backend_from_env() -> DevBackend needs { std.os.Libc } {
+pub fn dev_generator_from_env() -> DevGenerator needs { std.os.Libc } {
     let raw = blood.drive_core.env_text("BLOOD_DEV_BACKEND")
-    if dev_backend_of(raw) is .Some(backend) { return backend }
+    if dev_generator_of(raw) is .Some(generator) { return generator }
     provide { std.os.Libc } {
-        std.os.eprint("blood: ${dev_unknown_backend_text(std.text.trim(raw))}; using llvm\n") ?? ()
+        std.os.eprint("blood: ${dev_unknown_generator_text(std.text.trim(raw))}; using llvm\n") ?? ()
     }
     .Llvm
-}
-
-pub fn dev_arm64_requested(purpose: blood.drive_core.EmitPurpose, target: str, remarks: bool, backend: DevBackend) -> bool {
-    if backend != .Arm64 || remarks || !(purpose is .Dev || purpose is .Test) { return false }
-    compiler.target_from_triple(target) is .Some(.Aarch64MacOs)
 }
 
 pub struct DevGap { reason: str }

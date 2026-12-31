@@ -2,13 +2,6 @@
 /// The supervisor sees only content addresses and DevUnits.
 namespace blood.emit;
 
-pub fn dev_x64_candidate(purpose: blood.drive_core.EmitPurpose, target: str, opts: ConductBuildOptions) -> bool needs { std.os.Libc } {
-    // Line tables need the LLVM object path, even with BLOOD_DEV_BACKEND=x64.
-    !opts.symbols && dev_backend_for(opts) is .X64 && (purpose is .Dev || purpose is .Test)
-        && compiler.target_from_triple(target) is .Some(.X86_64Linux) && blood.dev_x64.supported()
-        && opts.locate is .Off && opts.kind is .Executable && opts.state_abi is .None && opts.emit_header is .None
-}
-
 /// Which replay of one accepted plan a stats line describes. `Leaf` reuses the sealed directory
 /// for a leaf edit, `Extend` added provider metadata, `Graph` re-closed and re-proved the graph,
 /// and `Cold` built without a prior index. The tag is the one word `dev_stats` prints.

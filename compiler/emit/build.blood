@@ -241,7 +241,7 @@ pub struct ConductBuildOptions {
     rt_prefix: str = ""
     /// An explicit direct-backend choice for this build. K2 selected tests set their own
     /// Auto resolution here; every legacy caller leaves it unset and reads the environment.
-    dev_backend: Option<DevBackend> = Option<DevBackend>.None
+    dev_generator: Option<DevGenerator> = Option<DevGenerator>.None
     /// Refuse LLVM fallback on direct dev builds (mirrors `BLOOD_DEV_STRICT=1` / `--no-fallback`).
     strict: bool = false
     /// Active sanitizer for IR/C compilation, linking, and cache isolation.

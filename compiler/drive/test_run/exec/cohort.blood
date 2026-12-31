@@ -23,7 +23,7 @@ fn k2_cohort_lane(t: blood.runner.SelectedTest, step: K2DirectStep, policy: bloo
                 return .Some(k2_cohort_lane_for_mode(rel, grd, san))
             }
             match step {
-                .Assemble(backend) => .Some(.Direct(backend))
+                .Assemble(on) => .Some(.Direct(on))
                 .NotAttempted => .Some(.LlvmTest)
                 .Declined(_) => .None
             }
@@ -346,7 +346,7 @@ fn k2_build_cohort_in_session(
     mut phase: blood.drive_core.ProfileSpan,
 ) -> K2PreparedCohort needs { std.os.Libc, std.sys.Fs } {
     if !k2_live(env.owner, env.pin) || !cs.is_clean() { return K2PreparedCohort.singleton() }
-    let auto = blood.emit.dev_test_auto_backend()
+    let auto = blood.emit.dev_test_auto_generator()
     // Classify sibling eligibility under `CaseSource.Default` so a `--seeds` span on the selected
     // pick does not exclude plain siblings from the canonical cohort roster.
     let cohort_policy = blood.runner.TestPolicy { source: .Default, ..h.policy.clone() }
@@ -382,7 +382,7 @@ fn k2_build_cohort_in_session(
     }
     if !has_pick || eligible_ids.len() <= 1 { return K2PreparedCohort.singleton() }
     let direct_sources: Option<Map<blood.link.UnitId, compiler.UnitSource>> = .None
-    if env.key.lane is .Direct(backend) {
+    if env.key.lane is .Direct(on) {
         let .Some(batch) = (try cs.selected_test_batch(env.prod, eligible_ids)).ok() else {
             return K2PreparedCohort.singleton()
         }
@@ -407,8 +407,8 @@ fn k2_build_cohort_in_session(
             } else { true }
         } else { false }
         let _ = blood.drive_core.advance_span(mut prof, mut phase, .Emit)
-        let capture: NativeProofCapture = if env.cold { .Off } else { k2_verdicts_cohort_proof_capture(disk, h, env.native, native_route_for_backend(backend), eligible_ids.view_of(), eligible_tests.view_of(), env.picked_ids) }
-        let assembled = try qv2_host_batch_image(mut cs, mut disk, h.identity, move batch, .Test, env.native, sources, dev_cache, dest, Option<blood.emit.DevBackend>.Some(backend), "cohort:${env.key.pkg}", capture)
+        let capture: NativeProofCapture = if env.cold { .Off } else { k2_verdicts_cohort_proof_capture(disk, h, env.native, native_route_for(on), eligible_ids.view_of(), eligible_tests.view_of(), env.picked_ids) }
+        let assembled = try qv2_host_batch_image(mut cs, mut disk, h.identity, move batch, .Test, env.native, sources, dev_cache, dest, Option<blood.emit.DevGenerator>.Some(.Own(on)), "cohort:${env.key.pkg}", capture)
         let emit_ns = blood.drive_core.advance_span(mut prof, mut phase, .Dispatch)
         if emit_ns > 0 && k2_wants_slow_items(prof) {
             let a0 = std.perf.heap_allocs()
@@ -419,17 +419,17 @@ fn k2_build_cohort_in_session(
         match move assembled {
             .Ok((.Some(done), link_obs)) => {
                 if !direct_valid || (done is .X64(x) && !(x.roots is .Tests(slots) && slots.len() == expected_slots)) {
-                    k2_verdicts_invalidate_direct_native(mut h.verdicts, backend, env.native, link_obs)
+                    k2_verdicts_invalidate_direct_native(mut h.verdicts, on, env.native, link_obs)
                     return K2PreparedCohort.singleton()
                 }
                 if link_obs is .Missing {
-                    k2_verdicts_invalidate_direct_native(mut h.verdicts, backend, env.native, .Missing)
+                    k2_verdicts_invalidate_direct_native(mut h.verdicts, on, env.native, .Missing)
                 }
                 k2_verdicts_record_observed_native_cohort(mut h.verdicts, env.native, eligible_ids.view_of(), move link_obs)
                 return K2PreparedCohort { artifact: .Image(done, env.native.to_owned()), cases: move direct_cases }
             }
             .Ok((.None, link_obs)) => {
-                k2_verdicts_invalidate_direct_native(mut h.verdicts, backend, env.native, link_obs)
+                k2_verdicts_invalidate_direct_native(mut h.verdicts, on, env.native, link_obs)
                 if h.policy.strict || h.policy.jit { return K2PreparedCohort.singleton() }
                 direct_sources = .Some(sources)
             }

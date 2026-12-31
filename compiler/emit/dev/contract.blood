@@ -149,7 +149,8 @@ pub struct DevContract {
     selection: DevTarget
     fence: blood.Hash
     provider: blood.Hash
-    backend: DevBackend
+    /// The target whose own generator builds the image, which [[dev_images]] describes.
+    on: compiler.LlvmTarget
     target: str
     emitter: compiler.UnitEmitterId
     purpose: blood.drive_core.EmitPurpose
@@ -194,6 +195,11 @@ pub struct DevPackage {
 
 @derive(bind.Pack)
 pub enum DevImage { X64(blood.dev_x64.Image), Arm64(blood.dev_arm64.Image) }
+
+/// The target whose programs this is one of.
+pub fn DevImage.target(image: DevImage) -> compiler.LlvmTarget {
+    match image { .X64(_) => .X86_64Linux, .Arm64(_) => .Aarch64MacOs }
+}
 
 priv struct DevSnapshot {
     priv cc: CcIdentity

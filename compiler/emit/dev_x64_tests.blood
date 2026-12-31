@@ -169,7 +169,7 @@ priv fn dx_contract(emitter: compiler.UnitEmitterId, clang: str) -> DevContract 
     let prod = blood.query.member_product(blood_core.DefId { hi: 1, lo: 1 }, .Link)
     DevContract {
         selection: .Single(prod), fence: dx_hash(1), provider: dx_hash(4),
-        backend: .X64, target: DX_TARGET, emitter: emitter.clone(), purpose: .Dev, clang: clang.clone(), cache: "", jobs: 1,
+        on: .X86_64Linux, target: DX_TARGET, emitter: emitter.clone(), purpose: .Dev, clang: clang.clone(), cache: "", jobs: 1,
     }
 }
 
@@ -1351,7 +1351,7 @@ priv fn dx_l1_run_case(
     let req = dx_l1_req(prod, std_pkg, .Some(app_pkg.clone()), qc_dir, [], true)
     let opts = ConductBuildOptions {
         target: DX_TARGET, objs_dir: ob_dir, host_cache: .Some(shared_hc.clone()),
-        cc_path: cc_path.clone(), dev_backend: .Some(.X64), std_dev_runtime: .Some(bundled_ref.clone()),
+        cc_path: cc_path.clone(), dev_generator: .Some(.Own(.X86_64Linux)), std_dev_runtime: .Some(bundled_ref.clone()),
     }
     let cs = blood.query.QuerySession.check(move owner, req)?
     defer { cs.close() }
@@ -1724,7 +1724,7 @@ test "x64 layer1: hello and sieve share digest-bound Layer 1 inode/digest, count
             let req = dx_l1_req(prod, std_pkg, .Some(app_pkg.clone()), qc_dir, [], true)
             let opts = ConductBuildOptions {
                 target: DX_TARGET, objs_dir: ob_dir, host_cache: .Some(frozen_hc.clone()),
-                host_cache_access: .ReadOnly, cc_path: cc_path.clone(), dev_backend: .Some(.X64),
+                host_cache_access: .ReadOnly, cc_path: cc_path.clone(), dev_generator: .Some(.Own(.X86_64Linux)),
                 std_dev_runtime: .Some(bundled_ref.clone()),
             }
             let cs = blood.query.QuerySession.check(move owner, req)?
@@ -1991,7 +1991,7 @@ test "x64 layer1: same-directory rebuild switching exports.pack invalidates fini
         let inv_hot = blood.drive.CliInvocation { db: db_dir.clone(), branch: "main", format: .Compact, cmd: blood.drive.Command.Build { entry: "hello.main", out: out_hot.clone(), dev: true } }
         let opts_a_cold = ConductBuildOptions {
             target: DX_TARGET, objs_dir: objs_dir.clone(), host_cache: .Some(obj_cache.clone()),
-            cc_path: cc_path.clone(), dev_backend: .Some(.X64), std_dev_runtime: .Some(ref_a.clone()),
+            cc_path: cc_path.clone(), dev_generator: .Some(.Own(.X86_64Linux)), std_dev_runtime: .Some(ref_a.clone()),
         }
         let opts_a_hot = opts_a_cold.clone()
 
@@ -2365,7 +2365,7 @@ test "x64 dynamic PIE: zero clang/lld, void/u8/const execution, hot patch, /tmp 
         let ptr_prod = blood.query.member_product(ptr_id, .Link)
         let nocc_opts_hello = ConductBuildOptions {
             target: DX_TARGET, objs_dir: ob_hello.clone(), host_cache: .Some(hc_nocc.clone()),
-            cc_path: "/nonexistent/clang", dev_backend: .Some(.X64), std_dev_runtime: .Some(bundled_ref.clone()),
+            cc_path: "/nonexistent/clang", dev_generator: .Some(.Own(.X86_64Linux)), std_dev_runtime: .Some(bundled_ref.clone()),
         }
         let hello_prov = blood.zero_hash()
         {
@@ -2470,7 +2470,7 @@ test "x64 dynamic PIE: zero clang/lld, void/u8/const execution, hot patch, /tmp 
             let link = cs.selected_link(hello_prod)?
             let opts_fb = ConductBuildOptions {
                 target: DX_TARGET, objs_dir: "$root/ob-fb", host_cache: .Some("$root/hc-fb"),
-                cc_path: cc_path, dev_backend: .Some(.X64), std_dev_runtime: .Some(no_start_ref),
+                cc_path: cc_path, dev_generator: .Some(.Own(.X86_64Linux)), std_dev_runtime: .Some(no_start_ref),
             }
             let .Some(pub_fb) = dev_selection_image(mut cs, hello_prod, link, .Dev, opts_fb, identity, out_fb, Map.new(), move DevPackage {})? else {
                 return assert false
@@ -2626,7 +2626,7 @@ test "x64 dynamic PIE: $ORIGIN relocation, symlink refusal, and missing/corrupt 
         let comp_a = "$out_a/$so_name"
         let opts_a = ConductBuildOptions {
             target: DX_TARGET, objs_dir: objs_dir.clone(), host_cache: .Some(obj_cache.clone()),
-            cc_path: "/nonexistent/clang", dev_backend: .Some(.X64), std_dev_runtime: .Some(l1_ref.clone()),
+            cc_path: "/nonexistent/clang", dev_generator: .Some(.Own(.X86_64Linux)), std_dev_runtime: .Some(l1_ref.clone()),
         }
         blood.drive_core.host_setenv("PATH", "")
         {
@@ -2995,7 +2995,7 @@ priv fn dx_patch_selection(
     emitter: compiler.UnitEmitterId,
 ) -> DevSelection {
     let contract = DevContract {
-        selection: .Single(prod), backend: .X64, purpose: .Dev, emitter: emitter.clone(),
+        selection: .Single(prod), on: .X86_64Linux, purpose: .Dev, emitter: emitter.clone(),
         target: opts.target.clone(), clang: opts.cc_path.clone(), cache: opts.objs_dir.clone(),
         jobs: opts.jobs,
         fence: blood.digest("b2.query.image.v1", blood_core.packed(cs.result.evaluated)),
@@ -3100,7 +3100,7 @@ test "x64 layer1: selection_patch rejects snapshot sealed over tampered so and a
         let q_exp_digest = blood.digest(blood.dev.LAYER1_EXPORTS_DOMAIN, q_exp_raw.view_of())
         let q_opts = ConductBuildOptions {
             target: DX_TARGET, objs_dir: "$root/ob-q", host_cache: .Some("$root/hc-q"),
-            cc_path: cc_path.clone(), dev_backend: .Some(.X64),
+            cc_path: cc_path.clone(), dev_generator: .Some(.Own(.X86_64Linux)),
             std_dev_runtime: .Some(blood.dev.Layer1Ref { dir: q_l1_dir, exports_digest: q_exp_digest, from_std_store: true }),
         }
         let out_q = "$root/out-q/hello"
@@ -3149,7 +3149,7 @@ test "x64 layer1: selection_patch rejects snapshot sealed over tampered so and a
             let d_exp_digest = blood.digest(blood.dev.LAYER1_EXPORTS_DOMAIN, d_exp_raw.view_of())
             let d_opts = ConductBuildOptions {
                 target: DX_TARGET, objs_dir: "$root/ob-d", host_cache: .Some("$root/hc-d"),
-                cc_path: cc_path, dev_backend: .Some(.X64),
+                cc_path: cc_path, dev_generator: .Some(.Own(.X86_64Linux)),
                 std_dev_runtime: .Some(blood.dev.Layer1Ref { dir: d_l1_dir, exports_digest: d_exp_digest, from_std_store: true }),
             }
             let out_d = "$root/out-d/hello"
@@ -3459,7 +3459,7 @@ test "x64 layer1: qv2_image_with_pre_proof skips probe on dynamic PIE hit and ca
         let out_dc = "$root/out-dc/hello"
         let dc_opts = ConductBuildOptions {
             target: DX_TARGET, objs_dir: "$root/ob-dc", host_cache: .Some("$root/hc-d"),
-            cc_path: "/nonexistent/clang", dev_backend: .Some(.X64), std_dev_runtime: .Some(d_ref),
+            cc_path: "/nonexistent/clang", dev_generator: .Some(.Own(.X86_64Linux)), std_dev_runtime: .Some(d_ref),
         }
         let d_cnt = std.sync.Shared.new_mutex<u64>(0u64)
         defer std.sync.Shared.release_mutex<u64>(move d_cnt)
@@ -3508,7 +3508,7 @@ test "x64 layer1: qv2_image_with_pre_proof skips probe on dynamic PIE hit and ca
         let out_qc = "$root/out-qc/hello"
         let qc_opts = ConductBuildOptions {
             target: DX_TARGET, objs_dir: "$root/ob-qc", host_cache: .Some("$root/hc-qc"),
-            cc_path: cc_path, dev_backend: .Some(.X64), std_dev_runtime: .Some(q_ref),
+            cc_path: cc_path, dev_generator: .Some(.Own(.X86_64Linux)), std_dev_runtime: .Some(q_ref),
         }
         let q_cnt = std.sync.Shared.new_mutex<u64>(0u64)
         defer std.sync.Shared.release_mutex<u64>(move q_cnt)
