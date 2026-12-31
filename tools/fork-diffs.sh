@@ -3,6 +3,7 @@
 #
 #   tools/fork-diffs.sh                 rebuild every diff/ branch from HEAD
 #   tools/fork-diffs.sh --into NAME     also put the code that no diff has yet into diff/NAME
+#   tools/fork-diffs.sh --into NAME PATH...   the same, with only the code under these paths
 #
 # Run it on main after a change lands and after a new Blood release is merged. Nobody commits to these
 # branches by hand. The Blood release is the tag of the version in compiler/ir/version.blood.
@@ -12,7 +13,8 @@
 #                base starts from that one, so its compare page is diff/BASE...diff/NAME
 #
 # A new change gets a line in `diffs` below, and then `--into NAME` fills it. When a change to HEAD
-# belongs to an existing diff, `--into` adds it there and moves the diffs above it.
+# belongs to an existing diff, `--into` adds it there and moves the diffs above it. Run it once with
+# paths for each diff when a new Blood release changed code that several diffs change.
 # The script fails if the separate diffs don't add up to diff/all, file for file. It also puts the
 # release's commit in the README's compare links. Then push:
 #
@@ -43,8 +45,8 @@ die() { printf 'fork-diffs: %s\n' "$*" >&2; exit 2; }
 into=
 case $# in
     0) ;;
-    2) [ "$1" = --into ] || die "usage: $0 [--into NAME]"; into=$2 ;;
-    *) die "usage: $0 [--into NAME]" ;;
+    1) die "usage: $0 [--into NAME [PATH...]]" ;;
+    *) [ "$1" = --into ] || die "usage: $0 [--into NAME [PATH...]]"; into=$2; shift 2 ;;
 esac
 cd "$(git rev-parse --show-toplevel)"
 names=$(printf '%s' "$diffs" | awk 'NF { print $1 }')
@@ -74,8 +76,11 @@ code_tree() {
 # Print the tree of $2 with the change from $1 to $3. Where the two overlap, $2 stays; the check at
 # the end then finds what is missing.
 apply_change() {
-    git merge-tree --write-tree -X ours --no-messages --merge-base="$1" "$2" "$3" ||
-        die "cannot carry the change $1..$3 over to $2"
+    # Status 1 means that one side deleted a file the other changed. The tree on the first line then has the file.
+    rc=0
+    merged=$(git merge-tree --write-tree -X ours --no-messages --merge-base="$1" "$2" "$3") || rc=$?
+    [ $rc -le 1 ] || die "cannot carry the change $1..$3 over to $2"
+    printf '%s\n' "$merged" | head -n 1
 }
 
 # Make branch $1 a commit of tree $2 on $3, with message $4, unless it is that already.
@@ -123,7 +128,16 @@ sum() {
 build
 total=$(sum)
 if [ -n "$into" ] && [ "$total" != "$all" ]; then
-    build "$total" "$all"
+    # The paths that are left in "$@" limit what goes in.
+    wanted=$all
+    if [ $# -gt 0 ]; then
+        git read-tree "$total"
+        git diff --binary --full-index "$total" "$all" -- "$@" > "$GIT_INDEX_FILE.patch"
+        [ -s "$GIT_INDEX_FILE.patch" ] || die "nothing is missing under $*"
+        git apply --cached --whitespace=nowarn "$GIT_INDEX_FILE.patch"
+        wanted=$(git write-tree)
+    fi
+    build "$total" "$wanted"
     total=$(sum)
 fi
 
@@ -132,7 +146,7 @@ for name in $names all; do
 done
 if [ "$total" != "$all" ]; then
     git diff --stat "$total" "$all"
-    printf 'fork-diffs: the diffs do not add up to diff/all; the difference is above. Run --into NAME\n' >&2
+    printf 'fork-diffs: the diffs do not add up to diff/all; the difference is above. Run --into NAME [PATH...]\n' >&2
     exit 1
 fi
 echo "the diffs add up to diff/all, on Blood $version ($release)"
