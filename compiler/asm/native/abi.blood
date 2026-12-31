@@ -159,7 +159,7 @@ fn NativeCode.signature(mut c: NativeCode, m: BirModule, abi: FnAbi, tys: Vec<u3
     let ret = if m.types[ty.to_u64()] is .Unit { NativeShape {} }
         else if exported && is_aggregate_ty(m, mut c.memo, ty) { c.c_shape(m, ty)? }
         else { native_return(abi.ret, ty, size.size)? }
-    let p = NativeSig { rules: c.machine.calls, ret }
+    let p = NativeSig { rules: c.machine.calls.clone(), ret }
     if ret.sret && p.rules.result_address is .None { p.gp = 1 }
     for i in 0..tys.len() {
         let id = tys[i]
@@ -193,7 +193,7 @@ fn NativeCode.c_shape(mut c: NativeCode, m: BirModule, ty: u32) -> NativeShape f
 fn NativeCode.fn_sig(mut c: NativeCode, m: BirModule, f: BirFunction) -> NativeSig fails { NativeGap } {
     if f.export_name is .Some(name) {
         let .Some(check_export) = c.machine.call_code.check_export else { fail NativeGap.Call(.ExportNeedsWrapper) }
-        check_export(mut c, m, f, name).clone()?
+        if check_export(mut c, m, f, name) is .Err(gap) { fail gap.clone() }
     }
     let abi = callee_abi(m, mut c.memo, f.def, f)
     c.signature(m, abi, [p.ty for p in f.params], f.return_type, if f.export_name is .Some { .Export } else { .Blood })?

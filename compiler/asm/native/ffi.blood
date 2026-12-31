@@ -30,7 +30,7 @@ priv fn NativeCode.c_ret(mut c: NativeCode, b: NativeBody, ty: u32, ret: CRet) -
 }
 fn NativeCode.c_plan(mut c: NativeCode, b: NativeBody, ty: u32, sig: CSignature, args: Vec<BirCallArg>, fixed: u64) -> NativeSig fails { NativeGap } {
     let ret = c.c_ret(b, ty, sig.ret)?
-    let p = NativeSig { rules: c.machine.calls, ret }
+    let p = NativeSig { rules: c.machine.calls.clone(), ret }
     if sig.kind is .Indirect { let _ = p.temp(8, 8) }
     if ret.sret && p.rules.result_address is .None { p.gp = 1 }
     for i in 0..args.len() {

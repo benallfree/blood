@@ -14,7 +14,6 @@ pub enum F {
     Saved(u64)
 }
 
-@derive(Copy)
 pub struct MoveHooks {
     pub imm: fn(mut NativeCode, G, u64) -> ()
     pub copy: fn(mut NativeCode, G, G) -> ()
@@ -33,7 +32,6 @@ pub struct MoveHooks {
 }
 
 /// Two-register operations leave the result in the first register. `add` and `sub` set the flags.
-@derive(Copy)
 pub struct ArithmeticHooks {
     pub add: fn(mut NativeCode, G, G) -> ()
     pub sub: fn(mut NativeCode, G, G) -> ()
@@ -46,7 +44,6 @@ pub struct ArithmeticHooks {
     pub shift_right: fn(mut NativeCode, G, G, u32) -> ()
 }
 
-@derive(Copy)
 pub struct FlowHooks {
     pub jump: fn(mut NativeCode, Label) -> ()
     pub branch: fn(mut NativeCode, When, Label) -> ()
@@ -61,7 +58,6 @@ pub struct FlowHooks {
 }
 
 /// Operations on part of a register, or on its bits.
-@derive(Copy)
 pub struct NarrowHooks {
     /// Keeps the bits set in a number that is neither zero nor all ones.
     pub mask: fn(mut NativeCode, G, u64) -> ()
@@ -80,7 +76,6 @@ pub struct NarrowHooks {
 }
 
 /// 64-bit operations on `Acc`, with `A3` as the second operand. The result goes in `Acc`.
-@derive(Copy)
 pub struct WideHooks {
     pub negate: fn(mut NativeCode) -> ()
     pub invert: fn(mut NativeCode) -> ()
@@ -97,7 +92,6 @@ pub struct WideHooks {
 }
 
 /// The flag is for 4 bytes. Without it, a move is 8 bytes.
-@derive(Copy)
 pub struct FloatMoveHooks {
     pub copy: fn(mut NativeCode, F, F) -> ()
     pub load: fn(mut NativeCode, F, G, i32, bool) -> ()
@@ -108,11 +102,9 @@ pub struct FloatMoveHooks {
     pub to_bits: fn(mut NativeCode, G, F) -> ()
 }
 
-/// A branch on a comparison of `Work(0)` with `Work(1)`.
+/// The two blocks a branch goes to.
 @derive(Copy)
-pub struct FloatBranch {
-    pub op: BirBinOp
-    pub single: bool
+pub struct TwoWay {
     pub then_l: Label
     pub else_l: Label
     /// Whether the code that follows is the `then` or the `else` block.
@@ -120,9 +112,16 @@ pub struct FloatBranch {
     pub fall_else: bool
 }
 
+/// A branch on a comparison of `Work(0)` with `Work(1)`.
+@derive(Copy)
+pub struct FloatBranch {
+    pub op: BirBinOp
+    pub single: bool
+    pub to: TwoWay
+}
+
 /// Operations on `Work(0)`, with `Work(1)` as the second operand. The result goes in `Work(0)`. The
 /// flag is for `f32`. An `f16` is computed as an `f64`.
-@derive(Copy)
 pub struct FloatHooks {
     /// Whether `<` and `<=` need their operands the other way round before `branch`.
     pub branch_swaps_less: bool
@@ -153,7 +152,6 @@ pub struct FloatCastHooks {
 }
 
 /// Atomic operations on the 1, 2, 4 or 8 bytes at `Ptr`. The old value goes in `Acc`.
-@derive(Copy)
 pub struct AtomicHooks {
     pub load: fn(mut NativeCode, u64) -> ()
     /// Writes `A2`, with release order if the flag is set and otherwise in one order for all threads.
@@ -179,7 +177,6 @@ pub struct FrameRules {
 }
 
 /// Where arguments and results go. Every CPU passes the first 8 floating-point arguments in registers.
-@derive(Copy)
 pub struct CallRules {
     /// How many integer arguments go in registers.
     pub integer_args: u64
@@ -206,7 +203,6 @@ pub struct CallRules {
 }
 
 /// The instructions around calls. A hook that can refuse returns a `Result`.
-@derive(Copy)
 pub struct CallHooks {
     /// Starts a function with a frame of the given size.
     pub enter: fn(mut NativeCode, u64) -> ()
@@ -258,7 +254,6 @@ pub struct SymbolHooks {
     pub jump_stub: Option<fn(mut NativeCode, move str) -> ()>
 }
 
-@derive(Copy)
 pub struct DataHooks {
     /// Puts bytes in the image at a multiple of the given number, and their address in a register.
     pub constant: fn(mut NativeCode, G, move Vec<u8>, u64) -> ()

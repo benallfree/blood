@@ -180,10 +180,10 @@ priv fn x64_branch_ord_eq(mut a: CodeBuffer, eq_l: Label, ne_l: Label, fall_eq: 
 priv fn x64m_float_branch(mut c: NativeCode, f: FloatBranch) {
     if f.single { begin_rr(mut c.code, .None, false, true, 0x2e, 0, 1) } else { ucomisd(mut c.code, .Xmm0, .Xmm1) }
     match f.op {
-        .Gt | .Lt => c.branch_to(.Hi, f.then_l, f.else_l, f.fall_then, f.fall_else)
-        .Ge | .Le => c.branch_to(.Hs, f.then_l, f.else_l, f.fall_then, f.fall_else)
-        .Eq => x64_branch_ord_eq(mut c.code, f.then_l, f.else_l, f.fall_then, f.fall_else)
-        _ => x64_branch_ord_eq(mut c.code, f.else_l, f.then_l, f.fall_else, f.fall_then)
+        .Gt | .Lt => c.branch_to(.Hi, f.to)
+        .Ge | .Le => c.branch_to(.Hs, f.to)
+        .Eq => x64_branch_ord_eq(mut c.code, f.to.then_l, f.to.else_l, f.to.fall_then, f.to.fall_else)
+        _ => x64_branch_ord_eq(mut c.code, f.to.else_l, f.to.then_l, f.to.fall_else, f.to.fall_then)
     }
 }
 priv fn x64m_float_compare(mut c: NativeCode, op: BirBinOp, single: bool) { x64_float_cmp(mut c.code, op, single) }

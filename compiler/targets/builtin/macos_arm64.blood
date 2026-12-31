@@ -36,7 +36,7 @@ priv fn macos_arm64_reserve(mut c: NativeCode, n: u64) {
 
 pub fn macos_arm64_machine() -> Machine {
     let calls = CallRules { packs_stack_args: true, variadics_on_stack: true, ..ARM64_CALLS }
-    arm64_machine(calls, MachineSystem { symbol_prefix: "_", reserve: macos_arm64_reserve, park: apple_native_park })
+    arm64_machine(move calls, MachineSystem { symbol_prefix: "_", reserve: macos_arm64_reserve, park: apple_native_park })
 }
 
 pub fn macos_arm64_hooks() -> TargetHooks {

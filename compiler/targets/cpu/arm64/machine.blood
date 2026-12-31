@@ -12,7 +12,7 @@ pub const ARM64_CALLS: CallRules = CallRules {
     clears_empty_result: false, names_other_modules: false,
 }
 
-pub fn arm64_machine(calls: CallRules, move system: MachineSystem) -> Machine {
+pub fn arm64_machine(move calls: CallRules, move system: MachineSystem) -> Machine {
     Machine {
         name: "arm64", result: .A0,
         moves: MoveHooks {
@@ -182,11 +182,11 @@ priv fn a64m_float_flags(mut c: NativeCode, single: bool) {
 priv fn a64m_float_branch(mut c: NativeCode, f: FloatBranch) {
     a64m_float_flags(mut c, f.single)
     let cond = a64l_float_cond(f.op)
-    if f.fall_else { b_cond(mut c.code, cond, f.then_l) }
-    else if f.fall_then { b_cond(mut c.code, a64_not(cond), f.else_l) }
+    if f.to.fall_else { b_cond(mut c.code, cond, f.to.then_l) }
+    else if f.to.fall_then { b_cond(mut c.code, a64_not(cond), f.to.else_l) }
     else {
-        b_cond(mut c.code, cond, f.then_l)
-        c.jump(f.else_l)
+        b_cond(mut c.code, cond, f.to.then_l)
+        c.jump(f.to.else_l)
     }
 }
 priv fn a64m_float_compare(mut c: NativeCode, op: BirBinOp, single: bool) {

@@ -111,15 +111,21 @@ priv fn native_not_cond(cond: When) -> When {
 priv fn native_is_fallthrough(next_bb: Option<u64>, target: u32) -> bool {
     next_bb is .Some(n) && target.to_u64() == n
 }
-fn NativeCode.branch_when(mut c: NativeCode, cond: When, then_bb: u32, else_bb: u32, labels: Vec<Label>, next_bb: Option<u64>) {
-    c.branch_to(cond, labels[then_bb.to_u64()], labels[else_bb.to_u64()], native_is_fallthrough(next_bb, then_bb), native_is_fallthrough(next_bb, else_bb))
+priv fn native_two_way(then_bb: u32, else_bb: u32, labels: Vec<Label>, next_bb: Option<u64>) -> TwoWay {
+    TwoWay {
+        then_l: labels[then_bb.to_u64()], else_l: labels[else_bb.to_u64()],
+        fall_then: native_is_fallthrough(next_bb, then_bb), fall_else: native_is_fallthrough(next_bb, else_bb),
+    }
 }
-/// Goes to `then_l` when the condition holds and otherwise to `else_l`, without a jump to the block
-/// that follows.
-fn NativeCode.branch_to(mut c: NativeCode, cond: When, then_l: Label, else_l: Label, fall_then: bool, fall_else: bool) {
-    if fall_else { c.branch(cond, then_l) }
-    else if fall_then { c.branch(native_not_cond(cond), else_l) }
-    else { c.branch(cond, then_l); c.jump(else_l) }
+fn NativeCode.branch_when(mut c: NativeCode, cond: When, then_bb: u32, else_bb: u32, labels: Vec<Label>, next_bb: Option<u64>) {
+    c.branch_to(cond, native_two_way(then_bb, else_bb, labels, next_bb))
+}
+/// Goes to the `then` block when the condition holds and otherwise to the `else` block, without a jump
+/// to the block that follows.
+fn NativeCode.branch_to(mut c: NativeCode, cond: When, to: TwoWay) {
+    if to.fall_else { c.branch(cond, to.then_l) }
+    else if to.fall_then { c.branch(native_not_cond(cond), to.else_l) }
+    else { c.branch(cond, to.then_l); c.jump(to.else_l) }
 }
 
 fn NativeCode.branch_cmp(mut c: NativeCode, b: NativeBody, fc: NativeCmp, labels: Vec<Label>, next_bb: Option<u64>) fails { NativeGap } {
@@ -129,8 +135,7 @@ fn NativeCode.branch_cmp(mut c: NativeCode, b: NativeBody, fc: NativeCmp, labels
         c.fp_in(b, if swap { fc.lhs } else { fc.rhs }, fc.scalar, true)?
         let branch = c.machine.floats.branch
         branch(mut c, FloatBranch {
-            op: fc.op, single: fc.scalar is .F32, then_l: labels[fc.then_bb.to_u64()], else_l: labels[fc.else_bb.to_u64()],
-            fall_then: native_is_fallthrough(next_bb, fc.then_bb), fall_else: native_is_fallthrough(next_bb, fc.else_bb),
+            op: fc.op, single: fc.scalar is .F32, to: native_two_way(fc.then_bb, fc.else_bb, labels, next_bb),
         })
         return
     }
@@ -454,7 +459,7 @@ fn NativeCode.math(mut c: NativeCode, b: NativeBody, dst: u32, s: BirScalar, op:
             square_root(mut c, single)
         } else if c.machine.floats.round is .Some(round) { round(mut c, op, single) }
         else {
-            let name = match op { .Floor => "floor", .Ceil => "ceil", _ => "trunc" }
+            let name = match op { .Floor => "floor", .Ceil => "ceil", .Trunc | .Sqrt | .Abs => "trunc" }
             c.call_c(b, if single { "${name}f" } else { name })
         }
         c.fp_put(b, dst, s)?

@@ -2406,7 +2406,7 @@ fn jt_c_result(m: BirModule, ty: u32, ret: CRet, errno: Option<u32>) -> CodeBuff
     let sig = CSignature { symbol: "probe_result", kind: .Plain, params: [], ret,
         errno: errno is .Some, variadic_from: .None, callbacks: [] }
     let c = NativeCode { on: .Aarch64MacOs, machine: macos_arm64_machine(), memo: abi_memo(m) }
-    let plan = NativeSig { rules: c.machine.calls, ret: NativeShape {} }
+    let plan = NativeSig { rules: c.machine.calls.clone(), ret: NativeShape {} }
     let frame = c.frame(m, f.function, plan, .None)?
     let sites = NativeProgram { owner: "probe" }
     let syms: Vec<AsmSymbol> = []

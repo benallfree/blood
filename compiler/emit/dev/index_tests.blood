@@ -122,7 +122,7 @@ test "dev_image_target fails closed on file and symlinked objs_dir" {
         } else {
             .None
         }
-        let .Some((on, target)) = chosen else { return }
+        let .Some((on, target)) = chosen else { std.test.skip("Blood has no generator of its own for this computer"); return }
         let root = blood.drive_core.scratch_work_dir("blood-dev-backend-dir")?
         defer { std.os.remove_all(root) ?? () }
 
