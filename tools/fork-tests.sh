@@ -202,6 +202,9 @@ if [ "$mode" = merge ]; then
     say "building bdev, which picks the compiler and std tests"
     run_blood "$dir/bdev.log" build --dev bdev.main -o "$dir/bdev"
     [ $rc -eq 0 ] || { tail -n 20 "$dir/bdev.log" >&2; die "bdev did not build: $dir/bdev.log"; }
+    # bdev reads the store without updating it, so the store has to hold this commit.
+    run_blood "$dir/load.log" load .
+    [ $rc -eq 0 ] || { tail -n 20 "$dir/load.log" >&2; die "the checkout has errors: $dir/load.log"; }
 fi
 
 # Test files, one per line.
