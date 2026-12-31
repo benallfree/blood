@@ -51,8 +51,6 @@ SQL. Each one builds on the one above it, and its diff shows only that step.
 
 ## Install
 
-There is no Plasma release yet. These commands work once the first one is out.
-
 On a Mac with Apple silicon (macOS 15 or later) or on x86-64 or arm64 Linux, with [Homebrew](https://brew.sh):
 
 ```sh
