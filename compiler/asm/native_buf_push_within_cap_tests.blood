@@ -134,11 +134,11 @@ test "native buf_push_within_cap: accepts moved and static str, refuses a non-mo
     assert nbp_clean(xs) && nbp_clean(as_)
 
     let (mn, sn) = nbp_str_module(2u32)
-    assert try { let _ = lower_dev_x64(mn.clone(), 0, [], sn.clone(), .X86_64Linux)?; false } catch {
+    assert try { let _ = lower_dev(mn, 0, [], sn.clone(), .X86_64Linux)?; false } catch {
         NativeGap.Op(.BufPushWithinCap) => true
         other => fail other
     }
-    assert try { let _ = lower_dev_arm64(mn, 0, [], sn)?; false } catch {
+    assert try { let _ = lower_dev(mn, 0, [], sn, .Aarch64MacOs)?; false } catch {
         NativeGap.Op(.BufPushWithinCap) => true
         other => fail other
     }
@@ -148,11 +148,11 @@ test "native buf_push_within_cap: refuses a malformed result enum when lowering"
     let (m, s) = nbp_scalar_module(1u32, .Scalar { scalar: .U64, bits: 7 })
     let enum_ty = m.types.len().to_u32() - 1u32
     m.enums[0].variants[0].fields = []
-    assert try { let _ = lower_dev_x64(m.clone(), 0, [], s.clone(), .X86_64Linux)?; false } catch {
+    assert try { let _ = lower_dev(m, 0, [], s.clone(), .X86_64Linux)?; false } catch {
         NativeGap.Layout(ty) => ty == enum_ty
         other => fail other
     }
-    assert try { let _ = lower_dev_arm64(m, 0, [], s)?; false } catch {
+    assert try { let _ = lower_dev(m, 0, [], s, .Aarch64MacOs)?; false } catch {
         NativeGap.Layout(ty) => ty == enum_ty
         other => fail other
     }

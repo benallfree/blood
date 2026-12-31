@@ -411,6 +411,11 @@ priv fn native_check_finish(status: AsmFinish) fails { NativeGap } {
     }
 }
 
+/// One function of a development build, with executable runtime bindings for cold paths.
+pub fn lower_dev(m: BirModule, def: u32, syms: Vec<AsmSymbol>, move program: NativeProgram, on: LlvmTarget) -> ObjImage fails { NativeGap } {
+    native_image(m, [def], syms, on, .Some(program))?
+}
+
 /// Body views borrow the caller-owned module, including stubs. Never clone
 /// a function to satisfy the mutable assembler's borrowing discipline.
 priv fn native_image(m: BirModule, defs: Vec<u32>, syms: Vec<AsmSymbol>, on: LlvmTarget, program: Option<NativeProgram>) -> ObjImage fails { NativeGap } {

@@ -3748,7 +3748,7 @@ test "native host_cache shares c*.o across workspaces, honors ReadOnly, and neve
         for t in ["absent", "disabled"] { assert !native_driver_may_have_cfg("cfg:$t:argv0:cc") }
         for t in ["non-clang", "00"] { assert native_driver_may_have_cfg("cfg:$t:argv0:cc") }
         assert native_driver_may_have_cfg("")
-        if !target.is_coff() {
+        if !(target.obj_format() is .Coff) {
             let hc_dbg = "$dir/hc-dbg"
             let dbg_spec = NativeLinkSpec {
                 c_sources: ["$dir/src/a.c", "$dir/src/b.c"], c_flags: ["-g"],

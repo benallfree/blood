@@ -79,7 +79,7 @@ priv fn linux_arm64_native_park(mut c: NativeCode, b: NativeBody, op: ParkOp, ad
 }
 
 pub fn linux_arm64_machine() -> Machine {
-    arm64_machine(move ARM64_CALLS, MachineSystem { symbol_prefix: "", reserve: linux_arm64_reserve, park: linux_arm64_native_park })
+    arm64_machine(move ARM64_CALLS, MachineSystem { symbol_prefix: ELF_FILES.symbol_prefix, reserve: linux_arm64_reserve, park: linux_arm64_native_park })
 }
 
 pub fn linux_arm64_hooks() -> TargetHooks {

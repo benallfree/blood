@@ -279,7 +279,7 @@ test "clang-23 compiles aligned const and empty-slice globals up to each object 
         for i in 0u64..triples.len {
             let triple = triples[i]
             let prof = target_profile(ab_target_for_triple(triple))
-            let is_win = prof.is_coff()
+            let is_win = prof.obj_format is .Coff
             let is_elf = prof.obj_format is .Elf
             let use_comdat = is_elf || is_win
             let aligns: [u64] = if is_win { coff_aligns[..] } else { wide_aligns[..] }

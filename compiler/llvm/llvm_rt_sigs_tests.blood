@@ -1048,7 +1048,7 @@ test "C_RT_SIGS renders valid declarations and target TLS across Linux, Windows,
         }
         assert rows[3].text == "declare ptr @GetCurrentProcess() nounwind${nonlazy_attr}\n"
 
-        let want_tls = if (target_system(target).os is .Windows) || target_is_wasm(target) { "thread_local" } else { "thread_local(initialexec)" }
+        let want_tls = if (target_system(target).os is .Windows) || (target_profile(target).obj_format is .Wasm) { "thread_local" } else { "thread_local(initialexec)" }
         let Option.Some(host_decl) = rt_export_global_decl_for(RtMode.HostExport, target, "@__blood_export_err") else { assert false; return }
         assert host_decl == "@__blood_export_err = external ${want_tls} global ${want_export_ty}, align 16"
         let Option.Some(lib_def) = rt_global_def(RtMode.Library, target, "hidden ", "@__blood_export_err", "zeroinitializer") else { assert false; return }

@@ -805,7 +805,7 @@ priv enum ObservedElfLinker.Choice {
 /// concrete linker (unproved `.Absent` default linker, non-Clang driver spelling or canonical
 /// target, `LINK_TARGET_OVERRIDE_ENV`, or, for unpinned `.Absent`/`.Lld`/`.Versioned` choices,
 /// opaque `COMPILER_PATH`, active Clang default config files, or
-/// cached direct-link recipe disagreement), when `target.is_musl()` yields an unpinned choice (its
+/// cached direct-link recipe disagreement), when a musl target yields an unpinned choice (its
 /// driver link prepends `-B` / `--sysroot`), when canonicalization fails, or when the binary cannot
 /// be hashed as a non-empty regular file.
 ///

@@ -424,7 +424,7 @@ priv fn selection_patch_with(
         .None
     }
     let changed_len = inputs.len()
-    if idx.image.target() != contract.on { return .None }
+    if idx.image.target() != .Some(contract.on) { return .None }
     let ack: Option<blood.dev_x64.Ack> = .None
     let primary_digest: Option<blood.Hash> = .None
     let dyn_companion: Option<(str, blood.Hash)> = .None
@@ -511,16 +511,16 @@ priv fn selection_snapshot(move image: blood.dev_arm64.Image, path: str) -> bloo
     try { blood.dev_arm64.snapshot(image, path)? } catch { e => fail dev_arm64_error(e) }
 }
 
-priv fn selection_same_provider_tool(is_x64: bool, clang: str, target: str, move expected: Option<DevProviderTool>) -> Option<DevProviderTool> needs { std.os.Libc } {
+priv fn selection_same_provider_tool(pins_linker: bool, clang: str, target: str, move expected: Option<DevProviderTool>) -> Option<DevProviderTool> needs { std.os.Libc } {
     let .Some(pin) = move expected else { return .None }
-    let .Some(live) = dev_capture_provider_tool(is_x64, clang, target) else { return .None }
+    let .Some(live) = dev_capture_provider_tool(pins_linker, clang, target) else { return .None }
     if live == pin { .Some(pin) } else { .None }
 }
 
-priv fn selection_pinned_provider_tool(indexed: bool, has_stream: bool, is_x64: bool, clang: str, target: str, move pub_tool: Option<DevProviderTool>) -> Option<DevProviderTool> needs { std.os.Libc } {
+priv fn selection_pinned_provider_tool(indexed: bool, has_stream: bool, pins_linker: bool, clang: str, target: str, move pub_tool: Option<DevProviderTool>) -> Option<DevProviderTool> needs { std.os.Libc } {
     if indexed { return move pub_tool }
     if has_stream { return .None }
-    selection_same_provider_tool(is_x64, clang, target, move pub_tool)
+    selection_same_provider_tool(pins_linker, clang, target, move pub_tool)
 }
 priv struct SelectionPrepared {
     priv prep: DevPreparedSelection
@@ -672,6 +672,7 @@ priv fn selection_load_fast_layer1(c: DevContract, host_cache_access: HostCacheA
 }
 
 priv fn selection_stage_dynamic_layer1(
+    images: DevImages,
     dinp: DirectEmitInput,
     move dunits: DevUnits,
     layer1_consts: Vec<blood.dev_x64.StandaloneConst>,
@@ -683,7 +684,7 @@ priv fn selection_stage_dynamic_layer1(
     interp: str,
 ) -> Result<SelectionStagedDynamic, blood.dev.Fallback> needs { std.os.Libc } {
     try {
-        let raw_root = dev_provider_cache_dir(true, dinp.objs_dir, dinp.host_cache, dinp.host_cache_access)
+        let raw_root = dev_provider_cache_dir(images, dinp.objs_dir, dinp.host_cache, dinp.host_cache_access)
         let root = blood.dev_x64.cache_root(raw_root)?
         let ddir = dir.clone()
         let direct = dev_bind_symbols(mut ddir, dunits.direct, dunits.inlined_deps)
@@ -847,7 +848,8 @@ priv fn selection_try_dynamic_layer1(
             return selection_decline_dynamic(why, move prep, had_prepared, existing_l1, move l1, move l1_idx, .Some(move kept))
         }
     }
-    match selection_stage_dynamic_layer1(dinp, move dunits, layer1_consts, l1_glue, dir, prep.roots, dyn_checked.simple_main_ret_u8, l1, interp) {
+    let images = dev_images(c.on) ?? fail EmitFault.BodyGap { item: "query", reason: "invalid target" }
+    match selection_stage_dynamic_layer1(images, dinp, move dunits, layer1_consts, l1_glue, dir, prep.roots, dyn_checked.simple_main_ret_u8, l1, interp) {
         .Ok(staged) => {
             let published = try {
                 selection_publish_dynamic_layer1(
@@ -870,7 +872,8 @@ priv fn selection_try_dynamic_layer1(
 }
 
 priv fn selection_resolve_provider_layer1(c: DevContract, host_cache: Option<str>, host_cache_access: HostCacheAccess) -> Option<(ResolvedLayer1, Layer1Index)> needs { std.os.Libc, std.sys.Fs } {
-    let l1_cache = dev_layer1_cache_dir(c.cache, host_cache, host_cache_access)
+    let images = dev_images(c.on) ?? return .None
+    let l1_cache = dev_layer1_cache_dir(images, c.cache, host_cache, host_cache_access)
     match dev_resolve_layer1_x64(c.std_dev_runtime, .None, .None, l1_cache, c.clang, c.target, c.emitter, c.jobs, host_cache_access) {
         .Some(l1) => {
             let idx = layer1_index(l1.manifest)
@@ -900,7 +903,7 @@ priv fn selection_project_cold(
                 .Some((l1, l1_idx)) => {
                     let l1_digest = selection_layer1_units_digest(l1_idx)
                     match move dyn_reused {
-                        .Some(r) if llvm_target is .X86_64Linux && r.l1_digest == l1_digest && dev_cc_same_codegen(llvm_target, r.cc, env.cc) => {
+                        .Some(r) if dev_shares_runtime(env.c.target) && r.l1_digest == l1_digest && dev_cc_same_codegen(llvm_target, r.cc, env.cc) => {
                             if r.units.objects.len() == 0u64 {
                                 let extra = "workers=${r.units.workers} std=${r.units.std_units} companion=${r.units.companion_units} gaps=${dev_gaps(r.units)}"
                                 fail DevColdDecline {
@@ -915,7 +918,7 @@ priv fn selection_project_cold(
                             try {
                                 dev_finish_provider_with(
                                     DevProviderTarget {
-                                        bundle, ctx: r.ctx, backend: "x64", x64: true,
+                                        bundle, ctx: r.ctx, on: llvm_target,
                                     },
                                     move r.checked, move inp, move r.units,
                                     move selection.sources.clone(), mut dir,
@@ -956,7 +959,7 @@ priv fn selection_project_cold(
                         inp.cc = env.cc.to_owned()
                         try {
                             dev_finish_provider(
-                                DevProviderTarget { bundle, ctx, backend: "x64", x64: true },
+                                DevProviderTarget { bundle, ctx, on: llvm_target },
                                 move prep_checked, move inp, move units,
                                 move selection.sources.clone(), mut dir,
                                 DevProviderTimings {
@@ -1030,7 +1033,7 @@ priv fn selection_publish_x64_provider(
     let idx = DevSnapshot { cc: cc.clone(), directory: dir, entries, image: .X64(image), apple_objc, layer1: snap_l1 }
     let indexed = dev_hot_create_with(stream, idx, c.clang, move pre_tool)
     if idx.image is .X64(x) { x64_report(x, ack, lowered, .Cold, tools, indexed, false, timings, start) }
-    let provider_tool = selection_pinned_provider_tool(indexed, stream is .Some, true, c.clang, c.target, move pub_tool)
+    let provider_tool = selection_pinned_provider_tool(indexed, stream is .Some, dev_pins_linker(c.on), c.clang, c.target, move pub_tool)
     let provider_cc: Option<CcIdentity> = if provider_tool is .Some(_) { .Some(cc) } else { .None }
     DevPublished { image: idx.image, primary_digest, companions, provider_tool, provider_cc }
 }
@@ -1089,7 +1092,7 @@ priv fn selection_publish_arm64_provider(
     }
     let snap = selection_snapshot(move image, snap_out)?
     let published = dev_arm64_published(move snap, snap_out, sealed_runtime)
-    let provider_tool = selection_pinned_provider_tool(indexed, stream is .Some, false, c.clang, c.target, move pub_tool)
+    let provider_tool = selection_pinned_provider_tool(indexed, stream is .Some, dev_pins_linker(c.on), c.clang, c.target, move pub_tool)
     if provider_tool is .Some(_) {
         published.provider_cc = .Some(cc)
     }

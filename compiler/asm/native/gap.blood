@@ -59,7 +59,7 @@ pub enum NativeFrameGap {
 }
 
 @derive(Copy, Eq)
-pub enum NativeTargetGap { LinuxX64Only, NoMachine }
+pub enum NativeTargetGap { NoMachine }
 
 /// A refusal is for the entire function. Object writers never see partially lowered bodies.
 @derive(Eq)
@@ -252,7 +252,6 @@ pub fn NativeFrameGap.text(r: NativeFrameGap) -> str {
 
 pub fn NativeTargetGap.text(r: NativeTargetGap) -> str {
     match r {
-        .LinuxX64Only => "this lowerer emits Linux x86-64 SysV only"
         .NoMachine => "only LLVM writes code for this CPU"
     }
 }

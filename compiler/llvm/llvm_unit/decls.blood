@@ -741,7 +741,7 @@ pub fn push_tracked_rt_decls(mut out: str, rows: Vec<UnitRtDecl>, meta: EmitMeta
 /// within an ownership operation. No function body is lowered here.
 pub fn dev_type_glue(input: UnitInput, m: BirModule, mut tags_by_ty: Map<u32, str>, mut inline_strings: Set<u32>, mut thunks: Map<u32, NativeThunk>, mut disposers: Map<u32, str>, mut packets: Set<u32>, mut seen: Set<str>) -> Vec<EmitRow> fails { BodyGap } {
     let target = target_from_triple(input.target) ?? fail BodyGap { reason: "native glue target" }
-    let prefix = if target is .Aarch64MacOs { "_" } else { "" }
+    let prefix = target_system(target).obj_format.files().symbol_prefix
     let memo = unit_emit_memo_for(m, target, empty_emit_syms(""))
     let ids: Vec<u32> = []
     let glue_ops: Vec<std.Flags8<TypeGlueOp>> = []

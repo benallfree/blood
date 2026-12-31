@@ -23,7 +23,6 @@ test "all 25 TARGET_PROFILES rows agree on lookup, triple parsing, CAbi, ObjForm
         assert target_from_triple(p.triple()) == Option.Some(p.target)
         assert target_system(p.target).objc_runtime == p.is_darwin()
         assert p.is_windows() == (p.os is TargetOsKind.Windows)
-        assert target_is_wasm(p.target) == (p.obj_format is ObjFormat.Wasm)
         assert target_system(p.target).freestanding == (p.target is .Wasm32Unknown || p.arch is .Thumbv7em)
         assert target_ptr_width(p.target) == p.ptr_width
         assert target_stores_le(p.target) == (p.endian is Endian.Little)
@@ -103,7 +102,7 @@ test "all 25 TARGET_PROFILES rows agree on lookup, triple parsing, CAbi, ObjForm
     assert target_errno_fn(an.target) == "__errno"
     assert an.exe_ext() == "" && an.dylib_ext() == ".so" && an.test_bin_ext() == ".bin"
     assert an.os_tag() == 0u8 && !an.is_darwin() && !an.is_apple_app() && !an.is_apple_arm64()
-    assert !an.is_windows() && !an.is_wasm() && target_is_arm64(LlvmTarget.Aarch64Android)
+    assert !an.is_windows() && !(an.obj_format is .Wasm) && target_is_arm64(LlvmTarget.Aarch64Android)
     assert an.blame_section == BlameSection.DotBloodBlame && an.blame_section_name() == ".blood_blame"
     assert SYSTEM_ANDROID.apple_sdk is .None && !SYSTEM_ANDROID.runs_on_mac
     assert aapcs_align_for(LlvmTarget.Aarch64Android) is AapcsAlign.Unadjusted
@@ -149,9 +148,6 @@ priv const PINNED_TARGET_PROFILES: [(LlvmTarget, u8, ParsedEnv, bool, bool, u64,
     (.Nrf52840, 3, .Eabihf, false, false, 32, 64, LAYOUT_THUMB),
 ]
 
-@budget(max_heap_allocs: 0)
-priv fn profile_is_coff_no_alloc(p: TargetProfile) -> bool { p.is_coff() }
-
 test "every target keeps its pinned OS tag, environment, Windows and COFF answers, C integer widths and data layout" {
     assert PINNED_TARGET_PROFILES.len() == TARGET_PROFILES.len()
     for i in 0..PINNED_TARGET_PROFILES.len() {
@@ -161,20 +157,20 @@ test "every target keeps its pinned OS tag, environment, Windows and COFF answer
         assert p.os_tag() == tag
         assert triple_default_env(p.os) == env
         assert p.is_windows() == windows
-        assert profile_is_coff_no_alloc(p) == coff
+        assert (p.obj_format is .Coff) == coff
         assert c_target_int_bits(target, .Long) == long_bits
         assert c_target_int_bits(target, .Off) == off_bits
         assert shard_layout(target) == layout
     }
 }
 
-/// No shipped row separates the two questions, so the test builds rows that do.
-test "is_windows reads only the OS and is_coff only the object format" {
+/// Every shipped row has both or neither, so the test builds rows that differ.
+test "is_windows reads only the OS" {
     let win = target_profile(.X86_64Windows)
     let coff_only = TargetProfile { os: .Unknown, ..win }
-    assert coff_only.is_coff() && !coff_only.is_windows()
+    assert !coff_only.is_windows()
     let windows_only = TargetProfile { obj_format: .Elf, ..win }
-    assert windows_only.is_windows() && !windows_only.is_coff()
+    assert windows_only.is_windows()
 }
 
 test "each OS accepts its default C environment and no other, except musl on Linux" {

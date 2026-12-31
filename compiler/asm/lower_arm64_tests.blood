@@ -2150,11 +2150,11 @@ test "arm64: large explicit values keep probes but excess scratch asks for stack
     let ty = push_type(mut m, .Array { elem: JT_U8, len: 71680 })
     let body = jb(0, [jk(0, .U64, 42)], jret(0))
     m.functions.push(jfn(0, "explicit", [], JT_U64, [jslot(0, "large", ty)], [JT_U64], [body]))
-    let raw = lower_dev_arm64(m, 0, [], move NativeProgram { owner: "explicit" }) ?? return assert false
+    let raw = lower_dev(m, 0, [], move NativeProgram { owner: "explicit" }, .Aarch64MacOs) ?? return assert false
     assert raw.relocs[0].symbol == "___chkstk_darwin"
     let slots: Vec<BirSlot> = [jslot(i, "temporary", JT_U64) for i: u32 in 0..5000]
     m.functions[0].function.slots = slots
-    let res = try lower_dev_arm64(m, 0, [], move NativeProgram { owner: "scratch" })
+    let res = try lower_dev(m, 0, [], move NativeProgram { owner: "scratch" }, .Aarch64MacOs)
     assert res is .Err(.Extent(bytes)) && bytes == 40016
 }
 
@@ -2263,7 +2263,7 @@ test "arm64 solved reads of a dereferenced view str skip rehome" {
     let sites = NativeProgram { owner: "view" }
     sites.glue.insert(JT_STR, "text")
     sites.inline_strings.insert(JT_STR)
-    let img = lower_dev_arm64(jt_string_read(true), JT_FIB, [], move sites)?
+    let img = lower_dev(jt_string_read(true), JT_FIB, [], move sites, .Aarch64MacOs)?
     assert jt_borrowed_load(img.text)
     assert img.relocs.len() == 0
 }

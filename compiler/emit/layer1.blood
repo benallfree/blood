@@ -79,8 +79,8 @@ pub fn layer1_has_shim_bridges(idx: Layer1Index, has_arena_release: bool, has_bu
 pub const LAYER1_CACHE_SUBDIR: str = "layer1"
 
 /// Private cache directory holding lazily built Linux x64 Layer 1 runtimes beneath the provider root.
-pub fn dev_layer1_cache_dir(objs_dir: str, host_cache: Option<str>, access: HostCacheAccess) -> str needs { std.os.Libc } {
-    "${emit_trim_slash(dev_provider_cache_dir(true, objs_dir, host_cache, access))}/$LAYER1_CACHE_SUBDIR"
+pub fn dev_layer1_cache_dir(images: DevImages, objs_dir: str, host_cache: Option<str>, access: HostCacheAccess) -> str needs { std.os.Libc } {
+    "${emit_trim_slash(dev_provider_cache_dir(images, objs_dir, host_cache, access))}/$LAYER1_CACHE_SUBDIR"
 }
 
 /// Materialize `cache_root` as a private `0700` directory. When `cache_root` is a `layer1`
@@ -372,7 +372,7 @@ priv fn layer1_build_locked(
 
 priv fn layer1_host_key(std_key: blood_core.ContentDigest, cc_path: str, triple: str, emitter: compiler.UnitEmitterId) -> (compiler.LlvmTarget, CcIdentity, blood.Hash, DevProviderTool) needs { std.os.Libc } fails { EmitFault, blood.dev.Fallback } {
     let target = compiler.target_from_triple(triple) ?? fail EmitFault.InvalidTarget { target: triple.clone() }
-    if !(target is .X86_64Linux) { fail blood.dev.Fallback { reason: "layer 1 requires x86_64 Linux target" } }
+    if !dev_shares_runtime(triple) { fail blood.dev.Fallback { reason: "layer 1 requires x86_64 Linux target" } }
     let pin = dev_capture_provider_tool_for(true, cc_path, triple, [])
         ?? fail blood.dev.Fallback { reason: "cannot pin x64 layer 1 toolchain" }
     let cc = dev_provider_cc(cc_path, triple)?

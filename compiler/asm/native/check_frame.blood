@@ -385,6 +385,7 @@ priv fn build_block_facts(
     f: BirFunction,
     program: Option<NativeProgram>,
     owned: Vec<bool>,
+    rules: FrameRules,
     mut pin_lives: Vec<SpillLife>,
     mut must_exist: Vec<bool>,
 ) -> Result<BlockFacts, FrameRefusal> {
@@ -449,7 +450,7 @@ priv fn build_block_facts(
                 must_exist[ri] = true
                 cf_bit_set(mut def_bits, base, ri)
             }
-            spill_lenders(m, mut memo, f, inst, program, ids, mut pin_lives)
+            spill_lenders(m, mut memo, f, inst, program, ids, rules, mut pin_lives)
             if f.counted is .Some(own) {
                 let info = own.blocks[b].insts[ii]
                 if info.unused_def is .Some(r) {
@@ -743,7 +744,7 @@ priv fn check_stack_slots(
 
     // 2. Build per-block use/def bitsets, flat full-kill flags, and pin mask in one forward scan.
     let words = if total == 0 { 0u64 } else { (total + 63) / 64 }
-    let facts = match build_block_facts(m, mut memo, f, program, owned, mut pin_lives, mut must_exist) {
+    let facts = match build_block_facts(m, mut memo, f, program, owned, rules, mut pin_lives, mut must_exist) {
         .Ok(v) => v
         .Err(e) => return .Some(e)
     }

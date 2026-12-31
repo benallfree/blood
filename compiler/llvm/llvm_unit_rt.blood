@@ -298,10 +298,10 @@ pub fn unit_rt_ir(rt: RtInput) -> str fails { BodyGap } { write_unit_runtime(rt,
 /// (which turns a process trap into an export-boundary transfer).
 pub fn dev_program_rt_ir(rt: RtInput) -> str fails { BodyGap } {
     let target = rt_input_target(rt)?
-    if !(rt.mode is .Program && target is .Aarch64MacOs || rt.mode is .Resident && target is .X86_64Linux) {
-        fail BodyGap { reason: "unsupported development Program target" }
-    }
-    let image: CrashImage = if target is .X86_64Linux { .Resident } else { .Executable }
+    let images = TargetSpec.from_llvm(target).dev_images()
+    let .Some(facts) = images else { fail BodyGap { reason: "unsupported development Program target" } }
+    if !facts.takes(rt.mode) { fail BodyGap { reason: "unsupported development Program target" } }
+    let image: CrashImage = if facts.resident { .Resident } else { .Executable }
     let out = write_unit_runtime(rt, image)?
     push_dev_check(mut out, target)
     out

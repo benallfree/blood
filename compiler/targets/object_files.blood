@@ -2,6 +2,8 @@
 namespace compiler;
 
 pub struct ObjectFiles {
+    /// What goes in front of the name of a C symbol.
+    pub symbol_prefix: str
     /// What the name of a program ends with.
     pub program_ext: str
     /// What the name of a test program ends with.
@@ -35,32 +37,32 @@ pub struct ObjectFiles {
 pub enum SiteSection { Default, Blame, BlameComdat }
 
 pub const MACHO_FILES: ObjectFiles = ObjectFiles {
-    program_ext: "", test_ext: ".bin", library_prefix: "lib", library_ext: ".dylib", archive_prefix: "lib",
+    symbol_prefix: "_", program_ext: "", test_ext: ".bin", library_prefix: "lib", library_ext: ".dylib", archive_prefix: "lib",
     archive_ext: ".a", location_section: .Some("__TEXT,__blood_loc,cstring_literals"), site_section: .Blame,
     shares_plain_records: false, dso_local_tls: false, pie_flags: false, pic_code: true, symbol_sections: false,
 }
 
 pub const ELF_FILES: ObjectFiles = ObjectFiles {
-    program_ext: "", test_ext: ".bin", library_prefix: "lib", library_ext: ".so", archive_prefix: "lib",
+    symbol_prefix: "", program_ext: "", test_ext: ".bin", library_prefix: "lib", library_ext: ".so", archive_prefix: "lib",
     archive_ext: ".a", location_section: .Some(".blood_loc"), site_section: .BlameComdat,
     shares_plain_records: true, dso_local_tls: true, pie_flags: true, pic_code: true, symbol_sections: true,
 }
 
 pub const COFF_FILES: ObjectFiles = ObjectFiles {
-    program_ext: ".exe", test_ext: ".exe", library_prefix: "", library_ext: ".dll", archive_prefix: "",
+    symbol_prefix: "", program_ext: ".exe", test_ext: ".exe", library_prefix: "", library_ext: ".dll", archive_prefix: "",
     archive_ext: ".lib", location_section: .None, site_section: .Default,
     shares_plain_records: false, dso_local_tls: false, pie_flags: false, pic_code: true, symbol_sections: false,
 }
 
 /// An explicit section would keep `wasm-ld --gc-sections` from dropping unused text and records.
 pub const WASM_FILES: ObjectFiles = ObjectFiles {
-    program_ext: ".wasm", test_ext: ".wasm", library_prefix: "", library_ext: ".wasm", archive_prefix: "lib",
+    symbol_prefix: "", program_ext: ".wasm", test_ext: ".wasm", library_prefix: "", library_ext: ".wasm", archive_prefix: "lib",
     archive_ext: ".a", location_section: .None, site_section: .Default,
     shares_plain_records: false, dso_local_tls: false, pie_flags: false, pic_code: false, symbol_sections: false,
 }
 
 pub const BARE_ELF_FILES: ObjectFiles = ObjectFiles {
-    program_ext: ".elf", test_ext: ".bin", library_prefix: "lib", library_ext: ".so", archive_prefix: "lib",
+    symbol_prefix: "", program_ext: ".elf", test_ext: ".bin", library_prefix: "lib", library_ext: ".so", archive_prefix: "lib",
     archive_ext: ".a", location_section: .None, site_section: .Default,
     shares_plain_records: false, dso_local_tls: false, pie_flags: false, pic_code: true, symbol_sections: false,
 }

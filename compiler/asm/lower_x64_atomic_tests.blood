@@ -105,14 +105,14 @@ test "native dev backends emit pause on x64 and isb on arm64 for std.rt.spin_loo
     ]
     let f_self = xt_fn(0, .None, [], 0, [], [1, 1, 0], [xt_res(move self_insts, 2)])
     m_self.functions.push(BirFunctionEntry { def: 0, function: f_self })
-    let x64_self = lower_dev_x64(m_self.clone(), 0, [AsmSymbol { def: 0, symbol: "spin_hint" }], NativeProgram { owner: "spin", spin_loop_hint: true }, .X86_64Linux)?
+    let x64_self = lower_dev(m_self, 0, [AsmSymbol { def: 0, symbol: "spin_hint" }], NativeProgram { owner: "spin", spin_loop_hint: true }, .X86_64Linux)?
     assert native_find_bytes(x64_self.text.view_of(), [0xf3u8, 0x90u8]) is .Some
-    let a64_self = lower_dev_arm64(m_self, 0, [AsmSymbol { def: 0, symbol: "spin_hint" }], NativeProgram { owner: "spin", spin_loop_hint: true })?
+    let a64_self = lower_dev(m_self, 0, [AsmSymbol { def: 0, symbol: "spin_hint" }], NativeProgram { owner: "spin", spin_loop_hint: true }, .Aarch64MacOs)?
     assert native_find_bytes(a64_self.text.view_of(), [0xdfu8, 0x3fu8, 0x03u8, 0xd5u8]) is .Some
 
-    let x64_budget = lower_dev_x64(m_self.clone(), 0, [AsmSymbol { def: 0, symbol: "spin_hint" }], NativeProgram { owner: "spin", steps: .Shared, spin_loop_hint: true }, .X86_64Linux)?
+    let x64_budget = lower_dev(m_self, 0, [AsmSymbol { def: 0, symbol: "spin_hint" }], NativeProgram { owner: "spin", steps: .Shared, spin_loop_hint: true }, .X86_64Linux)?
     assert native_find_bytes(x64_budget.text.view_of(), [0xf3u8, 0x90u8]) is .Some
-    let a64_budget = lower_dev_arm64(m_self, 0, [AsmSymbol { def: 0, symbol: "spin_hint" }], NativeProgram { owner: "spin", steps: .Shared, spin_loop_hint: true })?
+    let a64_budget = lower_dev(m_self, 0, [AsmSymbol { def: 0, symbol: "spin_hint" }], NativeProgram { owner: "spin", steps: .Shared, spin_loop_hint: true }, .Aarch64MacOs)?
     assert native_find_bytes(a64_budget.text.view_of(), [0xdfu8, 0x3fu8, 0x03u8, 0xd5u8]) is .Some
     for img in [move x64_budget, move a64_budget] {
         let prefix = if img.target is .Aarch64 { "_" } else { "" }
@@ -136,10 +136,10 @@ test "native dev backends emit pause on x64 and isb on arm64 for std.rt.spin_loo
     m_call.functions.push(BirFunctionEntry { def: 0, function: f_caller })
     m_call.functions.push(BirFunctionEntry { def: 1, function: f_callee })
     let syms_call: Vec<AsmSymbol> = [AsmSymbol { def: 0, symbol: "caller" }, AsmSymbol { def: 1, symbol: "spin_hint" }]
-    let x64_call = lower_dev_x64(m_call.clone(), 0, syms_call.clone(), NativeProgram { owner: "caller", spin_hint_def: .Some(1) }, .X86_64Linux)?
+    let x64_call = lower_dev(m_call, 0, syms_call, NativeProgram { owner: "caller", spin_hint_def: .Some(1) }, .X86_64Linux)?
     assert native_find_bytes(x64_call.text.view_of(), [0xf3u8, 0x90u8]) is .Some
     assert x64_call.relocs.is_empty()
-    let a64_call = lower_dev_arm64(m_call, 0, syms_call, NativeProgram { owner: "caller", spin_hint_def: .Some(1) })?
+    let a64_call = lower_dev(m_call, 0, syms_call, NativeProgram { owner: "caller", spin_hint_def: .Some(1) }, .Aarch64MacOs)?
     assert native_find_bytes(a64_call.text.view_of(), [0xdfu8, 0x3fu8, 0x03u8, 0xd5u8]) is .Some
     assert a64_call.relocs.is_empty()
 }

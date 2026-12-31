@@ -36,7 +36,7 @@ priv fn macos_arm64_reserve(mut c: NativeCode, n: u64) {
 
 pub fn macos_arm64_machine() -> Machine {
     let calls = CallRules { packs_stack_args: true, variadics_on_stack: true, ..ARM64_CALLS }
-    arm64_machine(move calls, MachineSystem { symbol_prefix: "_", reserve: macos_arm64_reserve, park: apple_native_park })
+    arm64_machine(move calls, MachineSystem { symbol_prefix: MACHO_FILES.symbol_prefix, reserve: macos_arm64_reserve, park: apple_native_park })
 }
 
 pub fn macos_arm64_hooks() -> TargetHooks {
@@ -44,4 +44,20 @@ pub fn macos_arm64_hooks() -> TargetHooks {
     hooks.cpu.sha512 = arm64_sha512_always
     hooks.machine = .Some(macos_arm64_machine)
     hooks
+}
+
+/// The selected SDK and deployment target shape the library that holds the runtime.
+priv fn macos_arm64_dev_environment() -> Vec<str> {
+    ["BLOOD_CPU", "PATH", "DEVELOPER_DIR", "SDKROOT", "TOOLCHAINS", "MACOSX_DEPLOYMENT_TARGET", "LIBRARY_PATH", "BLOOD_DEV_CC", "BLOOD_DEV_PROVISION"]
+}
+
+/// Blood patches these programs in place and signs them itself.
+pub fn macos_arm64_dev_images() -> blood.emit.DevImages {
+    blood.emit.DevImages {
+        os: .MacOs, arch: .Aarch64, tests_by_default: true, resident: false, links_packages: true,
+        pins_linker: false, shared_runtime: false,
+        folder: "dev-arm64", runtime_folder: "dev-provider",
+        name_domain: blood.emit.DEV_ARM64_NAME_DOMAIN, request_domain: blood.emit.DEV_INDEX_SCHEMA,
+        environment: macos_arm64_dev_environment, tools_link: "/var/db/xcode_select_link",
+    }
 }

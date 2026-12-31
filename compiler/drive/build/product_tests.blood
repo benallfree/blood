@@ -2523,7 +2523,7 @@ test "build_product_verify_installed rejects writable non-dynamic dev companions
         let .Some(primary) = blood.emit.stamp_output_file(out, mut disk) else { assert false; return }
 
         // Non-dynamic x64 provider `.so` companion at 0o775.
-        let x64_raw = build_product_expected_dev_provider_dir(true, objs, false)
+        let x64_raw = build_product_expected_dev_provider_dir(compiler.linux_x64_dev_images(), objs, false)
         std.sys.Fs.make_dir_all(x64_raw)?
         let x64_prov = std.sys.Fs.resolve(x64_raw)?
         bp_chmod_dir(x64_prov, 0o700)?
@@ -2549,7 +2549,7 @@ test "build_product_verify_installed rejects writable non-dynamic dev companions
         }
 
         // Non-dynamic arm64 `DEV_DYLIB` companion at 0o757.
-        let arm_raw = build_product_expected_dev_provider_dir(false, objs, false)
+        let arm_raw = build_product_expected_dev_provider_dir(compiler.macos_arm64_dev_images(), objs, false)
         std.sys.Fs.make_dir_all(arm_raw)?
         let arm_parent = std.sys.Fs.resolve(arm_raw)?
         let arm_dir = "$arm_parent/arm64-prov"
@@ -2568,7 +2568,7 @@ test "build_product_verify_installed rejects writable non-dynamic dev companions
         }
         let arm_inv = CliInvocation {
             db: "$dir/db", branch: "main", format: .Compact,
-            cmd: .Build { entry: "app.main", out, dev: true, target: "aarch64-unknown-linux-gnu" },
+            cmd: .Build { entry: "app.main", out, dev: true, target: "aarch64-apple-darwin" },
         }
         let prod_arm = BuildProduct {}
         assert match build_product_verify_installed(mut prod_arm, mut disk, arm_inv, root_key, objs, arm_saved, .None) {

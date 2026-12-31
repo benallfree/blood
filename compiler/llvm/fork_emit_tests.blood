@@ -332,8 +332,8 @@ test "native dev backends lower all Fork steps and fail closed on missing glue o
     ]
     for (f, rels) in want_relocs {
         let m = fke_with_entry(base, f.clone())
-        let ix = lower_dev_x64(m.clone(), 0, syms.clone(), sites.clone(), .X86_64Linux)?
-        let ia = lower_dev_arm64(m, 0, syms, sites.clone())?
+        let ix = lower_dev(m, 0, syms, sites.clone(), .X86_64Linux)?
+        let ia = lower_dev(m, 0, syms, sites.clone(), .Aarch64MacOs)?
         for r in rels {
             assert fke_has_reloc(ix, r)
             assert fke_has_reloc(ia, r)
@@ -341,21 +341,21 @@ test "native dev backends lower all Fork steps and fail closed on missing glue o
     }
 
     let md = fke_with_entry(base, move f_drop)
-    let dx = lower_dev_x64(md.clone(), 0, syms.clone(), sites.clone(), .X86_64Linux)?
-    let da = lower_dev_arm64(md.clone(), 0, syms.clone(), sites)?
+    let dx = lower_dev(md.clone(), 0, syms.clone(), sites.clone(), .X86_64Linux)?
+    let da = lower_dev(md.clone(), 0, syms.clone(), sites, .Aarch64MacOs)?
     assert fke_has_reloc(dx, "__blood_drop_strtag")
     assert fke_has_reloc(da, "__blood_drop_strtag")
 
     let no_glue = NativeProgram { owner: "no_glue" }
-    let x_gap = try lower_dev_x64(md.clone(), 0, syms.clone(), no_glue.clone(), .X86_64Linux)
-    let a_gap = try lower_dev_arm64(md.clone(), 0, syms.clone(), no_glue)
-    let n_gap = try native_image(md, [0], syms.clone(), .X86_64Linux, .None)
+    let x_gap = try lower_dev(md, 0, syms, no_glue.clone(), .X86_64Linux)
+    let a_gap = try lower_dev(md, 0, syms, no_glue, .Aarch64MacOs)
+    let n_gap = try native_image(md, [0], syms, .X86_64Linux, .None)
     assert x_gap is .Err(.Place(.DropSlotNeedsGlue))
     assert a_gap is .Err(.Place(.DropSlotNeedsGlue))
     assert n_gap is .Err(.Place(.DropSlotNeedsGlue))
 
     let mo = fke_with_entry(base, move f_open)
-    let ox = try native_image(mo.clone(), [0], syms.clone(), .X86_64Linux, .None)
+    let ox = try native_image(mo, [0], syms, .X86_64Linux, .None)
     assert ox is .Err(.Op(.Fork))
     assert (try native_image(mo, [0], syms, .Aarch64Linux, .None)) is .Err(.Op(.Fork))
 }

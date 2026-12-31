@@ -95,15 +95,15 @@ priv fn cst_a64_ldur_d(rt: u32, off: i32) -> u32 {
 }
 
 test "callee-saved mask helpers and zero-mask emit identical bytes" {
-    assert (X64_FRAME.saved_integers, X64_FRAME.saved_floats) == (0x001fu16, 0u16)
-    assert (ARM64_FRAME.saved_integers, ARM64_FRAME.saved_floats) == (0x03ffu16, 0x00ffu16)
+    assert (x64_frame().saved_integers, x64_frame().saved_floats) == (0x001fu16, 0u16)
+    assert (arm64_frame().saved_integers, arm64_frame().saved_floats) == (0x03ffu16, 0x00ffu16)
     assert native_callee_count(0u16) == 0u64
     assert native_callee_count(1u16) == 1u64
     assert native_callee_count(0x8000u16) == 1u64
     assert native_callee_count(0x0015u16) == 3u64
-    assert native_callee_count(X64_FRAME.saved_integers) == 5u64
-    assert native_callee_count(ARM64_FRAME.saved_integers) == 10u64
-    assert native_callee_count(ARM64_FRAME.saved_floats) == 8u64
+    assert native_callee_count(x64_frame().saved_integers) == 5u64
+    assert native_callee_count(arm64_frame().saved_integers) == 10u64
+    assert native_callee_count(arm64_frame().saved_floats) == 8u64
     assert native_callee_count(0xffffu16) == 16u64
 
     let (m, f) = cst_simple_fn()
@@ -139,7 +139,7 @@ test "callee-saved x64 prologue and epilogue bytes for small, sparse, and large 
     let sig = c.fn_sig(m, f)?
 
     // Full 5-reg mask (Rbx, R12, R13, R14, R15): r0 at -8, callee area at -48..-8, frame = 48.
-    let full = c.frame_with_callee(m, f, sig, .None, X64_FRAME.saved_integers, 0u16)?
+    let full = c.frame_with_callee(m, f, sig, .None, x64_frame().saved_integers, 0u16)?
     assert full.callee_gp_off == -48i32 && full.bytes == 48u64
     let (pro, epi) = cst_emit_pro_epi(m, f, .X86_64Linux, full)?
     // Prologue: 8-byte header + 5 * 4-byte disp8 stores = 28 bytes.
@@ -178,7 +178,7 @@ test "callee-saved x64 prologue and epilogue bytes for small, sparse, and large 
     let (ml, fl) = cst_large_fn(600u32)
     let cl = NativeCode { on: .X86_64Linux, machine: linux_x64_machine(), memo: abi_memo(ml) }
     let sigl = cl.fn_sig(ml, fl)?
-    let big = cl.frame_with_callee(ml, fl, sigl, .None, X64_FRAME.saved_integers, 0u16)?
+    let big = cl.frame_with_callee(ml, fl, sigl, .None, x64_frame().saved_integers, 0u16)?
     assert big.bytes > 4096u64 && big.callee_gp_off < -4096i32
     let off = big.callee_gp_off
     let (lpro, lepi) = cst_emit_pro_epi(ml, fl, .X86_64Linux, big)?
@@ -201,7 +201,7 @@ test "callee-saved arm64 prologue and epilogue bytes for small, boundary, and la
     for on in [LlvmTarget.Aarch64Linux, .Aarch64MacOs] {
         let c = NativeCode { on, machine: machine_for_test(on), memo: abi_memo(m) }
         let sig = c.fn_sig(m, f)?
-        let full = c.frame_with_callee(m, f, sig, .None, ARM64_FRAME.saved_integers, ARM64_FRAME.saved_floats)?
+        let full = c.frame_with_callee(m, f, sig, .None, arm64_frame().saved_integers, arm64_frame().saved_floats)?
         // r0 at -8, 10 GP regs at -88..-8, 8 FP regs at -152..-88, aligned to 160.
         assert full.callee_gp_off == -88i32 && full.callee_fp_off == -152i32 && full.bytes == 160u64
         let (pro, epi) = cst_emit_pro_epi(m, f, on, full)?
@@ -319,8 +319,8 @@ test "callee-saved x64 runtime preserves Rbx and R12..R15 plus return value" {
     let f_large = xt_fn(1, .None, [p0], 1, [xt_slot(0, "x", 1, .ParamValue), big_slot], [1], [xt_res([xt_load(0, 0)], 0)])
 
     let c = NativeCode { on: .X86_64Linux, machine: linux_x64_machine(), memo: abi_memo(m) }
-    let at_small = cst_emit_clobber_x64(mut c, m, f_small, X64_FRAME.saved_integers, 0x1122_3344_5566_7788u64, 0u64)?
-    let at_large = cst_emit_clobber_x64(mut c, m, f_large, X64_FRAME.saved_integers, 0x0000_0000_0000_4242u64, 0x5555_aaaa_5555_aaaau64)?
+    let at_small = cst_emit_clobber_x64(mut c, m, f_small, x64_frame().saved_integers, 0x1122_3344_5566_7788u64, 0u64)?
+    let at_large = cst_emit_clobber_x64(mut c, m, f_large, x64_frame().saved_integers, 0x0000_0000_0000_4242u64, 0x5555_aaaa_5555_aaaau64)?
     assert x64_finish(mut c.code)
     let syms: Vec<ObjSymDef> = [
         ObjSymDef { name: "cs_small", kind: .Global, section: .Text, at: at_small },

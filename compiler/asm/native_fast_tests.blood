@@ -136,8 +136,8 @@ priv fn nft_lower_both(m: BirModule) -> (ObjImage, ObjImage) fails { NativeGap }
 }
 
 priv fn nft_lower_dev_both(m: BirModule, sites: NativeProgram) -> (ObjImage, ObjImage) fails { NativeGap } {
-    let x = lower_dev_x64(m.clone(), 0, [], sites.clone(), .X86_64Linux)?
-    let a = lower_dev_arm64(m, 0, [], sites.clone())?
+    let x = lower_dev(m, 0, [], sites.clone(), .X86_64Linux)?
+    let a = lower_dev(m, 0, [], sites.clone(), .Aarch64MacOs)?
     (x, a)
 }
 
@@ -1655,11 +1655,11 @@ test "native TypeSize FieldOffset matches Const bytes on x64 and arm64 and rejec
         let fb = xt_fn(0, .None, [], 1, [], [1], [xt_res([xt_inst(.TypeSize { dst: 0, ty: bad_ty, query: .FieldOffset { field: bad_field } })], 0)])
         fb.counted = .Some(nft_counts(fb))
         mb.functions.push(BirFunctionEntry { def: 0, function: fb })
-        assert try { let _ = lower_dev_x64(mb.clone(), 0, [], sites.clone(), .X86_64Linux)?; false } catch {
+        assert try { let _ = lower_dev(mb, 0, [], sites.clone(), .X86_64Linux)?; false } catch {
             NativeGap.Layout(got) => got == bad_ty
             other => fail other
         }
-        assert try { let _ = lower_dev_arm64(mb, 0, [], sites.clone())?; false } catch {
+        assert try { let _ = lower_dev(mb, 0, [], sites.clone(), .Aarch64MacOs)?; false } catch {
             NativeGap.Layout(got) => got == bad_ty
             other => fail other
         }

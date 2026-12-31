@@ -157,22 +157,22 @@ test "native buf_copy: lowers ZST on x64 and arm64 without memmove while keeping
 
     // `str` source into a ZST buffer is still refused with `BufCopyBytesTextStride`.
     let (mt, st) = zbt_copy_module(.Array { elem: 1, len: 0 }, 3, .Checked, false)
-    assert try { let _ = lower_dev_x64(mt.clone(), 0, [], st.clone(), .X86_64Linux)?; false } catch {
+    assert try { let _ = lower_dev(mt, 0, [], st.clone(), .X86_64Linux)?; false } catch {
         NativeGap.Place(.BufCopyBytesTextStride) => true
         other => fail other
     }
-    assert try { let _ = lower_dev_arm64(mt, 0, [], st)?; false } catch {
+    assert try { let _ = lower_dev(mt, 0, [], st, .Aarch64MacOs)?; false } catch {
         NativeGap.Place(.BufCopyBytesTextStride) => true
         other => fail other
     }
 
     // ZST element tagged with glue is still refused with `NontrivialBufCopyBytes`.
     let (mg, sg) = zbt_copy_module(.Array { elem: 1, len: 0 }, 0, .Checked, true)
-    assert try { let _ = lower_dev_x64(mg.clone(), 0, [], sg.clone(), .X86_64Linux)?; false } catch {
+    assert try { let _ = lower_dev(mg, 0, [], sg.clone(), .X86_64Linux)?; false } catch {
         NativeGap.Place(.NontrivialBufCopyBytes) => true
         other => fail other
     }
-    assert try { let _ = lower_dev_arm64(mg, 0, [], sg)?; false } catch {
+    assert try { let _ = lower_dev(mg, 0, [], sg, .Aarch64MacOs)?; false } catch {
         NativeGap.Place(.NontrivialBufCopyBytes) => true
         other => fail other
     }

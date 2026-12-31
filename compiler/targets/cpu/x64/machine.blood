@@ -1,7 +1,12 @@
 /// What Blood's own code generator writes for x86-64, with the System V calling convention.
 namespace compiler
 
-pub const X64_FRAME: FrameRules = FrameRules { saved_integers: 0x001f, saved_floats: 0, largest: 1048576 }
+pub fn x64_frame() -> FrameRules {
+    FrameRules { saved_integers: 0x001f, saved_floats: 0, largest: 1048576, record_by_address: x64_record_by_address }
+}
+
+/// `NativeCode.fn_sig` refuses a direct call of an exported function.
+priv fn x64_record_by_address(_m: BirModule, mut _memo: AbiMemo, _ty: u32) -> bool { true }
 
 pub const X64_CALLS: CallRules = CallRules {
     integer_args: 6, result_address: .None, results: [.Acc, .A2, .A3, .A3], float_scratch: .A1,
@@ -9,6 +14,7 @@ pub const X64_CALLS: CallRules = CallRules {
     // LLVM's fastcc widens `<2 x float>` to `v4f32`, which takes 16 bytes.
     float_pair_bytes: 16,
     variadics_on_stack: false, copies_records: true, clears_empty_result: true, names_other_modules: true,
+    matches_llvm_calls: true,
 }
 
 pub fn x64_machine(move system: MachineSystem) -> Machine {
@@ -50,7 +56,7 @@ pub fn x64_machine(move system: MachineSystem) -> Machine {
             load: x64m_atomic_load, store: x64m_atomic_store, update: x64m_atomic_update, expected: .Acc,
             compare_exchange: x64m_compare_exchange, fence: x64m_fence, pause: x64m_pause,
         },
-        frame: X64_FRAME, calls: X64_CALLS,
+        frame: x64_frame(), calls: X64_CALLS,
         call_code: CallHooks {
             enter: x64m_enter, leave: x64m_leave, release: x64m_release, direct: x64m_direct,
             through_frame: x64m_through_frame, through_ptr: x64m_through_ptr, c_record: x64m_c_record,

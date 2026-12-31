@@ -455,29 +455,29 @@ test "x64: dev_provider_cache_dir honors BLOOD_DEV_PROVISION, host_cache, ReadOn
 
         let objs = "/tmp/db/k2-objects"
         let hc = Option<str>.Some { value: "/tmp/shared-objs/" }
-        assert dev_provider_cache_dir(true, objs, .None, .ReadWrite) == "/tmp/db/k2-objects/dev-x64/provider"
-        assert dev_provider_cache_dir(false, objs, .None, .ReadWrite) == "/tmp/db/k2-objects/dev-provider"
-        assert dev_provider_cache_dir(true, objs, hc.clone(), .ReadWrite) == "/tmp/shared-objs/dev-x64/provider"
-        assert dev_provider_cache_dir(false, objs, hc.clone(), .ReadWrite) == "/tmp/shared-objs/dev-provider"
+        assert dev_provider_cache_dir(compiler.linux_x64_dev_images(), objs, .None, .ReadWrite) == "/tmp/db/k2-objects/dev-x64/provider"
+        assert dev_provider_cache_dir(compiler.macos_arm64_dev_images(), objs, .None, .ReadWrite) == "/tmp/db/k2-objects/dev-provider"
+        assert dev_provider_cache_dir(compiler.linux_x64_dev_images(), objs, hc.clone(), .ReadWrite) == "/tmp/shared-objs/dev-x64/provider"
+        assert dev_provider_cache_dir(compiler.macos_arm64_dev_images(), objs, hc.clone(), .ReadWrite) == "/tmp/shared-objs/dev-provider"
 
         blood.drive_core.host_setenv("BLOOD_DEV_PROVISION", "/tmp/explicit-prov")
-        assert dev_provider_cache_dir(true, objs, hc.clone(), .ReadWrite) == "/tmp/explicit-prov"
-        assert dev_provider_cache_dir(false, objs, hc, .ReadWrite) == "/tmp/explicit-prov"
-        assert dev_provider_cache_dir(false, objs, .None, .ReadWrite) == "/tmp/explicit-prov"
+        assert dev_provider_cache_dir(compiler.linux_x64_dev_images(), objs, hc.clone(), .ReadWrite) == "/tmp/explicit-prov"
+        assert dev_provider_cache_dir(compiler.macos_arm64_dev_images(), objs, hc, .ReadWrite) == "/tmp/explicit-prov"
+        assert dev_provider_cache_dir(compiler.macos_arm64_dev_images(), objs, .None, .ReadWrite) == "/tmp/explicit-prov"
         // x64 with `host_cache = .None` (e.g. `blood test --frozen`) stays inside `objs_dir`.
-        assert dev_provider_cache_dir(true, objs, .None, .ReadWrite) == "/tmp/db/k2-objects/dev-x64/provider"
-        assert dev_provider_cache_dir(true, objs, .Some("   "), .ReadWrite) == "/tmp/db/k2-objects/dev-x64/provider"
+        assert dev_provider_cache_dir(compiler.linux_x64_dev_images(), objs, .None, .ReadWrite) == "/tmp/db/k2-objects/dev-x64/provider"
+        assert dev_provider_cache_dir(compiler.linux_x64_dev_images(), objs, .Some("   "), .ReadWrite) == "/tmp/db/k2-objects/dev-x64/provider"
 
         // ReadOnly (`--frozen`), `BLOOD_VERIFY=1`, and `BLOOD_QUERY_V2_COLD=1` never write into shared caches.
-        assert dev_provider_cache_dir(true, objs, hc.clone(), .ReadOnly) == "/tmp/db/k2-objects/dev-x64/provider"
-        assert dev_provider_cache_dir(false, objs, hc.clone(), .ReadOnly) == "/tmp/db/k2-objects/dev-provider"
+        assert dev_provider_cache_dir(compiler.linux_x64_dev_images(), objs, hc.clone(), .ReadOnly) == "/tmp/db/k2-objects/dev-x64/provider"
+        assert dev_provider_cache_dir(compiler.macos_arm64_dev_images(), objs, hc.clone(), .ReadOnly) == "/tmp/db/k2-objects/dev-provider"
         blood.drive_core.host_setenv("BLOOD_QUERY_V2_COLD", "1")
-        assert dev_provider_cache_dir(true, objs, hc.clone(), .ReadWrite) == "/tmp/db/k2-objects/dev-x64/provider"
-        assert dev_provider_cache_dir(false, objs, hc.clone(), .ReadWrite) == "/tmp/db/k2-objects/dev-provider"
+        assert dev_provider_cache_dir(compiler.linux_x64_dev_images(), objs, hc.clone(), .ReadWrite) == "/tmp/db/k2-objects/dev-x64/provider"
+        assert dev_provider_cache_dir(compiler.macos_arm64_dev_images(), objs, hc.clone(), .ReadWrite) == "/tmp/db/k2-objects/dev-provider"
         native_test_unsetenv("BLOOD_QUERY_V2_COLD")
         blood.drive_core.host_setenv("BLOOD_VERIFY", "1")
-        assert dev_provider_cache_dir(true, objs, hc.clone(), .ReadWrite) == "/tmp/db/k2-objects/dev-x64/provider"
-        assert dev_provider_cache_dir(false, objs, hc, .ReadWrite) == "/tmp/db/k2-objects/dev-provider"
+        assert dev_provider_cache_dir(compiler.linux_x64_dev_images(), objs, hc.clone(), .ReadWrite) == "/tmp/db/k2-objects/dev-x64/provider"
+        assert dev_provider_cache_dir(compiler.macos_arm64_dev_images(), objs, hc, .ReadWrite) == "/tmp/db/k2-objects/dev-provider"
     }
 }
 
@@ -1674,8 +1674,8 @@ test "x64 layer1: hello and sieve share digest-bound Layer 1 inode/digest, count
         let prev_umask = DxUmaskSys.umask(18u32) & 511u32 // 0022
         defer { let _ = DxUmaskSys.umask(prev_umask) }
         let fresh_hc = "$root/fresh-l1-hc"
-        let fresh_prov = dev_provider_cache_dir(true, "$root/fresh-objs", .Some(fresh_hc.clone()), .ReadWrite)
-        let l1_cache = dev_layer1_cache_dir("$root/fresh-objs", .Some(fresh_hc), .ReadWrite)
+        let fresh_prov = dev_provider_cache_dir(compiler.linux_x64_dev_images(), "$root/fresh-objs", .Some(fresh_hc.clone()), .ReadWrite)
+        let l1_cache = dev_layer1_cache_dir(compiler.linux_x64_dev_images(), "$root/fresh-objs", .Some(fresh_hc), .ReadWrite)
         assert l1_cache == "$fresh_prov/$LAYER1_CACHE_SUBDIR"
         let resolved = dev_resolve_layer1_x64(.None, .Some(std_key), .Some(l1_prog.clone()), l1_cache.clone(), cc_path.clone(), DX_TARGET, emitter.clone(), 2u64, .ReadWrite) ?? return assert false
         assert std.sys.stat_mode(std.os.lstat(fresh_prov.clone())?).to_u32() == blood.dev.PRIVATE_DIR_MODE
@@ -1959,7 +1959,7 @@ test "x64 layer1: same-directory rebuild switching exports.pack invalidates fini
         assert res_a.manifest.lib_digest != res_b.manifest.lib_digest
 
         let prov = blood.dev_x64.cache_root("$obj_cache/dev-x64/provider")?
-        let l1_cache = dev_layer1_cache_dir(objs_dir, .Some(obj_cache.clone()), .ReadWrite)
+        let l1_cache = dev_layer1_cache_dir(compiler.linux_x64_dev_images(), objs_dir, .Some(obj_cache.clone()), .ReadWrite)
         let l1_dir = ensure_layer1_cache_root("$l1_cache/${res_a.manifest.key.hex()}")?
         l1_dir_cleanup = l1_dir.clone()
         assert blood.drive_core.path_parent_dir(std.sys.Fs.resolve(l1_dir)?) == "$prov/$LAYER1_CACHE_SUBDIR"
@@ -2335,7 +2335,7 @@ test "x64 dynamic PIE: zero clang/lld, void/u8/const execution, hot patch, /tmp 
             assert cs.is_clean()
             cs.closed(l1_anchor)?
         }
-        let l1_cache = dev_layer1_cache_dir("$root/build-objs", .Some("$root/build-hc"), .ReadWrite)
+        let l1_cache = dev_layer1_cache_dir(compiler.linux_x64_dev_images(), "$root/build-objs", .Some("$root/build-hc"), .ReadWrite)
         let resolved = dev_resolve_layer1_x64(.None, .Some(std_key), .Some(l1_prog), l1_cache, cc_path, DX_TARGET, emitter, 2u64, .ReadWrite) ?? return assert false
 
         std.sys.Fs.make_dir_all(bundled_dir)?
@@ -2587,7 +2587,7 @@ test "x64 dynamic PIE: $ORIGIN relocation, symlink refusal, and missing/corrupt 
             assert cs.is_clean()
             cs.closed(l1_anchor)?
         }
-        let l1_cache = dev_layer1_cache_dir("$root/build-objs", .Some("$root/build-hc"), .ReadWrite)
+        let l1_cache = dev_layer1_cache_dir(compiler.linux_x64_dev_images(), "$root/build-objs", .Some("$root/build-hc"), .ReadWrite)
         let resolved = dev_resolve_layer1_x64(.None, .Some(std_key), .Some(l1_prog), l1_cache, cc_path, DX_TARGET, emitter, 2u64, .ReadWrite) ?? return assert false
 
         std.sys.Fs.make_dir_all(l1_orig)?
@@ -3073,7 +3073,7 @@ test "x64 layer1: selection_patch rejects snapshot sealed over tampered so and a
             assert cs.is_clean()
             cs.closed(l1_anchor)?
         }
-        let l1_cache = dev_layer1_cache_dir("$root/build-objs", .Some("$root/build-hc"), .ReadWrite)
+        let l1_cache = dev_layer1_cache_dir(compiler.linux_x64_dev_images(), "$root/build-objs", .Some("$root/build-hc"), .ReadWrite)
         let resolved = dev_resolve_layer1_x64(.None, .Some(std_key), .Some(l1_prog), l1_cache, cc_path, DX_TARGET, emitter, 2u64, .ReadWrite) ?? return assert false
 
         let hello_prod = blood.query.member_product(hello_id, .Link)
@@ -3401,7 +3401,7 @@ test "x64 layer1: qv2_image_with_pre_proof skips probe on dynamic PIE hit and ca
             assert cs.is_clean()
             cs.closed(l1_anchor)?
         }
-        let l1_cache = dev_layer1_cache_dir("$root/build-objs", .Some("$root/build-hc"), .ReadWrite)
+        let l1_cache = dev_layer1_cache_dir(compiler.linux_x64_dev_images(), "$root/build-objs", .Some("$root/build-hc"), .ReadWrite)
         let resolved = dev_resolve_layer1_x64(.None, .Some(std_key), .Some(l1_prog), l1_cache, cc_path, DX_TARGET, emitter, 2u64, .ReadWrite) ?? return assert false
 
         let d_l1_dir = "$root/l1-dyn"

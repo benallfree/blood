@@ -576,8 +576,8 @@ priv fn dt_verify_c_abi_ext_target(cc: str, dir: str, m: BirModule, f_exp: BirFu
     let has_narrow = p.c_narrow_int_ext is CNarrowIntExt.SignZeroExt
     let has_bool = p.c_bool_ext is CBoolExt.ZeroExt
     // WebAssembly keeps outgoing extensions for C callers/callees and leaves incoming values bare.
-    let in_narrow = has_narrow && !p.is_wasm()
-    let in_bool = has_bool && !p.is_wasm()
+    let in_narrow = has_narrow && !(p.obj_format is .Wasm)
+    let in_bool = has_bool && !(p.obj_format is .Wasm)
 
     let i8_ret: str = if has_narrow { "signext i8" } else { "i8" }
     let u8_ret: str = if has_narrow { "zeroext i8" } else { "i8" }
@@ -817,7 +817,7 @@ test "wasm32 leaves incoming narrow CCall, @indirect, and StructVal values bare"
         assert cc != ""
         let wasm_targets: u64 = 0
         for p in TARGET_PROFILES {
-            if !p.is_wasm() { continue }
+            if !(p.obj_format is .Wasm) { continue }
             wasm_targets += 1
             let t = p.target
             let memo = emit_memo_for(m, t)

@@ -110,15 +110,6 @@ priv fn x64_symbol(m: BirModule, move supplied: Option<str>, def: u32) -> str {
 
 pub const X64_C_IMPORT: str = "C:"
 
-pub fn lower_dev_x64(move m: BirModule, def: u32, move syms: Vec<AsmSymbol>, move program: NativeProgram, on: LlvmTarget) -> ObjImage fails { NativeGap } {
-    x64_lower(move m, [def], move syms, .Some(program), on)?
-}
-
-priv fn x64_lower(move m: BirModule, defs: Vec<u32>, move syms: Vec<AsmSymbol>, move program: Option<NativeProgram>, on: LlvmTarget) -> ObjImage fails { NativeGap } {
-    if !(on is .X86_64Linux) { fail NativeGap.Target(.LinuxX64Only) }
-    native_image(m, defs, syms, on, program)?
-}
-
 priv fn x64_count_bits(mut a: CodeBuffer, bits: i32, op: BirUnaryOp) {
     if op is .PopCount {
         let loop_at = a.label()

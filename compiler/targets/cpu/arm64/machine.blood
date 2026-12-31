@@ -1,15 +1,23 @@
 /// What Blood's own code generator writes for 64-bit Arm, with Arm's AAPCS64 calling convention.
 namespace compiler
 
-pub const ARM64_FRAME: FrameRules = FrameRules {
-    saved_integers: 0x03ff, saved_floats: 0x00ff, largest: MAX_STACK_FRAME_BYTES - 1,
+pub fn arm64_frame() -> FrameRules {
+    FrameRules {
+        saved_integers: 0x03ff, saved_floats: 0x00ff, largest: MAX_STACK_FRAME_BYTES - 1,
+        record_by_address: arm64_record_by_address,
+    }
+}
+
+/// macOS and Linux decide this the same way.
+priv fn arm64_record_by_address(m: BirModule, mut memo: AbiMemo, ty: u32) -> bool {
+    if (try arm_record(m, mut memo, ty, .Aarch64MacOs)) is .Ok(s) { s.sret } else { true }
 }
 
 pub const ARM64_CALLS: CallRules = CallRules {
     // `Arg(8)` is `x8`, which carries no argument.
     integer_args: 8, result_address: .Some(.Arg(8)), results: [.A0, .A1, .A2, .A3], float_scratch: .Acc,
     packs_stack_args: false, float_pair_bytes: 8, variadics_on_stack: false, copies_records: false,
-    clears_empty_result: false, names_other_modules: false,
+    clears_empty_result: false, names_other_modules: false, matches_llvm_calls: false,
 }
 
 pub fn arm64_machine(move calls: CallRules, move system: MachineSystem) -> Machine {
@@ -52,7 +60,7 @@ pub fn arm64_machine(move calls: CallRules, move system: MachineSystem) -> Machi
             load: a64m_atomic_load, store: a64m_atomic_store, update: a64m_atomic_update, expected: .A3,
             compare_exchange: a64m_compare_exchange, fence: a64m_fence, pause: a64m_pause,
         },
-        frame: ARM64_FRAME, calls,
+        frame: arm64_frame(), calls,
         call_code: CallHooks {
             enter: a64m_enter, leave: a64m_leave, release: a64m_release, direct: a64m_direct,
             through_frame: a64m_through_frame, through_ptr: a64m_through_ptr, c_record: a64m_c_record,

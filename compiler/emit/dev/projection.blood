@@ -427,8 +427,7 @@ priv fn dev_lower_input(move raw_uin: compiler.UnitInput, owner: str, process: b
 }
 
 priv fn dev_lower_input_with(move raw_uin: compiler.UnitInput, owner: str, process: bool, verify: DevVerify, mut pool: GluePool, mut seen: Set<str>, leaf_owners: Vec<str> = []) -> Result<(compiler.ObjImage, u8, Vec<str>), DevGap> fails { EmitFault } {
-    let target = compiler.target_from_triple(raw_uin.target)
-    if !(target is .Some(.Aarch64MacOs) && raw_uin.rt_mode is .Program || target is .Some(.X86_64Linux) && raw_uin.rt_mode is .Resident) || !(compiler.unit_locate_mode(raw_uin) is .Off) {
+    if !(dev_images_for(raw_uin.target) is .Some(images) && images.takes(raw_uin.rt_mode)) || !(compiler.unit_locate_mode(raw_uin) is .Off) {
         return .Err(DevGap { reason: "incompatible development target" })
     }
     if raw_uin.function.counted is .None { fail EmitFault.BodyGap { item: owner.clone(), reason: "missing solved ownership" } }
@@ -584,7 +583,7 @@ priv fn dev_direct_parts(ctx: DirectWorkerCtx, work: Vec<DevWork>, leaf_pool: De
 /// Resolve each lowered direct unit's `inlined_syms` against surviving direct units only (keyed by
 /// lowered object symbol). Drops units with an unresolved dependency to a fixpoint so transitive
 /// callers of declined or dropped units also return to the provider.
-priv fn dev_resolve_partition_deps(entries: Vec<(blood.Hash, str, Vec<str>)>, is_macho: bool) -> Vec<Option<Vec<str>>> {
+priv fn dev_resolve_partition_deps(entries: Vec<(blood.Hash, str, Vec<str>)>, prefix: str) -> Vec<Option<Vec<str>>> {
     let n = entries.len()
     let out: Vec<Option<Vec<str>>> = Vec.with_capacity(n)
     let sym_to_id = Map.with_capacity<str, Option<blood.Hash>>(n)
@@ -602,7 +601,7 @@ priv fn dev_resolve_partition_deps(entries: Vec<(blood.Hash, str, Vec<str>)>, is
         for idx in active_inlined {
             if out[idx] is .None { continue }
             let (_, obj_sym, syms) = entries[idx]
-            match dev_resolve_inlined_dep_hashes(syms, sym_to_id, is_macho) {
+            match dev_resolve_inlined_dep_hashes(syms, sym_to_id, prefix) {
                 .Some(deps) => { out[idx] = .Some(deps) }
                 .None => {
                     out[idx] = .None
@@ -736,9 +735,9 @@ priv fn dev_partition_core(check: DevClosure, ctx: DirectWorkerCtx, mut inp: Dir
         }
     }
     let resolved_deps: Vec<Option<Vec<str>>> = if any_inlined {
-        let is_macho = compiler.target_from_triple(ctx.target) is .Some(.Aarch64MacOs)
+        let prefix = dev_symbol_prefix(ctx.target)
         let meta: Vec<(blood.Hash, str, Vec<str>)> = [(item.0, item.1.symbols[0].name.clone(), item.3.clone()) for item in lowered]
-        dev_resolve_partition_deps(meta, is_macho)
+        dev_resolve_partition_deps(meta, prefix)
     } else { [] }
     let n_low = lowered.len()
     native.reserve(n_low)
@@ -774,14 +773,14 @@ priv fn dev_partition_core(check: DevClosure, ctx: DirectWorkerCtx, mut inp: Dir
         let obj = by_name.remove(name) ?? fail EmitFault.BodyGap { item: name.clone(), reason: "missing object" }
         plan.objects.push(obj)
     }
-    if compiler.target_from_triple(ctx.target) is .Some(.Aarch64MacOs) {
+    if dev_images_for(ctx.target) is .Some(images) && !images.resident {
         // A new direct edge may target any existing provider definition,
         // even one reached only through other provider code on the cold link.
         // Reserve both directions of the cut from the actual partition.
         let imports = Set.with_capacity<str>(inp.fn_units.len())
         for u in inp.fn_units.values_view() {
             let sym = emit_unit_syms(u.id, ctx.env.label_by_id)?.fn_sym
-            let _ = imports.insert("_${compiler.sym_ident(compiler.unit_sym_text(sym))}")
+            let _ = imports.insert("${dev_symbol_prefix(ctx.target)}${compiler.sym_ident(compiler.unit_sym_text(sym))}")
         }
         dev_crossings(mut plan, Map.new<str, ()>(), native, move imports)
     }
@@ -850,13 +849,12 @@ priv fn dev_bundle_summary(prog: blood.query.ClosedBundle) -> DevBundleSummary {
     }
 }
 
-/// Borrowed bundle summary, worker context, and backend identity for [[dev_finish_provider_with]].
+/// Borrowed bundle summary and worker context, and the target, for [[dev_finish_provider_with]].
 @derive(Copy)
 priv struct DevProviderTarget {
     priv bundle: view DevBundleSummary
     priv ctx: view DirectWorkerCtx
-    priv backend: view str
-    priv x64: bool
+    priv on: compiler.LlvmTarget
 }
 
 priv fn dev_finish_provider(target: DevProviderTarget, move checked: DevClosure, move inp: DirectEmitInput, move units: DevUnits, move sources: Map<blood.link.UnitId, compiler.UnitSource>, mut dir: DevDirectory, timings: DevProviderTimings) -> DevProjection needs { std.os.Libc } fails { EmitFault, blood.dev.Fallback } {
@@ -864,18 +862,18 @@ priv fn dev_finish_provider(target: DevProviderTarget, move checked: DevClosure,
 }
 
 priv fn dev_finish_provider_with(target: DevProviderTarget, move checked: DevClosure, move inp: DirectEmitInput, move units: DevUnits, move sources: Map<blood.link.UnitId, compiler.UnitSource>, mut dir: DevDirectory, timings: DevProviderTimings, layer1: Option<(ResolvedLayer1, Layer1Index)>) -> DevProjection needs { std.os.Libc } fails { EmitFault, blood.dev.Fallback } {
-    let backend = target.backend
-    let x64 = target.x64
+    let backend = dev_generator_name(target.on)
+    let images = dev_images(target.on) ?? fail EmitFault.BodyGap { item: "dev", reason: "invalid target" }
     let DevProviderTimings { start, planned, verified, lower, native } = timings
     let extra = "workers=${units.workers} std=${units.std_units} companion=${units.companion_units} gaps=${dev_gaps(units)}"
     dev_stats("backend=$backend phase=render functions=${units.objects.len()} lower_ns=${native - lower} $extra")
-    if x64 && layer1 is .Some((l1, l1_idx)) {
+    if images.shared_runtime && layer1 is .Some((l1, l1_idx)) {
         match x64_layer1_check(target.bundle, inp, units, checked.simple_main_no_site, l1, l1_idx) {
             .Ok((layer1_consts, const_rows, layer1_const_exports, l1_glue)) => {
                 let layer1_const_ir: Vec<str> = if const_rows.len() > 0u64 {
                     [move emit_render_const_shard(0u8, const_rows, target.ctx.target, target.ctx.emitter)?.ir]
                 } else { [] }
-                let raw_root = dev_provider_cache_dir(true, inp.objs_dir, inp.host_cache, inp.host_cache_access)
+                let raw_root = dev_provider_cache_dir(images, inp.objs_dir, inp.host_cache, inp.host_cache_access)
                 let root = blood.dev_x64.cache_root(raw_root)?
                 let direct = dev_bind_symbols(mut dir, units.direct, units.inlined_deps)
                 if direct.items_view().len != units.objects.len() { fail EmitFault.BodyGap { item: "dev", reason: "missing direct member" } }
@@ -894,10 +892,10 @@ priv fn dev_finish_provider_with(target: DevProviderTarget, move checked: DevClo
         }
     }
     let bridges = dev_solve_bridges(target.ctx)?
-    let raw_root = dev_provider_cache_dir(x64, inp.objs_dir, inp.host_cache, inp.host_cache_access)
-    let root = if x64 { blood.dev_x64.cache_root(raw_root)? } else { raw_root }
+    let raw_root = dev_provider_cache_dir(images, inp.objs_dir, inp.host_cache, inp.host_cache_access)
+    let root = if images.resident { blood.dev_x64.cache_root(raw_root)? } else { raw_root }
     let exports = Set.new<str>()
-    if x64 {
+    if images.resident {
         for u in inp.fn_units.values_view() {
             let sym = emit_unit_syms(u.id, target.ctx.env.label_by_id)?.fn_sym
             let _ = exports.insert(compiler.sym_ident(compiler.unit_sym_text(sym)))
@@ -943,8 +941,7 @@ priv fn dev_project_checked_with(
     layer1: Option<(ResolvedLayer1, Layer1Index)>,
 ) -> DevProjection needs { std.os.Libc } fails { EmitFault, DevColdDecline } {
     let DevProjectJob { publish, start, planned, verified } = move job
-    let x64 = compiler.target_from_triple(bundle.target) is .Some(.X86_64Linux)
-    let backend = if x64 { "x64" } else { "arm64" }
+    let on = compiler.target_from_triple(bundle.target) ?? fail EmitFault.BodyGap { item: "dev", reason: "invalid target" }
     let ctx = emit_direct_worker_ctx_take(mut inp.table)?
     let selection: Option<Map<blood.Hash, (compiler.UnitInput, bool)>> = match move publish {
         .SelectionClosed => .None
@@ -965,14 +962,14 @@ priv fn dev_project_checked_with(
         .None => .None
     }
     let lower = std.rt.monotonic_ns()
-    let has_layer1 = x64 && layer1 is .Some
+    let has_layer1 = dev_shares_runtime(bundle.target) && layer1 is .Some
     let units = dev_partition_with(mut checked, ctx, mut inp, sources, selection, has_layer1)?
     let native = std.rt.monotonic_ns()
     let extra = "workers=${units.workers} std=${units.std_units} companion=${units.companion_units} gaps=${dev_gaps(units)}"
     if units.objects.len() == 0 {
         fail DevColdDecline { kind: .Partition, reason: "no direct functions: $extra" }
     }
-    let target = DevProviderTarget { bundle, ctx, backend, x64 }
+    let target = DevProviderTarget { bundle, ctx, on }
     let timings = DevProviderTimings { start, planned, verified, lower, native }
     // The only `Fallback` inside `dev_finish_provider_with` is `dev_x64.cache_root` I/O.
     try {
@@ -1120,7 +1117,8 @@ priv fn dev_try_standalone_prepared(prep: DevPreparedSelection, selection: DevSe
     }
     // Standalone builds emit no provider `.so` and stage `.unit`/`.const` blobs under `inp.objs_dir`
     // so they never write into a shared provider cache or tie receipts to `host_cache`.
-    let root = blood.dev_x64.cache_root("${inp.objs_dir}/$DEV_X64_LEAF/$DEV_X64_PROVIDER_LEAF")?
+    let images = dev_images_for(prep.prog.target) ?? fail EmitFault.BodyGap { item: "dev", reason: "invalid target" }
+    let root = blood.dev_x64.cache_root("${inp.objs_dir}/${images.runtime_folder}")?
     let sdir = base_dir.clone()
     let direct = dev_bind_symbols(mut sdir, units.direct, units.inlined_deps)
     if direct.items_view().len != units.objects.len() { fail EmitFault.BodyGap { item: "dev", reason: "missing direct member" } }

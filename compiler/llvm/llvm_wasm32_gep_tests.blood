@@ -291,7 +291,7 @@ priv fn gep_probe_module(target: str) -> BirWire {
 
 priv fn gep_emit_def(w: BirWire, def: u32) -> str fails { Malformed, BodyGap } {
     let inp = fixture_unit_input(w, def, StepCount.Off, false)?
-    if target_is_wasm(match target_from_triple(w.target) { Option.Some(t) => t, Option.None => LlvmTarget.X86_64Linux }) {
+    if (target_profile(match target_from_triple(w.target) { Option.Some(t) => t, Option.None => LlvmTarget.X86_64Linux }).obj_format is .Wasm) {
         inp.cpu_level = Wasm32Level.Simd128.level()
     }
     emit_fn_unit(inp)?

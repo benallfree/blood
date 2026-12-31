@@ -6,7 +6,6 @@
 /// has.
 namespace blood.emit;
 
-@derive(Copy)
 pub struct DevImages {
     /// The system and CPU of a computer that runs these images. Only such a computer builds them.
     pub os: std.os.Os
@@ -24,6 +23,17 @@ pub struct DevImages {
     /// Whether a program can use the standard library's shared development runtime, or no runtime,
     /// in place of one built for it.
     pub shared_runtime: bool
+    /// The folder of the saved images, in a build's object folder.
+    pub folder: str
+    /// The folder of the runtimes built for them, in an object folder.
+    pub runtime_folder: str
+    /// The digest domains of an image's file name and of the inputs that it was built from.
+    pub name_domain: str
+    pub request_domain: str
+    /// The environment variables that can change the runtime or the tools.
+    pub environment: fn() -> Vec<str>
+    /// A link that says which developer tools the system uses, or an empty text.
+    pub tools_link: str
 }
 
 /// Which code generator a development build uses.
@@ -36,6 +46,27 @@ pub enum DevGenerator {
 
 /// The facts about `on`'s development images, or `None` when only LLVM builds for it.
 pub fn dev_images(on: compiler.LlvmTarget) -> Option<DevImages> { compiler.TargetSpec.from_llvm(on).dev_images() }
+
+/// The facts about the development images of the target that `triple` names.
+pub fn dev_images_for(triple: str) -> Option<DevImages> {
+    let .Some(on) = compiler.target_from_triple(triple) else { return .None }
+    dev_images(on)
+}
+
+/// Whether a program for `triple` can use a shared development runtime, as
+/// [[DevImages.shared_runtime]] says.
+pub fn dev_shares_runtime(triple: str) -> bool { dev_images_for(triple) is .Some(images) && images.shared_runtime }
+
+/// Whether the function bodies in `mode` can go into one of these images.
+pub fn DevImages.takes(images: DevImages, mode: compiler.RtMode) -> bool {
+    if images.resident { mode is .Resident } else { mode is .Program }
+}
+
+/// What the system of `triple` puts in front of the name of a C symbol.
+priv fn dev_symbol_prefix(triple: str) -> str {
+    let .Some(on) = compiler.target_from_triple(triple) else { return "" }
+    compiler.target_system(on).obj_format.files().symbol_prefix
+}
 
 /// Whether a cached image of `on` is tied to its linker, as [[DevImages.pins_linker]] says.
 pub fn dev_pins_linker(on: compiler.LlvmTarget) -> bool { dev_images(on) is .Some(images) && images.pins_linker }
@@ -78,17 +109,4 @@ pub fn DevImages.serves(images: DevImages, on: compiler.LlvmTarget, purpose: blo
 
 pub fn DevImages.runs_on(images: DevImages, os: std.os.Os, arch: Option<std.os.CpuArch>) -> bool {
     images.os == os && arch == .Some(images.arch)
-}
-
-/// Programs for arm64 macOS, which Blood patches in place and signs itself.
-pub const MACOS_ARM64_DEV_IMAGES: DevImages = DevImages {
-    os: .MacOs, arch: .Aarch64, tests_by_default: true, resident: false, links_packages: true,
-    pins_linker: false, shared_runtime: false,
-}
-
-/// Programs for x86-64 Linux, which a worker loads one function at a time. In-process `libLLVM` is
-/// the default for its tests.
-pub const LINUX_X64_DEV_IMAGES: DevImages = DevImages {
-    os: .Linux, arch: .X86_64, tests_by_default: false, resident: true, links_packages: false,
-    pins_linker: true, shared_runtime: true,
 }

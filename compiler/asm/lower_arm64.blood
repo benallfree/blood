@@ -148,11 +148,6 @@ priv fn a64l_export_gate(m: BirModule, mut memo: AbiMemo, f: BirFunction, name: 
     if narrow_only && pass is .Hfa { fail NativeGap.Call(.ExportHfaReturn) }
 }
 
-/// Same lowerer, with executable runtime bindings for cold paths.
-pub fn lower_dev_arm64(m: BirModule, def: u32, syms: Vec<AsmSymbol>, move sites: NativeProgram) -> ObjImage fails { NativeGap } {
-    native_image(m, [def], syms, .Aarch64MacOs, .Some(sites))?
-}
-
 priv fn arm_load_sized(mut a: CodeBuffer, d: XReg, base: XReg, at: i32, size: u64) requires size == 1 || size == 2 || size == 4 || size == 8 {
     match size {
         1 => ldrb(mut a, d, base, at)

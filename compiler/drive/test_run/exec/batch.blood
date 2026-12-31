@@ -451,7 +451,8 @@ fn k2_batch_eligible(t: blood.runner.SelectedTest, cut: Option<str>, policy: blo
     }
     match exec {
         .Image(dev_img, _, _) => {
-            if !(k2_cohort_lane(t, .Assemble(dev_img.target()), policy) is .Some(.Direct(_))) { return false }
+            let .Some(on) = dev_img.target() else { return false }
+            if !(k2_cohort_lane(t, .Assemble(on), policy) is .Some(.Direct(_))) { return false }
             match dev_img {
                 .X64(_) => std.os.linux() && blood.drive_core.env_text("BLOOD_DEV_JIT") != "0"
                 // On macOS, batch both cacheable ARM64 cohorts (via the resident MAP_JIT worker in

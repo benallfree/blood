@@ -103,20 +103,20 @@ test "spill_lives and native_homes keep untouched homes out of peak and pin para
     let param = BirParam { name: "p", slot: 0, ty: 1, convention: .Read }
     let slots: Vec<BirSlot> = [xt_slot(0, "p", 1, .ParamValue), xt_slot(1, "dead", 1, .Local)]
     let f = xt_fn(0, .None, [param], 1, move slots, [1, 1], [xt_res([xt_const(0, .U64, 1)], 0)])
-    let lives = spill_lives(m, mut memo, f, .None)?
+    let lives = spill_lives(m, mut memo, f, .None, arm64_frame())?
     assert lives.len() == 4
     assert frt_some(lives[0].first, 1) && frt_some(lives[0].written, 0)
     assert lives[1].first is .None && lives[1].written is .None
     assert lives[2].pin && frt_some(lives[2].first, 0)
     assert lives[3].first is .None && lives[3].written is .None
 
-    let raw = native_homes(m, mut memo, f, [false, false], .None)?
+    let raw = native_homes(m, mut memo, f, [false, false], .None, arm64_frame())?
     assert raw.used == 32 && raw.peak == 16
     assert raw.cells[1].depth > 0 && raw.cells[3].depth > 0
 
     let fc = xt_fn(0, .None, [], 1, [], [1, 1], [xt_res([xt_const(0, .U64, 1)], 0)])
     fc.counted = .Some(xt_counts(fc))
-    let counted = native_homes(m, mut memo, fc, [], .None)?
+    let counted = native_homes(m, mut memo, fc, [], .None, arm64_frame())?
     assert counted.used == 8 && counted.peak == 8
     assert counted.cells[1].size == 0 && counted.cells[1].depth == 0
 }
@@ -302,14 +302,14 @@ test "spill_lenders pins ByPlace and non-scalar ByValue on escaping, stub, missi
             assert abi.escape == [PtrEscape.May]
         }
         let fp = frt_arr_caller_place(cid, rty, arr_ty, .Read)
-        let lp = spill_lives(m, mut memo, fp, .None)?
-        let hp = native_homes(m, mut memo, fp, [false, false], .None)?.cells
+        let lp = spill_lives(m, mut memo, fp, .None, arm64_frame())?
+        let hp = native_homes(m, mut memo, fp, [false, false], .None, arm64_frame())?.cells
         assert lp[6].pin
         assert frt_disjoint(hp[6], hp[7])
 
         let fv = frt_arr_caller_val(cid, rty, arr_ty, .Read)
-        let lv = spill_lives(m, mut memo, fv, .None)?
-        let hv = native_homes(m, mut memo, fv, [], .None)?.cells
+        let lv = spill_lives(m, mut memo, fv, .None, arm64_frame())?
+        let hv = native_homes(m, mut memo, fv, [], .None, arm64_frame())?.cells
         assert lv[1].pin
         assert frt_disjoint(hv[1], hv[4])
     }
@@ -318,29 +318,29 @@ test "spill_lenders pins ByPlace and non-scalar ByValue on escaping, stub, missi
     let clean_row = fn_row(memo.functions, clean_unit) ?? return assert false
     assert callee_abi(m, mut memo, clean_unit, m.functions[clean_row].function).escape == [PtrEscape.Cannot]
     let fcp = frt_arr_caller_place(clean_unit, 0, arr_ty, .Read)
-    let lcp = spill_lives(m, mut memo, fcp, .None)?
-    let hcp = native_homes(m, mut memo, fcp, [false, false], .None)?.cells
+    let lcp = spill_lives(m, mut memo, fcp, .None, arm64_frame())?
+    let hcp = native_homes(m, mut memo, fcp, [false, false], .None, arm64_frame())?.cells
     assert !lcp[6].pin
     assert hcp[6].depth == hcp[7].depth
 
     let fcv = frt_arr_caller_val(clean_unit, 0, arr_ty, .Read)
-    let lcv = spill_lives(m, mut memo, fcv, .None)?
-    let hcv = native_homes(m, mut memo, fcv, [], .None)?.cells
+    let lcv = spill_lives(m, mut memo, fcv, .None, arm64_frame())?
+    let hcv = native_homes(m, mut memo, fcv, [], .None, arm64_frame())?.cells
     assert !lcv[1].pin
     assert hcv[1].depth == hcv[4].depth
 
     // Indirect-move (AggregateByMovePtr) follows escape; direct 3-word moved str is never pinned.
     let fmp_esc = frt_arr_caller_val(esc_move_arr, 0, arr_ty, .Move)
-    assert spill_lives(m, mut memo, fmp_esc, .None)?[1].pin
+    assert spill_lives(m, mut memo, fmp_esc, .None, arm64_frame())?[1].pin
     let fmp_clean = frt_arr_caller_val(clean_move_arr, 0, arr_ty, .Move)
-    assert !spill_lives(m, mut memo, fmp_clean, .None)?[1].pin
+    assert !spill_lives(m, mut memo, fmp_clean, .None, arm64_frame())?[1].pin
 
     let fs_esc = frt_str_caller(esc_str, str_ty, .Read)
-    assert spill_lives(m, mut memo, fs_esc, .None)?[0].pin
+    assert spill_lives(m, mut memo, fs_esc, .None, arm64_frame())?[0].pin
     let fs_clean = frt_str_caller(clean_str, str_ty, .Read)
-    assert !spill_lives(m, mut memo, fs_clean, .None)?[0].pin
+    assert !spill_lives(m, mut memo, fs_clean, .None, arm64_frame())?[0].pin
     let fs_move = frt_str_caller(esc_move_str, str_ty, .Move)
-    assert !spill_lives(m, mut memo, fs_move, .None)?[0].pin
+    assert !spill_lives(m, mut memo, fs_move, .None, arm64_frame())?[0].pin
 
     // ByValue Inout on a scalar passes the register cell address and must pin it.
     let f_inout = xt_fn(0, .None, [], 1, [], [1, 0, 1], [xt_res([
@@ -349,7 +349,7 @@ test "spill_lenders pins ByPlace and non-scalar ByValue on escaping, stub, missi
         xt_const(2, .U64, 9),
     ], 2)])
     f_inout.counted = .Some(frt_counts(f_inout))
-    assert spill_lives(m, mut memo, f_inout, .None)?[0].pin
+    assert spill_lives(m, mut memo, f_inout, .None, arm64_frame())?[0].pin
 }
 
 test "spill_lenders pins CallFn ByPlace and non-scalar ByValue unconditionally" {
@@ -384,8 +384,8 @@ test "spill_lenders pins CallFn ByPlace and non-scalar ByValue unconditionally" 
         ]
         let f = xt_fn(0, .None, [], 1, [xt_slot(0, "a", arr_ty, .Local), xt_slot(1, "b", arr_ty, .Local)], [fty, 1, arr_ty, 0, 1, arr_ty, 1], [xt_res(move insts, 6)])
         f.counted = .Some(frt_counts(f))
-        let l = spill_lives(m, mut memo, f, .None)?
-        let h = native_homes(m, mut memo, f, [false, false], .None)?.cells
+        let l = spill_lives(m, mut memo, f, .None, arm64_frame())?
+        let h = native_homes(m, mut memo, f, [false, false], .None, arm64_frame())?.cells
         assert l[7].pin && frt_disjoint(h[7], h[8])
     }
 
@@ -400,8 +400,8 @@ test "spill_lenders pins CallFn ByPlace and non-scalar ByValue unconditionally" 
         xt_const(7, .U64, 0),
     ], 7)])
     fv.counted = .Some(frt_counts(fv))
-    let lv = spill_lives(m, mut memo, fv, .None)?
-    let hv = native_homes(m, mut memo, fv, [], .None)?.cells
+    let lv = spill_lives(m, mut memo, fv, .None, arm64_frame())?
+    let hv = native_homes(m, mut memo, fv, [], .None, arm64_frame())?.cells
     assert lv[1].pin && lv[3].pin
     assert frt_disjoint(hv[1], hv[5]) && frt_disjoint(hv[3], hv[6])
 
@@ -413,8 +413,8 @@ test "spill_lenders pins CallFn ByPlace and non-scalar ByValue unconditionally" 
         xt_const(3, .U64, 22),
     ], 3)])
     fs.counted = .Some(frt_counts(fs))
-    let ls = spill_lives(m, mut memo, fs, .None)?
-    let hs = native_homes(m, mut memo, fs, [], .None)?.cells
+    let ls = spill_lives(m, mut memo, fs, .None, arm64_frame())?
+    let hs = native_homes(m, mut memo, fs, [], .None, arm64_frame())?.cells
     assert !ls[0].pin && hs[0].depth == hs[3].depth
 
     // CallFn ByValue Move: indirect 32B array pins; direct 3-word str stays unpinned.
@@ -427,8 +427,8 @@ test "spill_lenders pins CallFn ByPlace and non-scalar ByValue unconditionally" 
         xt_const(5, .U64, 0),
     ], 5)])
     fma.counted = .Some(frt_counts(fma))
-    let lma = spill_lives(m, mut memo, fma, .None)?
-    let hma = native_homes(m, mut memo, fma, [], .None)?.cells
+    let lma = spill_lives(m, mut memo, fma, .None, arm64_frame())?
+    let hma = native_homes(m, mut memo, fma, [], .None, arm64_frame())?.cells
     assert lma[2].pin && frt_disjoint(hma[2], hma[4])
 
     let fms = xt_fn(0, .None, [], 1, [], [str_ty, fn_move_str, 0, str_ty, 1], [xt_res([
@@ -439,7 +439,7 @@ test "spill_lenders pins CallFn ByPlace and non-scalar ByValue unconditionally" 
         xt_const(4, .U64, 0),
     ], 4)])
     fms.counted = .Some(frt_counts(fms))
-    let lms = spill_lives(m, mut memo, fms, .None)?
+    let lms = spill_lives(m, mut memo, fms, .None, arm64_frame())?
     assert !lms[0].pin
 }
 
@@ -489,13 +489,13 @@ test "spill_lenders pins projected field root on escaping Call, keeps per-arg pr
     assert callee_abi(m, mut memo, mixed, m.functions[mixed_row].function).escape == [PtrEscape.May, PtrEscape.Cannot]
 
     let fe = frt_proj_caller(esc_arr, arr_ty, outer_def, outer_ty)
-    let le = spill_lives(m, mut memo, fe, .None)?
-    let he = native_homes(m, mut memo, fe, [false, false, false], .None)?.cells
+    let le = spill_lives(m, mut memo, fe, .None, arm64_frame())?
+    let he = native_homes(m, mut memo, fe, [false, false, false], .None, arm64_frame())?.cells
     assert le[10].pin && frt_disjoint(he[10], he[11]) && frt_disjoint(he[10], he[12])
 
     let fc = frt_proj_caller(clean_arr, arr_ty, outer_def, outer_ty)
-    let lc = spill_lives(m, mut memo, fc, .None)?
-    let hc = native_homes(m, mut memo, fc, [false, false, false], .None)?.cells
+    let lc = spill_lives(m, mut memo, fc, .None, arm64_frame())?
+    let hc = native_homes(m, mut memo, fc, [false, false, false], .None, arm64_frame())?.cells
     assert !lc[10].pin && hc[10].depth == hc[11].depth
 
     // Per-argument precision: @interior_mut param 0 pins while clean param 1 stays reusable.
@@ -526,8 +526,8 @@ test "spill_lenders pins projected field root on escaping Call, keeps per-arg pr
         ], 7)],
     )
     fm.counted = .Some(frt_counts(fm))
-    let lm = spill_lives(m, mut memo, fm, .None)?
-    let hm = native_homes(m, mut memo, fm, [false, false, false, false], .None)?.cells
+    let lm = spill_lives(m, mut memo, fm, .None, arm64_frame())?
+    let hm = native_homes(m, mut memo, fm, [false, false, false, false], .None, arm64_frame())?.cells
     assert lm[8].pin && !lm[9].pin
     assert frt_disjoint(hm[8], hm[10]) && hm[9].depth == hm[11].depth
 
@@ -551,7 +551,7 @@ test "spill_lenders pins projected field root on escaping Call, keeps per-arg pr
         ], 5)],
     )
     fsa.counted = .Some(frt_counts(fsa))
-    let lsa = spill_lives(m, mut memo, fsa, .None)?
+    let lsa = spill_lives(m, mut memo, fsa, .None, arm64_frame())?
     assert !lsa[0].pin && !lsa[6].pin
 
     // OwnershipOp.Lend / LendValue pin their targets just like home.blood.
@@ -566,7 +566,7 @@ test "spill_lenders pins projected field root on escaping Call, keeps per-arg pr
         lend_val,
         xt_const(3, .U64, 0),
     ], 3)])
-    let ll = spill_lives(m, mut memo, fl, .None)?
+    let ll = spill_lives(m, mut memo, fl, .None, arm64_frame())?
     assert ll[0].pin && ll[4].pin
 }
 
@@ -714,42 +714,42 @@ test "spill_lenders pins scalar ByValue Read passed to thin view T while keeping
     for (sty, vty, id_def, esc_def, stub_def, clean_def, cfty) in defs {
         for (cid, rty) in [(id_def, vty), (esc_def, 0u32), (stub_def, 0u32)] {
             let f = frt_scalar_call(cid, sty, rty)
-            let l = spill_lives(m, mut memo, f, .None)?
-            let h = native_homes(m, mut memo, f, [], .None)?.cells
+            let l = spill_lives(m, mut memo, f, .None, arm64_frame())?
+            let h = native_homes(m, mut memo, f, [], .None, arm64_frame())?.cells
             assert l[0].pin && frt_disjoint(h[0], h[2])
         }
         let fc = frt_scalar_call(clean_def, sty, 0)
-        let lc = spill_lives(m, mut memo, fc, .None)?
-        let hc = native_homes(m, mut memo, fc, [], .None)?.cells
+        let lc = spill_lives(m, mut memo, fc, .None, arm64_frame())?
+        let hc = native_homes(m, mut memo, fc, [], .None, arm64_frame())?.cells
         assert !lc[0].pin && hc[0].depth == hc[2].depth
 
         let fi = frt_scalar_callfn(cfty, sty)
-        let li = spill_lives(m, mut memo, fi, .None)?
-        let hi = native_homes(m, mut memo, fi, [], .None)?.cells
+        let li = spill_lives(m, mut memo, fi, .None, arm64_frame())?
+        let hi = native_homes(m, mut memo, fi, [], .None, arm64_frame())?.cells
         assert li[0].pin && frt_disjoint(hi[0], hi[3])
     }
 
     // Bare `fn(view u64)` indirect call also pins unconditionally.
     let fp = frt_scalar_callfn(fn_ptr_v_u64, 1)
-    let lp = spill_lives(m, mut memo, fp, .None)?
-    let hp = native_homes(m, mut memo, fp, [], .None)?.cells
+    let lp = spill_lives(m, mut memo, fp, .None, arm64_frame())?
+    let hp = native_homes(m, mut memo, fp, [], .None, arm64_frame())?.cells
     assert lp[0].pin && frt_disjoint(hp[0], hp[3])
 
     // Missing callee fails closed even for a scalar ByValue Read.
     let fm = frt_scalar_call(missing_callee, 1, 0)
-    let lm = spill_lives(m, mut memo, fm, .None)?
+    let lm = spill_lives(m, mut memo, fm, .None, arm64_frame())?
     assert lm[0].pin
 
     // Regular u64 -> u64 stays unpinned and reuses the exact same stack home (Call and CallFn).
     for cid in [plain_esc, plain_stub, plain_clean] {
         let f = frt_scalar_call(cid, 1, 0)
-        let l = spill_lives(m, mut memo, f, .None)?
-        let h = native_homes(m, mut memo, f, [], .None)?.cells
+        let l = spill_lives(m, mut memo, f, .None, arm64_frame())?
+        let h = native_homes(m, mut memo, f, [], .None, arm64_frame())?.cells
         assert !l[0].pin && h[0].depth == h[2].depth
     }
     let fpi = frt_scalar_callfn(fn_plain_u64, 1)
-    let lpi = spill_lives(m, mut memo, fpi, .None)?
-    let hpi = native_homes(m, mut memo, fpi, [], .None)?.cells
+    let lpi = spill_lives(m, mut memo, fpi, .None, arm64_frame())?
+    let hpi = native_homes(m, mut memo, fpi, [], .None, arm64_frame())?.cells
     assert !lpi[0].pin && hpi[0].depth == hpi[3].depth
 }
 
@@ -855,30 +855,30 @@ test "spill_lenders pins ARM64 exported 24B transparent Move aggregates, isolate
 
     // Exported 24B non-HFA transparent Move struct crosses by indirect pointer on ARM64 -> pinned.
     let fw_exp = frt_wrap_arr_caller(exp_w, 1, .U64, arr3_u64, w_def, w_ty, false)
-    let lw_exp = spill_lives(m, mut memo, fw_exp, .None)?
-    let hw_exp = native_homes(m, mut memo, fw_exp, [], .None)?.cells
+    let lw_exp = spill_lives(m, mut memo, fw_exp, .None, arm64_frame())?
+    let hw_exp = native_homes(m, mut memo, fw_exp, [], .None, arm64_frame())?.cells
     assert lw_exp[2].pin && frt_disjoint(hw_exp[2], hw_exp[6])
 
     // Same when `lends == true` (abi is skipped, must still consult exported formal).
     let fw_expi = frt_wrap_arr_caller(exp_w_inout, 1, .U64, arr3_u64, w_def, w_ty, true)
-    let lw_expi = spill_lives(m, mut memo, fw_expi, .None)?
-    let hw_expi = native_homes(m, mut memo, fw_expi, [false], .None)?.cells
+    let lw_expi = spill_lives(m, mut memo, fw_expi, .None, arm64_frame())?
+    let hw_expi = native_homes(m, mut memo, fw_expi, [false], .None, arm64_frame())?.cells
     assert lw_expi[3].pin && frt_disjoint(hw_expi[3], hw_expi[7])
 
     // Non-exported 24B, explicit nocapture export, 24B HFA export, and 8B export stay unpinned.
     let fw_int = frt_wrap_arr_caller(int_w, 1, .U64, arr3_u64, w_def, w_ty, false)
-    let lw_int = spill_lives(m, mut memo, fw_int, .None)?
-    let hw_int = native_homes(m, mut memo, fw_int, [], .None)?.cells
+    let lw_int = spill_lives(m, mut memo, fw_int, .None, arm64_frame())?
+    let hw_int = native_homes(m, mut memo, fw_int, [], .None, arm64_frame())?.cells
     assert !lw_int[2].pin && hw_int[2].depth == hw_int[6].depth
 
     let fw_nc = frt_wrap_arr_caller(exp_w_nocap, 1, .U64, arr3_u64, w_def, w_ty, false)
-    assert !spill_lives(m, mut memo, fw_nc, .None)?[2].pin
+    assert !spill_lives(m, mut memo, fw_nc, .None, arm64_frame())?[2].pin
 
     let fh_exp = frt_wrap_arr_caller(exp_hfa, f64_ty, .F64, arr3_f64, hfa_def, hfa_ty, false)
-    assert !spill_lives(m, mut memo, fh_exp, .None)?[2].pin
+    assert !spill_lives(m, mut memo, fh_exp, .None, arm64_frame())?[2].pin
 
     let fs_exp = frt_wrap_move_caller(exp_s1, 1, .U64, s1_def, s1_ty)
-    assert !spill_lives(m, mut memo, fs_exp, .None)?[1].pin
+    assert !spill_lives(m, mut memo, fs_exp, .None, arm64_frame())?[1].pin
 
     // Isolated ByValue Inout on a PtrEscape.Cannot callee pins both the Inout reg and Read place sibling.
     let ci_row = fn_row(memo.functions, clean_inout) ?? return assert false
@@ -906,8 +906,8 @@ test "spill_lenders pins ARM64 exported 24B transparent Move aggregates, isolate
         ], 6)],
     )
     fci_caller.counted = .Some(frt_counts(fci_caller))
-    let lci = spill_lives(m, mut memo, fci_caller, .None)?
-    let hci = native_homes(m, mut memo, fci_caller, [false, false], .None)?.cells
+    let lci = spill_lives(m, mut memo, fci_caller, .None, arm64_frame())?
+    let hci = native_homes(m, mut memo, fci_caller, [false, false], .None, arm64_frame())?.cells
     assert lci[0].pin && lci[7].pin && frt_disjoint(hci[7], hci[8])
 
     // Even when `lends == true` from a sibling Inout, a plain `u64 -> u64` Read reg stays reusable.
@@ -921,16 +921,16 @@ test "spill_lenders pins ARM64 exported 24B transparent Move aggregates, isolate
         xt_const(3, .U64, 3),
     ], 3)])
     fciu_caller.counted = .Some(frt_counts(fciu_caller))
-    let lciu = spill_lives(m, mut memo, fciu_caller, .None)?
-    let hciu = native_homes(m, mut memo, fciu_caller, [], .None)?.cells
+    let lciu = spill_lives(m, mut memo, fciu_caller, .None, arm64_frame())?
+    let hciu = native_homes(m, mut memo, fciu_caller, [], .None, arm64_frame())?.cells
     assert lciu[0].pin && !lciu[1].pin && hciu[1].depth == hciu[3].depth
 
     // Self-recursive callee cycles to PtrEscape.May and pins its ByPlace Read argument.
     let rec_row = fn_row(memo.functions, rec_def) ?? return assert false
     assert callee_abi(m, mut memo, rec_def, m.functions[rec_row].function).escape == [PtrEscape.May]
     let frec_caller = frt_arr_caller_place(rec_def, 0, arr4_u64, .Read)
-    let lrec = spill_lives(m, mut memo, frec_caller, .None)?
-    let hrec = native_homes(m, mut memo, frec_caller, [false, false], .None)?.cells
+    let lrec = spill_lives(m, mut memo, frec_caller, .None, arm64_frame())?
+    let hrec = native_homes(m, mut memo, frec_caller, [false, false], .None, arm64_frame())?.cells
     assert lrec[6].pin && frt_disjoint(hrec[6], hrec[7])
 }
 
@@ -945,10 +945,10 @@ test "lower_dev_arm64 emits Tail closure thunk with Jump26 reloc and lower_dev_x
     m.functions.push(BirFunctionEntry { def: 0, function: f })
     let syms: Vec<AsmSymbol> = [AsmSymbol { def: 0, symbol: "maker" }]
     let sites = NativeProgram { owner: "maker" }
-    assert (try lower_dev_arm64(m, 0, syms, sites.clone())) is .Err(.Call(.MissingClosureThunk))
+    assert (try lower_dev(m, 0, syms, sites.clone(), .Aarch64MacOs)) is .Err(.Call(.MissingClosureThunk))
 
     sites.thunks.insert(1, .Tail("_callee"))
-    let obj = lower_dev_arm64(m, 0, syms, sites.clone())?
+    let obj = lower_dev(m, 0, syms, sites.clone(), .Aarch64MacOs)?
     assert obj.relocs.len() == 1
     let r = obj.relocs[0]
     assert r.section == .Text && r.kind == .Jump26 && r.symbol == "_callee" && r.addend == 0
@@ -956,7 +956,7 @@ test "lower_dev_arm64 emits Tail closure thunk with Jump26 reloc and lower_dev_x
     assert std.bytes.load_u32_le(obj.text.view_of(), r.at - 8) == 0x1000_0049u32
     assert std.bytes.load_u32_le(obj.text.view_of(), r.at - 4) == 0x1400_0002u32
     assert std.bytes.load_u32_le(obj.text.view_of(), r.at) == 0x1400_0000u32
-    assert (try lower_dev_x64(move m, 0, move syms, move sites, .X86_64Linux)) is .Err(.Call(.MissingClosureAdapter))
+    assert (try lower_dev(m, 0, syms, move sites, .X86_64Linux)) is .Err(.Call(.MissingClosureAdapter))
 }
 
 priv fn frt_assert_linear_parity(lives: Vec<SpillLife>, fixed: u64, init_peak: u64, got: NativeHomes) fails { NativeGap } {
@@ -1063,8 +1063,8 @@ test "native_homes heap and hole tree reuse exact offsets with tied expirations 
     insts.push(xt_const(129, .U64, 0))
     let f = xt_fn(0, .None, [], 1, [], move reg_tys, [xt_res(move insts, 129)])
     let memo = abi_memo(m)
-    let lives = spill_lives(m, mut memo, f, .None)?
-    let homes = native_homes(m, mut memo, f, [], .None)?
+    let lives = spill_lives(m, mut memo, f, .None, arm64_frame())?
+    let homes = native_homes(m, mut memo, f, [], .None, arm64_frame())?
     for j in 0..36u64 {
         assert lives[2u64 * j].last == 73u64
         assert lives[2u64 * j + 1u64].last == 110u64
@@ -1085,7 +1085,7 @@ test "native_homes heap and hole tree reuse exact offsets with tied expirations 
     let c = NativeCode { on: .X86_64Linux, machine: linux_x64_machine(), memo: abi_memo(m) }
     let frame = c.frame(m, f, sig, .None)?
     assert frame.homes.used == homes.used && frame.homes.peak == homes.peak
-    assert check_stack_slots(m, mut memo, f, sig, .None, frame, X64_FRAME) is .None
+    assert check_stack_slots(m, mut memo, f, sig, .None, frame, x64_frame()) is .None
 
     // 2. Mixed sizes and alignments (u32, u64, [u64; 2], align-16, align-32) above a pinned 8B
     // param, exercising tied expirations, left/right padding splits, and over-16 slack.
@@ -1159,8 +1159,8 @@ test "native_homes heap and hole tree reuse exact offsets with tied expirations 
     let f2 = xt_fn(0, .None, [param], 1, [xt_slot(0, "p", 1, .ParamValue)], move reg_tys2, [xt_res(move insts2, 0)])
     f2.counted = .Some(frt_counts(f2))
     let memo2 = abi_memo(m2)
-    let lives2 = spill_lives(m2, mut memo2, f2, .None)?
-    let homes2 = native_homes(m2, mut memo2, f2, [false], .None)?
+    let lives2 = spill_lives(m2, mut memo2, f2, .None, arm64_frame())?
+    let homes2 = native_homes(m2, mut memo2, f2, [false], .None, arm64_frame())?
     assert homes2.cells[n2].depth == 8u64
     for i in 0..n2 {
         assert homes2.cells[i].depth - homes2.cells[i].extent() >= 8u64
@@ -1177,7 +1177,7 @@ test "native_homes heap and hole tree reuse exact offsets with tied expirations 
     let c2 = NativeCode { on: .X86_64Linux, machine: linux_x64_machine(), memo: abi_memo(m2) }
     let frame2 = c2.frame(m2, f2, sig2, .None)?
     assert frame2.homes.used == homes2.used && frame2.homes.peak == homes2.peak
-    assert check_stack_slots(m2, mut memo2, f2, sig2, .None, frame2, X64_FRAME) is .None
+    assert check_stack_slots(m2, mut memo2, f2, sig2, .None, frame2, x64_frame()) is .None
     let bump2 = native_homes_bump(m2, mut memo2, f2, [false], .None)?
     assert bump2.cells.len() == homes2.cells.len() && bump2.used > homes2.used
 }

@@ -9,7 +9,7 @@ namespace compiler
 priv fn xt_refused(gap: NativeGap) -> bool { NativeGap.text(gap, .X86_64Linux) != "" }
 
 priv fn lower_x64_image(move m: BirModule, defs: Vec<u32>, move syms: Vec<AsmSymbol>) -> ObjImage fails { NativeGap } {
-    x64_lower(move m, defs, move syms, .None, .X86_64Linux)?
+    native_image(m, defs, syms, .X86_64Linux, .None)?
 }
 
 priv fn compile_bir_to_x64(move w: BirWire) -> Vec<u8> fails { NativeGap } {
@@ -1916,7 +1916,7 @@ test "x64 refuses C exports in standalone and resident images even with a suppli
     m.functions.push(BirFunctionEntry { def: 0, function: f })
     let obj = try lower_x64_image(m.clone(), [0], [])
     match obj { .Err(gap) => assert NativeGap.text(gap, .X86_64Linux) == "x64: an @export function needs a C wrapper", .Ok(_) => assert false }
-    let dev = try lower_dev_x64(move m, 0, [AsmSymbol { def: 0, symbol: "entry" }], NativeProgram { owner: "entry" }, .X86_64Linux)
+    let dev = try lower_dev(m, 0, [AsmSymbol { def: 0, symbol: "entry" }], NativeProgram { owner: "entry" }, .X86_64Linux)
     match dev { .Err(gap) => assert NativeGap.text(gap, .X86_64Linux) == "x64: an @export function needs a C wrapper", .Ok(_) => assert false }
 }
 

@@ -1964,7 +1964,7 @@ test "standalone x64 decline reuses prepared projection without second close or 
                 let missing_res = try dev_solve_bridges(bridge_ctx)
                 assert missing_res is .Err(.BodyGap { reason, .. }) && reason == "unresolved provider root"
                 let bundle = dev_bundle_summary(prep.prog)
-                let proj = dev_finish_provider(DevProviderTarget { bundle, ctx, backend: "x64", x64: true }, move prep.checked.clone(), move inp, move units, Map.new(), mut dir1, DevProviderTimings { start: 0, planned: prep.planned, verified: prep.verified, lower, native })?
+                let proj = dev_finish_provider(DevProviderTarget { bundle, ctx, on: .X86_64Linux }, move prep.checked.clone(), move inp, move units, Map.new(), mut dir1, DevProviderTimings { start: 0, planned: prep.planned, verified: prep.verified, lower, native })?
                 assert proj.reverified == 0 && proj.request.cache.ends_with("/dev-x64/provider")
                 assert proj.request.cache.starts_with(std.sys.Fs.resolve(host_cache)?)
 
@@ -1978,7 +1978,7 @@ test "standalone x64 decline reuses prepared projection without second close or 
                     assert rinp.host_cache_access is HostCacheAccess.ReadOnly
                     rinp.cc = real_cc.clone()
                     let rdir = dir.clone()
-                    let rproj = dev_finish_provider(DevProviderTarget { bundle, ctx: rctx, backend: "x64", x64: true }, move prep.checked.clone(), move rinp, move runits, Map.new(), mut rdir, DevProviderTimings { start: 0, planned: prep.planned, verified: prep.verified, lower: rl, native: rn })?
+                    let rproj = dev_finish_provider(DevProviderTarget { bundle, ctx: rctx, on: .X86_64Linux }, move prep.checked.clone(), move rinp, move runits, Map.new(), mut rdir, DevProviderTimings { start: 0, planned: prep.planned, verified: prep.verified, lower: rl, native: rn })?
                     assert rproj.request.cache == std.sys.Fs.resolve("$objs_dir/dev-x64/provider")?
                     assert !(std.sys.Fs.exists(ro_hc) ?? true)
                     assert !(std.sys.Fs.exists(ext_prov.clone()) ?? true)
@@ -1987,7 +1987,7 @@ test "standalone x64 decline reuses prepared projection without second close or 
                 let none_attempt = dev_try_standalone_prepared(prep.clone(), sel, scc, Option<str>.None, HostCacheAccess.ReadWrite, dir.clone(), 0)?
                 if move none_attempt is .Declined { reused: .Some((nctx, ninp, nunits, nl, nn)), .. } {
                     ninp.cc = real_cc
-                    let nproj = dev_finish_provider(DevProviderTarget { bundle, ctx: nctx, backend: "x64", x64: true }, move prep.checked, move ninp, move nunits, Map.new(), mut dir, DevProviderTimings { start: 0, planned: prep.planned, verified: prep.verified, lower: nl, native: nn })?
+                    let nproj = dev_finish_provider(DevProviderTarget { bundle, ctx: nctx, on: .X86_64Linux }, move prep.checked, move ninp, move nunits, Map.new(), mut dir, DevProviderTimings { start: 0, planned: prep.planned, verified: prep.verified, lower: nl, native: nn })?
                     assert nproj.request.cache == std.sys.Fs.resolve("$objs_dir/dev-x64/provider")?
                     assert !(std.sys.Fs.exists(ext_prov) ?? true)
                 } else { assert false }
@@ -2816,7 +2816,7 @@ test "dev_lower_input and dev_stage_units inline leaves, record deps, and fail c
         assert obj.text.len() > 0u64
         assert syms == [add_sym.clone()]
         let caller_obj_sym = obj.symbols[0].name.clone()
-        let add_obj_sym = dev_obj_sym_of_raw(add_sym, is_macho)
+        let add_obj_sym = dev_obj_sym_of_raw(add_sym, if is_macho { "_" } else { "" })
 
         // dev_lower_program_deps clears uin.leaves and eliminates both calls to add.
         let direct_uin = caller_off.clone()
@@ -3054,7 +3054,7 @@ test "dev_resolve_partition_deps drops declined and transitive callers to a fixp
             (h_lo, "${pfx}sym_lo", []),
             (h_hi, "${pfx}sym_hi", []),
         ]
-        let out = dev_resolve_partition_deps(entries, is_macho)
+        let out = dev_resolve_partition_deps(entries, pfx)
         assert out.len() == 9
         assert out[0] is .None
         assert out[1] is .None
