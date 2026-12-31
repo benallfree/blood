@@ -1,21 +1,30 @@
-# Tests that fail on plain Blood 0.0.26 (5e39bf1df33b) on an arm64 Mac with macOS 27, run by Blood 0.0.25.
+# Tests that fail on plain Blood 0.0.28 (c3b7430d145e) on an arm64 Mac with macOS 27, run by Blood 0.0.28.
 # tools/fork-tests.sh reports these apart from new failures. Make the list again for each Blood version:
 # run `tools/fork-tests.sh alone NAMES` in a checkout of plain Blood with the tests that failed before.
 #
 # Each test ran by itself, up to 3 times.
 #   always    failed 3 times out of 3
 #   random    failed, then passed. Most fail only in some runs of many tests at once, with 8 jobs
+#             The two audio tests, http.tls and "never masks shadow" failed that way in Plasma's own run
 #   refused   can't be built here. A name that ends in * stands for all tests that start with it
 #
 # test	result	where or why
-blood.diag.telemetry: concurrent call_append_capped serializes rotation and near-cap appends	always	compiler/diag/telemetry_tests.blood:1048
+audio.tests.zero_alloc: Wave 4 24-voice FM, 4-voice poly booms, Bell, Vocal morph, Karplus-Strong, Chiptune & GritFx allocate ZERO bytes and stay block-size invariant	random	timed out after 240 s
+audio.tests.zero_alloc: warm 6-bar 125 BPM full studio bounce performs ZERO heap allocations and ZERO buffer copies	random	timed out after 240 s
+bdev.gen-errors: live output matches skills/blood/references/errors.md byte-for-byte	always	apps/bdev/skill/skill_tests.blood:1156
+bdu.Phase 2: Ctrl-C during a wedged root openat on -j 1 restores the terminal and exits in <= 20 ms	refused	apps/bdu/tui.blood:627
+bdu.Phase 2: TUI paints its first frame while the root openat is stalled, then lands the exact tree	refused	apps/bdu/tui.blood:627
+bdu.Phase 2: a worker stalled >= 2s shows its live path in the status bar and q exits in <= 20 ms	refused	apps/bdu/tui.blood:627
+bdu.Phase 2: unstalled scan joins cleanly, r rescans in the background keeping sort, q closes	refused	apps/bdu/tui.blood:627
+bdu.run_tui_with consumes pre-finished scans, surfaces root_errno, and handles pre-finished rescan	refused	apps/bdu/tui.blood:627
 blood.drive.K2 batch leased capture acquires, releases, honors LeaseWidth, and skips Process.Test	random	compiler/drive/test_run/plan_tests.blood:3371
 blood.drive.K2 verdicts: missing search dirs keep caching and skip reasons are recorded once; native-memo sidecars ignored	always	compiler/drive/test_run/verdicts_tests.blood:3845
 blood.drive.K2 verdicts: sibling C headers, -I flags, lib_dirs, inode retargeting and mtime changes invalidate fingerprints	always	compiler/drive/test_run/verdicts_tests.blood:487
 blood.drive.a stamp refuses a fresh write and misses on a same-size edit that keeps mtime, a new entry, a retargeted link and a created path	random	compiler/drive/build/product_tests.blood:579
-blood.drive.a std-store this compiler cannot read is refused by name on every verb, fresh, loaded or no project, and nothing is written	always	compiler/drive/std_sysroot/e2e_tests.blood:115
-blood.drive.blood run: standalone script cache binds build env knobs and honors cache-bypass env vars	always	compiler/drive/run_tests.blood:2627
+blood.drive.blood run: standalone script cache binds build env knobs and honors cache-bypass env vars	always	compiler/drive/run_tests.blood:2636
 blood.drive.issue 467: concurrent POSIX blood test processes and --update lock path succeed without superseding	random	compiler/drive/test_run/concurrent_tests.blood:1585
+blood.drive.second-chance membership delta hits disjoint controls and misses on new export, C callback, or native tamper	always	compiler/drive/build/product_tests.blood:312
+blood.drive.second-chance membership delta hits disjoint controls and never masks shadow, method, impl, or layer conflicts	random	compiler/drive/build/product_membership_tests.blood:30
 blood.drive_core.real disk disk_make_dir accepts existing dirs and rejects non-directories without changing bytes	always	compiler/drive_core/disk_tests.blood:312
 blood.emit.a macOS LTO dylib and cdylib proof follows cc_path and notices its sibling ld and libLTO.dylib	random	compiler/emit/link_proof_tests.blood:1146
 blood.emit.darwin shim: unverified driver identity never caches native objects	always	compiler/emit/darwin_shim_tests.blood:181
@@ -23,5 +32,6 @@ blood.emit.dev_package invalidates arm64 provider on static library rebuild and 
 blood.emit.native host_cache shares c*.o across workspaces, honors ReadOnly, and never unlinks host	random	compiler/emit/link_proof_tests.blood:3693
 blood.emit.prove_native_inputs falls back on stale C inputs, watched dirs, and tampered objects	random	compiler/emit/link_proof/prove_tests.blood:138
 blood.emit.shared ThinLTO ELF proof follows tool_content build-ID contract and BLOOD_VERIFY=1	always	compiler/emit/thinlto_partition_tests.blood:403
+http.tls.native tls live loopback cancels stalled handshake read and write without leaking fds	random	pkg/http/tls/native_tls_live_tests.blood:1435
 bls.*	refused	the library blst is not installed
 kzg.*	refused	the library blst is not installed
