@@ -330,7 +330,7 @@ priv fn toolchain_rewrite_cmd_for(
         .None => "<previous-version>"
     }
     let prefix = if needs_local { "$TOOLCHAIN_ENV=local " } else { "" }
-    .Some("${prefix}blood rewrite --to $release --from $from_arg")
+    .Some("${prefix}plasma rewrite --to $release --from $from_arg")
 }
 
 /// Upgrade hint appended to missing-toolchain and below-floor pin errors on `os`.
