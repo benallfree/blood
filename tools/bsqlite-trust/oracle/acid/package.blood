@@ -1,0 +1,7 @@
+/// Standalone interop and crash oracle driver for `bsqlite`.
+Package {
+    name: "bsqlite.acid"
+    src: "."
+    entry: "bsqlite.acid.main"
+    deps: [Dep { name: "bsqlite", caps: [.Clock, .Fs, .Random, .Stdio] }]
+}

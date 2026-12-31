@@ -198,13 +198,19 @@ fi
 dir=$state/$mode-$(printf %.12s "$commit")
 mkdir -p "$dir"
 
+if [ "$mode" = merge ]; then
+    say "building bdev, which picks the compiler and std tests"
+    run_blood "$dir/bdev.log" build --dev bdev.main -o "$dir/bdev"
+    [ $rc -eq 0 ] || { tail -n 20 "$dir/bdev.log" >&2; die "bdev did not build: $dir/bdev.log"; }
+fi
+
 # Test files, one per line.
 tests_in() { git grep -lE '^test ' -- "$@" | grep '\.blood$' || :; }
 if [ "$mode" = full ]; then
     # The folders of the workspace's members, without their /* or /**.
     tests_in $(sed -n '/members:/,/\]/p' workspace.blood | grep -oE '"[^"]+"' | tr -d '"' | sed 's,/\*\**$,,')
 else
-    tools/ci-select-compiler-tests.sh "$base" HEAD
+    "$dir/bdev" ci select-tests --blood "$blood" "$base" HEAD
     git diff --name-only --diff-filter=d "$base...HEAD" -- '*.blood' | while IFS= read -r f; do
         case $f in
             # CI runs some of these in another job, so the selector leaves them out.

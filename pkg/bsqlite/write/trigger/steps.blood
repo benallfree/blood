@@ -113,7 +113,7 @@ priv fn open_change(mut p: Pager, cat: Catalog, cache: TriggerCache, m: Mutation
             if m.deferred {
                 collect_deferred_targets(mut p, cat, ti, m.alias, run.change.query, mut facts, mut tmp, mut run.cache, run.in_filter.view_of(), mut e, mut w)?
             } else {
-                let _ = mu_select(mut p, cat, ti, run.change.query, facts, mut e, mut w)?
+                let _ = mu_select_for_modify(mut p, cat, ti, run.change.query, mut facts, mut e, mut w, mut tmp)?
             }
             rows = move w.targets
         }

@@ -2187,7 +2187,7 @@ test "fts5: bounded single-token and prefix MATCH preserves merge semantics acro
 test "FTS5 poslist decoder rejects non-increasing column switches" {
     let ret = 0u64
     let out: Vec<u64> = []
-    assert fts_decode_poslist([2u8, 1u8, 1u8, 3u8, 1u8, 3u8, 2u8], .Full, .Any, true, mut ret, mut out)?
+    assert scan_poslist([2u8, 1u8, 1u8, 3u8, 1u8, 3u8, 2u8], .Full, .Any, .Positions, mut ret, mut out)?
     assert out.len() == 3
     assert out[0] == 0u64
     assert out[1] == ((1u64 << 32u64) | 1u64)
@@ -2195,8 +2195,8 @@ test "FTS5 poslist decoder rejects non-increasing column switches" {
     for bad in [b"\x01\x00\x02"[..], b"\x01\x02\x02\x01\x02\x02"[..], b"\x01\x02\x02\x01\x01\x02"[..]] {
         let r = 0u64
         let sink: Vec<u64> = []
-        assert (try fts_decode_poslist(bad, .Full, .Any, true, mut r, mut sink)) is .Err(.Corrupt)
-        assert (try fts_decode_poslist(bad, .Full, .Any, false, mut r, mut sink)) is .Err(.Corrupt)
+        assert (try scan_poslist(bad, .Full, .Any, .Positions, mut r, mut sink)) is .Err(.Corrupt)
+        assert (try scan_poslist(bad, .Full, .Any, .MatchOnly, mut r, mut sink)) is .Err(.Corrupt)
     }
 }
 

@@ -499,7 +499,7 @@ main() {
     ver=$(resolve_latest_version "$repo")
   fi
   ver=${ver#v}
-  is_semver "$ver" || die "invalid version '$ver': expected X.Y.Z-plasma.N (e.g. 0.0.26-plasma.1)"
+  is_semver "$ver" || die "invalid version '$ver': expected X.Y.Z-plasma.N (e.g. 0.0.28-plasma.1)"
 
   case "$ver" in
     *-plasma.*) program=plasma ;;
@@ -778,6 +778,14 @@ main() {
       fi
       if [ -f "$target_dir/share/migrations/api-diff.txt" ] && [ ! -L "$target_dir/share/migrations/api-diff.txt" ]; then
         say "API diff: $target_dir/share/migrations/api-diff.txt"
+      fi
+      if [ "$set_default" -eq 1 ]; then
+        for mig in "$target_dir/share/migrations"/to-*.blood; do
+          if [ -f "$mig" ] && [ ! -L "$mig" ]; then
+            say "Upgrading a project? Run 'BLOOD_TOOLCHAIN=local plasma rewrite --to ${ver%-plasma.*}' (see 'BLOOD_TOOLCHAIN=local plasma guide upgrading')."
+            break
+          fi
+        done
       fi
     fi
     if [ -d "$target_dir/share/skill" ] && [ ! -L "$target_dir/share/skill" ]; then
