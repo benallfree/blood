@@ -142,10 +142,10 @@ fn NativeCode.guard(mut c: NativeCode, b: NativeBody, cond: When, trap: NativeTr
 }
 fn NativeCode.cstring(mut c: NativeCode, dst: G, value: str) {
     if c.x86() {
-        let _ = binfmt.align(mut c.x.consts, 8, 0)
-        let at = x64_const_cstr(mut c.x, value)
+        let _ = binfmt.align(mut c.code.consts, 8, 0)
+        let at = x64_const_cstr(mut c.code, value)
         c.pool(dst, at)
-    } else { a64l_cstring(mut c.a, dst.arm(), value) }
+    } else { a64l_cstring(mut c.code, dst.arm(), value) }
 }
 priv fn NativeCode.blame(mut c: NativeCode, b: NativeBody, kind: BirTrapKind) fails { NativeGap } {
     if !b.dev || (kind != .RequiresViolation && kind != .EnsuresViolation) { return }
@@ -380,7 +380,7 @@ priv fn NativeCode.body(mut c: NativeCode, b: NativeBody, sig: NativeSig) fails 
         c.terminator(b, sig.ret, block.term, labels, next_bb)?
     }
     c.bind(c.trap)
-    if c.x86() { ud2(mut c.x) } else { brk(mut c.a, 1) }
+    if c.x86() { ud2(mut c.code) } else { brk(mut c.code, 1) }
     c.traps(b.sites)
 }
 
@@ -421,7 +421,7 @@ priv fn native_image(m: BirModule, defs: Vec<u32>, syms: Vec<AsmSymbol>, on: Llv
     for _ in m.functions { entries.push(c.label()) }
     let target: Arm64Target = if on is .Aarch64MacOs { .AppleArm64 } else { .Aapcs64 }
     if !c.x86() {
-        c.a.ext_syms = native_ext_syms(defs, syms, target)
+        c.ext_syms = native_ext_syms(defs, syms, target)
     }
     let empty = NativeProgram { owner: "" }
     let symbols: Vec<ObjSymDef> = []
@@ -457,7 +457,7 @@ priv fn native_image(m: BirModule, defs: Vec<u32>, syms: Vec<AsmSymbol>, on: Llv
         }
         frame.promoted = plan.slots
         c.bind(entries[row])
-        let at = if c.x86() { c.x.bytes.len() } else { c.a.bytes.len() }
+        let at = c.code.len()
         if program is .Some(sites) {
             c.body(NativeBody { m, f, sites, syms, entries, defs, frame, dev: true }, sig)?
         } else { c.body(NativeBody { m, f, sites: empty, syms, entries, defs, frame, dev: false }, sig)? }
@@ -473,17 +473,17 @@ priv fn native_image(m: BirModule, defs: Vec<u32>, syms: Vec<AsmSymbol>, on: Llv
         symbols.push(ObjSymDef { name, kind: .Global, section: .Text, at })
     }
     if c.x86() {
-        x64_seal_rodata(mut c.x)
-        native_check_finish(x64_finish_status(mut c.x))?
+        x64_seal_rodata(mut c.code)
+        native_check_finish(c.code.finish(x64_patch_branch))?
         symbols.append_move(std.mem.take(mut c.pool_entries))
-        return ObjImage { target: .X86_64, text: c.x.bytes, rodata: c.x.consts, symbols, relocs: c.x.relocs }
+        return ObjImage { target: .X86_64, text: c.code.bytes, rodata: c.code.consts, symbols, relocs: c.code.relocs }
     }
     flush_arm64_sentinel(mut c)
-    native_check_finish(a64_finish_status(mut c.a))?
-    if !c.a.relocs.is_empty() {
+    native_check_finish(c.code.finish(arm64_patch_branch))?
+    if !c.code.relocs.is_empty() {
         let seen: Map<str, ()> = Map.with_capacity<str, ()>(symbols.len())
         for s in symbols { seen.insert_str_view(s.name, ()) }
-        for r in c.a.relocs {
+        for r in c.code.relocs {
             let before = seen.len()
             seen.insert_str_view(r.symbol, ())
             if seen.len() > before {
@@ -491,11 +491,11 @@ priv fn native_image(m: BirModule, defs: Vec<u32>, syms: Vec<AsmSymbol>, on: Llv
             }
         }
     }
-    ObjImage { target: .Aarch64, text: c.a.bytes, rodata: [], symbols, relocs: c.a.relocs }
+    ObjImage { target: .Aarch64, text: c.code.bytes, rodata: [], symbols, relocs: c.code.relocs }
 }
 
 priv fn NativeCode.emit_spin_hint(mut c: NativeCode) {
-    if c.x86() { x64_pause(mut c.x) } else { a64_isb(mut c.a) }
+    if c.x86() { x64_pause(mut c.code) } else { a64_isb(mut c.code) }
 }
 
 /// One dispatch for both machines; the target-dependent pieces are the
@@ -762,7 +762,7 @@ fn NativeCode.instruction(mut c: NativeCode, b: NativeBody, op: BirOp) fails { N
             c.put(b, dst, .Acc)?
         }
         .AtomicCmpXchg { dst, target, expected, desired, width, .. } => c.compare_exchange(b, dst, target, expected, desired, atom_bytes(width))?
-        .AtomicFence => if c.x86() { x64_mfence(mut c.x) } else { a64_dmb_ish(mut c.a) }
+        .AtomicFence => if c.x86() { x64_mfence(mut c.code) } else { a64_dmb_ish(mut c.code) }
         .Park { op: kind, addr, expected } => c.park(b, kind, addr, expected)?
         .RtAtomicLoadU64 { dst, base, off } => {
             c.raw_addr(b, .Ptr, base, off)?

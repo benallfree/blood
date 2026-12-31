@@ -494,8 +494,8 @@ test "callee_load_mem and callee_store_mem encode x64 narrow REX and ARM64 offse
     cx.callee_load_mem(.Gp(2), -8i32, 2)  // 44 0f b7 6d f8 (movzx r13d, word [rbp-8])
     cx.callee_store_mem(.Gp(3), -8i32, 4) // 44 89 75 f8 (mov [rbp-8], r14d)
     cx.callee_load_mem(.Gp(4), -8i32, 8)  // 4c 8b 7d f8 (mov r15, [rbp-8])
-    assert x64_finish(mut cx.x)
-    let xb = cx.x.bytes
+    assert x64_finish(mut cx.code)
+    let xb = cx.code.bytes
     let want: Vec<u8> = [
         0x88, 0x5d, 0xf8,
         0x0f, 0xb6, 0x5d, 0xf8,
@@ -515,8 +515,8 @@ test "callee_load_mem and callee_store_mem encode x64 narrow REX and ARM64 offse
     ca.callee_store_mem(.Gp(0), -4200i32, 1) // strb w19, [x16, #0] = 0x3900_0213
     ca.callee_load_mem(.Fp(1), -300i32, 4)  // ldr s9, [x16, #0] = 0xBD40_0209
     ca.callee_store_mem(.Fp(0), -4200i32, 8) // str d8, [x16, #0] = 0xFD00_0208
-    assert a64_finish(mut ca.a)
-    let ab = ca.a.bytes
+    assert a64_finish(mut ca.code)
+    let ab = ca.code.bytes
     assert cst_has_u32(ab, 0xF940_0213u32)
     assert cst_has_u32(ab, 0x3900_0213u32)
     assert cst_has_u32(ab, 0xBD40_0209u32)
@@ -1266,11 +1266,11 @@ priv fn spt_emit_block_len(
         c.instruction(b, block.insts[ii].op)?
     }
     if c.x86() {
-        assert x64_finish(mut c.x)
-        c.x.bytes
+        assert x64_finish(mut c.code)
+        c.code.bytes
     } else {
-        assert a64_finish(mut c.a)
-        c.a.bytes
+        assert a64_finish(mut c.code)
+        c.code.bytes
     }
 }
 

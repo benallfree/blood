@@ -32,7 +32,7 @@ fn When.x(cond: When) -> Cond {
 
 /// Loads `size` bytes (1, 2, 4 or 8) at `[base+disp]` into `dst`, zero-extending; the caller
 /// canonicalizes. Any other width is a contract violation, never an eight-byte load.
-priv fn x64_load_sized(mut a: X64Asm, dst: Reg64, base: Reg64, disp: i32, size: u64) requires size == 1 || size == 2 || size == 4 || size == 8 {
+priv fn x64_load_sized(mut a: CodeBuffer, dst: Reg64, base: Reg64, disp: i32, size: u64) requires size == 1 || size == 2 || size == 4 || size == 8 {
     let m: Mem = mem_operand(base, disp)
     match size {
         8 => mov_r_mem(mut a, dst, m),
@@ -45,7 +45,7 @@ priv fn x64_load_sized(mut a: X64Asm, dst: Reg64, base: Reg64, disp: i32, size: 
 
 /// Restores the canonical 64-bit form of `s` in `r`: `u8`/`u16`/`u32` zero-extended, `i8`/`i16`/
 /// `i32` sign-extended. A canonical narrow value makes every later 64-bit compare correct.
-priv fn x64_canon(mut a: X64Asm, r: Reg64, s: BirScalar) {
+priv fn x64_canon(mut a: CodeBuffer, r: Reg64, s: BirScalar) {
     match s {
         BirScalar.U8 => x64_and32_imm(mut a, r, 0x0000_00FF),
         BirScalar.U16 => x64_and32_imm(mut a, r, 0x0000_FFFF),
@@ -111,19 +111,19 @@ priv fn x64_lower(move m: BirModule, defs: Vec<u32>, move syms: Vec<AsmSymbol>, 
     native_image(m, defs, syms, on, program)?
 }
 
-priv fn x64_count_bits(mut a: X64Asm, bits: i32, op: BirUnaryOp) {
+priv fn x64_count_bits(mut a: CodeBuffer, bits: i32, op: BirUnaryOp) {
     if op is .PopCount {
-        let loop_at = x64_label(mut a)
-        let done = x64_label(mut a)
+        let loop_at = a.label()
+        let done = a.label()
         xor_rr(mut a, .Rcx, .Rcx)
         test_rr(mut a, .Rax, .Rax)
         jcc(mut a, .E, done)
-        let _ = x64_bind(mut a, loop_at)
+        let _ = a.bind(loop_at)
         lea(mut a, .R10, mem_operand(.Rax, -1))
         add_ri(mut a, .Rcx, 1)
         and_rr(mut a, .Rax, .R10)
         jcc(mut a, .Ne, loop_at)
-        let _ = x64_bind(mut a, done)
+        let _ = a.bind(done)
         mov_rr(mut a, .Rax, .Rcx)
     } else if op is .LeadingZeros {
         // bsr is undefined for zero. Select -1 in that case: w-1-(-1)=w.
@@ -141,7 +141,7 @@ priv fn x64_count_bits(mut a: X64Asm, bits: i32, op: BirUnaryOp) {
 
 /// An ordered `f64` comparison of `xmm0` against `xmm1` into `rax` as `0` or `1`: every form but
 /// `Ne` is false when the pair is unordered, which `PF` carries.
-priv fn x64_float_cmp(mut a: X64Asm, op: BirBinOp, single: bool) {
+priv fn x64_float_cmp(mut a: CodeBuffer, op: BirBinOp, single: bool) {
     if single { begin_rr(mut a, .None, false, true, 0x2e, 0, 1) } else { ucomisd(mut a, .Xmm0, .Xmm1) }
     let (c, c2) = match op {
         BirBinOp.Eq => (Cond.E, Cond.Np),
@@ -160,10 +160,10 @@ priv fn x64_float_cmp(mut a: X64Asm, op: BirBinOp, single: bool) {
 
 /// Convert unsigned values with bit 63 set by shifting right with a sticky
 /// low bit, rounding once at the target precision, then doubling exactly.
-priv fn x64_from_int(mut a: X64Asm, dst: BirScalar, unsigned64: bool) {
+priv fn x64_from_int(mut a: CodeBuffer, dst: BirScalar, unsigned64: bool) {
     let single = dst is .F32
-    let direct = x64_label(mut a)
-    let done = x64_label(mut a)
+    let direct = a.label()
+    let done = a.label()
     if unsigned64 {
         test_rr(mut a, .Rax, .Rax)
         jcc(mut a, .Ns, direct)
@@ -176,16 +176,16 @@ priv fn x64_from_int(mut a: X64Asm, dst: BirScalar, unsigned64: bool) {
         begin_rr(mut a, prefix, false, true, 0x58, 0, 0)
         jmp(mut a, done)
     }
-    let _ = x64_bind(mut a, direct)
+    let _ = a.bind(direct)
     if single { begin_rr(mut a, .Rep, true, true, 0x2a, 0, 0) }
     else { cvtsi2sd(mut a, .Xmm0, .Rax) }
-    let _ = x64_bind(mut a, done)
+    let _ = a.bind(done)
 }
 
 /// LLVM's fpto[su]i.sat maps NaN to zero. Test the exact powers of two
 /// bounding the permitted range, including 2^64. Widening f32 is exact.
-priv fn x64_to_int(mut a: X64Asm, bits: u64, signed: bool) {
-    let done = x64_label(mut a)
+priv fn x64_to_int(mut a: CodeBuffer, bits: u64, signed: bool) {
+    let done = a.label()
     let limit = if signed { bits - 1 } else { bits }
     xor_rr(mut a, .Rax, .Rax)
     ucomisd(mut a, .Xmm0, .Xmm0)
@@ -201,7 +201,7 @@ priv fn x64_to_int(mut a: X64Asm, bits: u64, signed: bool) {
     ucomisd(mut a, .Xmm0, .Xmm1)
     jcc(mut a, .Ae, done)
     if limit == 64 {
-        let low = x64_label(mut a)
+        let low = a.label()
         x64_double_limit(mut a, 63, false)
         ucomisd(mut a, .Xmm0, .Xmm1)
         jcc(mut a, .B, low)
@@ -210,20 +210,20 @@ priv fn x64_to_int(mut a: X64Asm, bits: u64, signed: bool) {
         mov_ri64(mut a, .R10, 0x8000_0000_0000_0000)
         or_rr(mut a, .Rax, .R10)
         jmp(mut a, done)
-        let _ = x64_bind(mut a, low)
+        let _ = a.bind(low)
     }
     cvttsd2si(mut a, .Rax, .Xmm0)
-    let _ = x64_bind(mut a, done)
+    let _ = a.bind(done)
 }
 
-priv fn x64_double_limit(mut a: X64Asm, power: u64, negative: bool) {
+priv fn x64_double_limit(mut a: CodeBuffer, power: u64, negative: bool) {
     let exp = (1023 + power) << 52
     let bits = if negative { exp | 0x8000_0000_0000_0000 } else { exp }
     mov_ri64(mut a, .R10, bits)
     x64_movq_xmm(mut a, .Xmm1, .R10)
 }
 
-priv fn x64_rotate(mut a: X64Asm, bits: u64, right: bool) {
+priv fn x64_rotate(mut a: CodeBuffer, bits: u64, right: bool) {
     let ext: u8 = if right { 1 } else { 0 }
     let p: Pfx = if bits == 16 { .Opsize } else { .None }
     let op: u8 = if bits == 8 { 0xd2 } else { 0xd3 }
@@ -232,7 +232,7 @@ priv fn x64_rotate(mut a: X64Asm, bits: u64, right: bool) {
 
 /// RDX enters with the operand. Return the old value (not the sum) in
 /// RAX. The CAS failure path reloads AL/AX/EAX/RAX from memory itself.
-priv fn x64_rmw(mut a: X64Asm, op: AtomRmwOp, n: u64) {
+priv fn x64_rmw(mut a: CodeBuffer, op: AtomRmwOp, n: u64) {
     match op {
         .Xchg | .Add | .Sub => {
             if op is .Sub { neg(mut a, .Rdx) }
@@ -240,10 +240,10 @@ priv fn x64_rmw(mut a: X64Asm, op: AtomRmwOp, n: u64) {
             mov_rr(mut a, .Rax, .Rdx)
         }
         .And | .Or | .Xor => {
-            let retry = x64_label(mut a)
+            let retry = a.label()
             mov_rr(mut a, .Rcx, .Rdx)
             x64_load_sized(mut a, .Rax, .R11, 0, n)
-            let _ = x64_bind(mut a, retry)
+            let _ = a.bind(retry)
             mov_rr(mut a, .Rdx, .Rax)
             if op is .And { and_rr(mut a, .Rdx, .Rcx) }
             else if op is .Or { or_rr(mut a, .Rdx, .Rcx) }

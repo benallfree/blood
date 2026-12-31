@@ -149,11 +149,11 @@ priv fn nft_code(on: LlvmTarget) -> NativeCode {
 test "native scale: power-of-two strides use shift-left without imul/mul or Tmp" {
     let cx1 = nft_code(.X86_64Linux)
     cx1.scale(.Acc, 1)
-    assert cx1.x.bytes.len() == 0
+    assert cx1.code.bytes.len() == 0
 
     let ca1 = nft_code(.Aarch64Linux)
     ca1.scale(.Acc, 1)
-    assert ca1.a.bytes.len() == 0
+    assert ca1.code.bytes.len() == 0
 
     for (stride, x_imm, a_word) in [
         (2u64, 1u8, 0xD37F_F929u32),
@@ -164,14 +164,14 @@ test "native scale: power-of-two strides use shift-left without imul/mul or Tmp"
     ] {
         let cx = nft_code(.X86_64Linux)
         cx.scale(.Acc, stride)
-        let xb = cx.x.bytes
+        let xb = cx.code.bytes
         assert xb.len() == 4
         assert xb[0] == 0x48u8 && xb[1] == 0xC1u8 && xb[2] == 0xE0u8 && xb[3] == x_imm
         assert !nft_has_seq(xb, [0x0Fu8, 0xAFu8])
 
         let ca = nft_code(.Aarch64Linux)
         ca.scale(.Acc, stride)
-        let ab = ca.a.bytes
+        let ab = ca.code.bytes
         assert ab.len() == 4
         assert nft_a64_word(ab, 0) == a_word
         assert !nft_a64_has_masked(ab, 0xFFE0_FC00u32, 0x9B00_7C00u32)
@@ -180,12 +180,12 @@ test "native scale: power-of-two strides use shift-left without imul/mul or Tmp"
     for stride in [0u64, 3u64, 5u64, 24u64] {
         let cx = nft_code(.X86_64Linux)
         cx.scale(.Acc, stride)
-        let xb = cx.x.bytes
+        let xb = cx.code.bytes
         assert nft_has_seq(xb, [0x49u8, 0x0Fu8, 0xAFu8, 0xC2u8])
 
         let ca = nft_code(.Aarch64Linux)
         ca.scale(.Acc, stride)
-        let ab = ca.a.bytes
+        let ab = ca.code.bytes
         assert nft_a64_word(ab, ab.len() / 4 - 1) == 0x9B0A_7D29u32
     }
 }
@@ -1584,14 +1584,14 @@ test "native traps: ARM64 trap symbol omits leading underscore on Linux" {
     let linux = nft_code(.Aarch64Linux)
     let _ = linux.edge(.BoundsWithIndex)
     linux.traps(sites)
-    assert linux.a.relocs.len() == 1
-    assert linux.a.relocs[0].symbol == "blood_dev_trap_bounds"
+    assert linux.code.relocs.len() == 1
+    assert linux.code.relocs[0].symbol == "blood_dev_trap_bounds"
 
     let mac = nft_code(.Aarch64MacOs)
     let _ = mac.edge(.BoundsWithIndex)
     mac.traps(sites)
-    assert mac.a.relocs.len() == 1
-    assert mac.a.relocs[0].symbol == "_blood_dev_trap_bounds"
+    assert mac.code.relocs.len() == 1
+    assert mac.code.relocs[0].symbol == "_blood_dev_trap_bounds"
 }
 
 test "native TypeSize FieldOffset matches Const bytes on x64 and arm64 and rejects tuple or OOB field" {

@@ -6,13 +6,13 @@
 namespace compiler
 
 /// The little-endian word at index `i` of an AArch64 image.
-priv fn a64t_word_at(a: Arm64Asm, i: u64) -> u32 { std.bytes.load_u32_le(a64_code(a), i * 4) }
+priv fn a64t_word_at(a: CodeBuffer, i: u64) -> u32 { std.bytes.load_u32_le(a.code(), i * 4) }
 
 /// Finalize `a` and report whether every label and fixup resolved cleanly.
-priv fn a64_finish(mut a: Arm64Asm) -> bool { a64_finish_status(mut a) is .Ok }
+priv fn a64_finish(mut a: CodeBuffer) -> bool { a.finish(arm64_patch_branch) is .Ok }
 
 /// `orr rd, rn, #imm` when `imm` is a logical bitmask immediate, else `false`.
-priv fn orr_imm(mut a: Arm64Asm, rd: XReg, rn: XReg, imm: u64) -> bool {
+priv fn orr_imm(mut a: CodeBuffer, rd: XReg, rn: XReg, imm: u64) -> bool {
     match encode_logical_imm(imm, true) {
         .Some(fields) => {
             emit_word(mut a, 0xB200_0000 | (fields << 10) | (rn.code().to_u32() << 5) | rd.code().to_u32())
@@ -23,33 +23,33 @@ priv fn orr_imm(mut a: Arm64Asm, rd: XReg, rn: XReg, imm: u64) -> bool {
 }
 
 /// `negs rd, rm`.
-priv fn a64_negs(mut a: Arm64Asm, rd: XReg, rm: XReg) {
+priv fn a64_negs(mut a: CodeBuffer, rd: XReg, rm: XReg) {
     a64_rrr(mut a, 0xEB00_03E0, rd.code(), 0, rm.code())
 }
 
 /// `rev16 rd, rm`.
-priv fn a64_rev16(mut a: Arm64Asm, rd: XReg, rm: XReg) {
+priv fn a64_rev16(mut a: CodeBuffer, rd: XReg, rm: XReg) {
     a64_rr(mut a, 0xDAC0_0400, rd.code(), rm.code())
 }
 
 /// `fabs dd, dm`.
-priv fn a64_fabs(mut a: Arm64Asm, dd: DReg, dm: DReg) {
+priv fn a64_fabs(mut a: CodeBuffer, dd: DReg, dm: DReg) {
     a64_rr(mut a, 0x1E60_C000, dd.code(), dm.code())
 }
 
 /// `ldur rd, [rn, #simm9]`: the bytes an unaligned local needs.
-priv fn ldur_x(mut a: Arm64Asm, rd: XReg, rn: XReg, off: i32) requires off >= 0 - 256 && off <= 255 {
+priv fn ldur_x(mut a: CodeBuffer, rd: XReg, rn: XReg, off: i32) requires off >= 0 - 256 && off <= 255 {
     emit_word(mut a, 0xF840_0000 | ((off.to_u32() & 0x1FF) << 12) | (rn.code().to_u32() << 5) | rd.code().to_u32())
 }
 
 /// `stur rd, [rn, #simm9]`.
-priv fn stur_x(mut a: Arm64Asm, rd: XReg, rn: XReg, off: i32) requires off >= 0 - 256 && off <= 255 {
+priv fn stur_x(mut a: CodeBuffer, rd: XReg, rn: XReg, off: i32) requires off >= 0 - 256 && off <= 255 {
     emit_word(mut a, 0xF800_0000 | ((off.to_u32() & 0x1FF) << 12) | (rn.code().to_u32() << 5) | rd.code().to_u32())
 }
 
 /// `stp rt, rt2, [rn, #off]` (signed offset form), materializing an out-of-range address into
 /// `scratch`, which the caller must own and keep distinct from `rn`, `rt` and `rt2`.
-priv fn stp_off(mut a: Arm64Asm, rt: XReg, rt2: XReg, rn: XReg, off: i32, scratch: XReg) {
+priv fn stp_off(mut a: CodeBuffer, rt: XReg, rt2: XReg, rn: XReg, off: i32, scratch: XReg) {
     if pair_off_fits(off) {
         emit_word(mut a, 0xA900_0000 | (pair_imm7(off) << 15) | (rt2.code().to_u32() << 10) | (rn.code().to_u32() << 5) | rt.code().to_u32())
         return
@@ -59,13 +59,13 @@ priv fn stp_off(mut a: Arm64Asm, rt: XReg, rt2: XReg, rn: XReg, off: i32, scratc
 }
 
 /// `stp rt, rt2, [rn], #off` (post-index).
-priv fn stp_post(mut a: Arm64Asm, rt: XReg, rt2: XReg, rn: XReg, off: i32) requires pair_off_fits(off) {
+priv fn stp_post(mut a: CodeBuffer, rt: XReg, rt2: XReg, rn: XReg, off: i32) requires pair_off_fits(off) {
     emit_word(mut a, 0xA880_0000 | (pair_imm7(off) << 15) | (rt2.code().to_u32() << 10) | (rn.code().to_u32() << 5) | rt.code().to_u32())
 }
 
 /// `ldp rt, rt2, [rn, #off]` (signed offset form), materializing an out-of-range address into
 /// `scratch`, which the caller must own and keep distinct from `rn`, `rt` and `rt2`.
-priv fn ldp_off(mut a: Arm64Asm, rt: XReg, rt2: XReg, rn: XReg, off: i32, scratch: XReg) {
+priv fn ldp_off(mut a: CodeBuffer, rt: XReg, rt2: XReg, rn: XReg, off: i32, scratch: XReg) {
     if pair_off_fits(off) {
         emit_word(mut a, 0xA940_0000 | (pair_imm7(off) << 15) | (rt2.code().to_u32() << 10) | (rn.code().to_u32() << 5) | rt.code().to_u32())
         return
@@ -75,12 +75,12 @@ priv fn ldp_off(mut a: Arm64Asm, rt: XReg, rt2: XReg, rn: XReg, off: i32, scratc
 }
 
 /// `ldp rt, rt2, [rn, #off]!` (pre-index).
-priv fn ldp_pre(mut a: Arm64Asm, rt: XReg, rt2: XReg, rn: XReg, off: i32) requires pair_off_fits(off) {
+priv fn ldp_pre(mut a: CodeBuffer, rt: XReg, rt2: XReg, rn: XReg, off: i32) requires pair_off_fits(off) {
     emit_word(mut a, 0xA9C0_0000 | (pair_imm7(off) << 15) | (rt2.code().to_u32() << 10) | (rn.code().to_u32() << 5) | rt.code().to_u32())
 }
 
 test "arm64 cset writes the inverted condition code for every pair" {
-    let a: Arm64Asm = a64_new()
+    let a: CodeBuffer = CodeBuffer.new()
     cset(mut a, XReg.X11, ACond.Eq)
     cset(mut a, XReg.X11, ACond.Ne)
     cset(mut a, XReg.X11, ACond.Cc)
@@ -101,7 +101,7 @@ test "arm64 cset writes the inverted condition code for every pair" {
 }
 
 test "arm64 byte and word loads materialize a simm9-exceeding offset" {
-    let a: Arm64Asm = a64_new()
+    let a: CodeBuffer = CodeBuffer.new()
     ldrb(mut a, XReg.X0, XReg.X1, 0 - 300)
     strb(mut a, XReg.X0, XReg.X1, 0 - 300)
     ldr_w(mut a, XReg.X0, XReg.X1, 0 - 300)
@@ -113,12 +113,12 @@ test "arm64 byte and word loads materialize a simm9-exceeding offset" {
     assert a64t_word_at(a, 5) == 0xB940_0200
     assert a64t_word_at(a, 7) == 0xB900_0200
     // A base of x16 materializes into x17, so the base survives.
-    let b: Arm64Asm = a64_new()
+    let b: CodeBuffer = CodeBuffer.new()
     ldrb(mut b, XReg.X0, XReg.X16, 0 - 300)
     assert a64t_word_at(b, 0) == 0xD104_B211
     assert a64t_word_at(b, 1) == 0x3940_0220
     // A positive offset past the scaled `imm12 * 4` range splits into two adds.
-    let c: Arm64Asm = a64_new()
+    let c: CodeBuffer = CodeBuffer.new()
     ldr_w(mut c, XReg.X0, XReg.X1, 20000)
     assert a64t_word_at(c, 0) == 0x9140_1030
     assert a64t_word_at(c, 1) == 0x9138_8210
@@ -152,22 +152,22 @@ test "arm64_branch26 accepts high addresses within 128 MiB and rejects misaligne
 }
 
 test "adrp_at and adr_offset reject out-of-range offsets without emitting a word" {
-    let a: Arm64Asm = a64_new()
-    assert adrp_at(mut a, XReg.X0, 0u64, 0xFFFF_F000u64) && a64_len(a) == 4
-    assert !adrp_at(mut a, XReg.X0, 0u64, 0x1_0000_0000u64) && a64_len(a) == 4
-    assert adrp_at(mut a, XReg.X0, 0x1_0000_0000u64, 0u64) && a64_len(a) == 8
-    assert !adrp_at(mut a, XReg.X0, 0x1_0000_1000u64, 0u64) && a64_len(a) == 8
-    assert adrp_at(mut a, XReg.X16, 0x10_0000_0000u64, 0x10_0000_1000u64) && a64_len(a) == 12
+    let a: CodeBuffer = CodeBuffer.new()
+    assert adrp_at(mut a, XReg.X0, 0u64, 0xFFFF_F000u64) && a.len() == 4
+    assert !adrp_at(mut a, XReg.X0, 0u64, 0x1_0000_0000u64) && a.len() == 4
+    assert adrp_at(mut a, XReg.X0, 0x1_0000_0000u64, 0u64) && a.len() == 8
+    assert !adrp_at(mut a, XReg.X0, 0x1_0000_1000u64, 0u64) && a.len() == 8
+    assert adrp_at(mut a, XReg.X16, 0x10_0000_0000u64, 0x10_0000_1000u64) && a.len() == 12
     assert a64t_word_at(a, 2) == 0xB000_0010u32
-    assert adr_offset(mut a, XReg.X1, 1_048_575) && a64_len(a) == 16
-    assert adr_offset(mut a, XReg.X1, 0 - 1_048_576) && a64_len(a) == 20
-    assert !adr_offset(mut a, XReg.X1, 1_048_576) && a64_len(a) == 20
-    assert !adr_offset(mut a, XReg.X1, 0 - 1_048_577) && a64_len(a) == 20
+    assert adr_offset(mut a, XReg.X1, 1_048_575) && a.len() == 16
+    assert adr_offset(mut a, XReg.X1, 0 - 1_048_576) && a.len() == 20
+    assert !adr_offset(mut a, XReg.X1, 1_048_576) && a.len() == 20
+    assert !adr_offset(mut a, XReg.X1, 0 - 1_048_577) && a.len() == 20
 }
 
 test "a64_finish rejects misaligned and out-of-range branches without mutating the word" {
-    let c: Arm64Asm = a64_new()
-    let cl: Label = a64_label(mut c)
+    let c: CodeBuffer = CodeBuffer.new()
+    let cl: Label = c.label()
     b_cond(mut c, ACond.Eq, cl)
     let c0: u32 = a64t_word_at(c, 0)
     c.labels[cl.raw.to_u64()] = .Some(2u64)
@@ -177,8 +177,8 @@ test "a64_finish rejects misaligned and out-of-range branches without mutating t
     c.labels[cl.raw.to_u64()] = .Some(1_048_572u64)
     assert a64_finish(mut c) && a64t_word_at(c, 0) != c0
 
-    let z: Arm64Asm = a64_new()
-    let zl: Label = a64_label(mut z)
+    let z: CodeBuffer = CodeBuffer.new()
+    let zl: Label = z.label()
     cbz(mut z, XReg.X0, zl)
     let z0: u32 = a64t_word_at(z, 0)
     z.labels[zl.raw.to_u64()] = .Some(2u64)
@@ -186,8 +186,8 @@ test "a64_finish rejects misaligned and out-of-range branches without mutating t
     z.labels[zl.raw.to_u64()] = .Some(1_048_576u64)
     assert !a64_finish(mut z) && a64t_word_at(z, 0) == z0
 
-    let u: Arm64Asm = a64_new()
-    let ul: Label = a64_label(mut u)
+    let u: CodeBuffer = CodeBuffer.new()
+    let ul: Label = u.label()
     b(mut u, ul)
     let u0: u32 = a64t_word_at(u, 0)
     u.labels[ul.raw.to_u64()] = std.NonMaxU64.new(std.u64.MAX - 1u64)
@@ -199,7 +199,7 @@ test "a64_finish rejects misaligned and out-of-range branches without mutating t
 }
 
 test "arm64 pair pre/post and ldur/stur accept exact bounds and trap outside" {
-    let ok: Arm64Asm = a64_new()
+    let ok: CodeBuffer = CodeBuffer.new()
     ldur_x(mut ok, XReg.X0, XReg.X1, 0 - 256)
     ldur_x(mut ok, XReg.X0, XReg.X1, 255)
     stur_x(mut ok, XReg.X0, XReg.X1, 0 - 256)
@@ -212,237 +212,237 @@ test "arm64 pair pre/post and ldur/stur accept exact bounds and trap outside" {
     ldp_pre(mut ok, XReg.X0, XReg.X1, XReg.Sp, 504)
     ldp_post(mut ok, XReg.X29, XReg.X30, XReg.Sp, 0 - 512)
     ldp_post(mut ok, XReg.X29, XReg.X30, XReg.Sp, 504)
-    assert a64_len(ok) == 48
+    assert ok.len() == 48
     provide { std.os.Libc, std.test.TrapChild } {
         let z: i32 = (std.perf.now_ns() >> 63).to_i32()
-        std.test.expect_trap(|| { let a = a64_new(); ldur_x(mut a, XReg.X0, XReg.X1, 256 + z) })
-        std.test.expect_trap(|| { let a = a64_new(); stur_x(mut a, XReg.X0, XReg.X1, 0 - 257 + z) })
-        std.test.expect_trap(|| { let a = a64_new(); stur_x(mut a, XReg.X0, XReg.X1, 256 + z) })
-        std.test.expect_trap(|| { let a = a64_new(); stp_pre(mut a, XReg.X0, XReg.X1, XReg.Sp, 4 + z) })
-        std.test.expect_trap(|| { let a = a64_new(); stp_post(mut a, XReg.X0, XReg.X1, XReg.Sp, 512 + z) })
-        std.test.expect_trap(|| { let a = a64_new(); ldp_pre(mut a, XReg.X0, XReg.X1, XReg.Sp, 0 - 520 + z) })
-        std.test.expect_trap(|| { let a = a64_new(); ldp_post(mut a, XReg.X0, XReg.X1, XReg.Sp, 512 + z) })
+        std.test.expect_trap(|| { let a = CodeBuffer.new(); ldur_x(mut a, XReg.X0, XReg.X1, 256 + z) })
+        std.test.expect_trap(|| { let a = CodeBuffer.new(); stur_x(mut a, XReg.X0, XReg.X1, 0 - 257 + z) })
+        std.test.expect_trap(|| { let a = CodeBuffer.new(); stur_x(mut a, XReg.X0, XReg.X1, 256 + z) })
+        std.test.expect_trap(|| { let a = CodeBuffer.new(); stp_pre(mut a, XReg.X0, XReg.X1, XReg.Sp, 4 + z) })
+        std.test.expect_trap(|| { let a = CodeBuffer.new(); stp_post(mut a, XReg.X0, XReg.X1, XReg.Sp, 512 + z) })
+        std.test.expect_trap(|| { let a = CodeBuffer.new(); ldp_pre(mut a, XReg.X0, XReg.X1, XReg.Sp, 0 - 520 + z) })
+        std.test.expect_trap(|| { let a = CodeBuffer.new(); ldp_post(mut a, XReg.X0, XReg.X1, XReg.Sp, 512 + z) })
     }
 }
 
 test "a64_finish rejects out-of-range label indices without trapping" {
-    let bound: Arm64Asm = a64_new()
-    let bl: Label = a64_label(mut bound)
+    let bound: CodeBuffer = CodeBuffer.new()
+    let bl: Label = bound.label()
     b(mut bound, bl)
-    let _ = a64_bind(mut bound, bl)
+    let _ = bound.bind(bl)
     assert a64_finish(mut bound)
 
-    let pending: Arm64Asm = a64_new()
-    let pl: Label = a64_label(mut pending)
+    let pending: CodeBuffer = CodeBuffer.new()
+    let pl: Label = pending.label()
     b(mut pending, pl)
     assert !a64_finish(mut pending)
 
-    let bad: Arm64Asm = a64_new()
+    let bad: CodeBuffer = CodeBuffer.new()
     b(mut bad, Label { raw: 99u32 })
     let before: u32 = a64t_word_at(bad, 0)
     assert !a64_finish(mut bad) && a64t_word_at(bad, 0) == before
 
-    let mixed: Arm64Asm = a64_new()
-    let valid: Label = a64_label(mut mixed)
+    let mixed: CodeBuffer = CodeBuffer.new()
+    let valid: Label = mixed.label()
     b(mut mixed, Label { raw: 1u32 })
     b(mut mixed, valid)
-    let _ = a64_bind(mut mixed, valid)
+    let _ = mixed.bind(valid)
     assert !a64_finish(mut mixed)
     assert a64t_word_at(mixed, 0) == 0x1400_0000
     assert a64t_word_at(mixed, 1) == 0x1400_0001
 }
 
-test "a64_finish_status distinguishes unbound labels from out-of-range or misaligned branches" {
-    let bound: Arm64Asm = a64_new()
-    let bl: Label = a64_label(mut bound)
+test "finishing arm64 code distinguishes unbound labels from out-of-range or misaligned branches" {
+    let bound: CodeBuffer = CodeBuffer.new()
+    let bl: Label = bound.label()
     b(mut bound, bl)
-    let _ = a64_bind(mut bound, bl)
-    assert a64_finish_status(mut bound) is .Ok
+    let _ = bound.bind(bl)
+    assert bound.finish(arm64_patch_branch) is .Ok
 
-    let pending: Arm64Asm = a64_new()
-    let pl: Label = a64_label(mut pending)
+    let pending: CodeBuffer = CodeBuffer.new()
+    let pl: Label = pending.label()
     b(mut pending, pl)
-    assert a64_finish_status(mut pending) is .UnboundLabel
+    assert pending.finish(arm64_patch_branch) is .UnboundLabel
 
-    let oob: Arm64Asm = a64_new()
+    let oob: CodeBuffer = CodeBuffer.new()
     b(mut oob, Label { raw: 99u32 })
-    assert a64_finish_status(mut oob) is .UnboundLabel
+    assert oob.finish(arm64_patch_branch) is .UnboundLabel
 
-    let misaligned: Arm64Asm = a64_new()
-    let ml: Label = a64_label(mut misaligned)
+    let misaligned: CodeBuffer = CodeBuffer.new()
+    let ml: Label = misaligned.label()
     b_cond(mut misaligned, ACond.Eq, ml)
     misaligned.labels[ml.raw.to_u64()] = .Some(2u64)
-    assert a64_finish_status(mut misaligned) is .BranchOutOfRange
+    assert misaligned.finish(arm64_patch_branch) is .BranchOutOfRange
 
-    let distant: Arm64Asm = a64_new()
-    let dl: Label = a64_label(mut distant)
+    let distant: CodeBuffer = CodeBuffer.new()
+    let dl: Label = distant.label()
     cbz(mut distant, XReg.X0, dl)
     distant.labels[dl.raw.to_u64()] = .Some(1_048_576u64)
-    assert a64_finish_status(mut distant) is .BranchOutOfRange
+    assert distant.finish(arm64_patch_branch) is .BranchOutOfRange
 
-    let b26_hi: Arm64Asm = a64_new()
-    let bh: Label = a64_label(mut b26_hi)
+    let b26_hi: CodeBuffer = CodeBuffer.new()
+    let bh: Label = b26_hi.label()
     b(mut b26_hi, bh)
     b26_hi.labels[bh.raw.to_u64()] = .Some(134_217_728u64)
-    assert a64_finish_status(mut b26_hi) is .BranchOutOfRange
+    assert b26_hi.finish(arm64_patch_branch) is .BranchOutOfRange
 
-    let b26_max: Arm64Asm = a64_new()
-    let bm: Label = a64_label(mut b26_max)
+    let b26_max: CodeBuffer = CodeBuffer.new()
+    let bm: Label = b26_max.label()
     b(mut b26_max, bm)
     b26_max.labels[bm.raw.to_u64()] = std.NonMaxU64.new(std.u64.MAX - 1u64)
-    assert a64_finish_status(mut b26_max) is .BranchOutOfRange
+    assert b26_max.finish(arm64_patch_branch) is .BranchOutOfRange
     assert arm64_branch_delta(0u64, std.u64.MAX) is .None
 
-    let oob_at: Arm64Asm = a64_new()
-    let oa: Label = a64_label(mut oob_at)
+    let oob_at: CodeBuffer = CodeBuffer.new()
+    let oa: Label = oob_at.label()
     b(mut oob_at, oa)
-    let _ = a64_bind(mut oob_at, oa)
+    let _ = oob_at.bind(oa)
     oob_at.fixups[0].at = 100u64
-    let oob_at_word: u32 = word_at(oob_at, 0u64)
-    assert a64_finish_status(mut oob_at) is .BranchOutOfRange
-    assert word_at(oob_at, 0u64) == oob_at_word
+    let oob_at_word: u32 = std.bytes.load_u32_le(oob_at.code(), 0u64)
+    assert oob_at.finish(arm64_patch_branch) is .BranchOutOfRange
+    assert std.bytes.load_u32_le(oob_at.code(), 0u64) == oob_at_word
 
-    let oob_at_max: Arm64Asm = a64_new()
-    let om: Label = a64_label(mut oob_at_max)
+    let oob_at_max: CodeBuffer = CodeBuffer.new()
+    let om: Label = oob_at_max.label()
     b(mut oob_at_max, om)
-    let _ = a64_bind(mut oob_at_max, om)
+    let _ = oob_at_max.bind(om)
     oob_at_max.fixups[0].at = std.u64.MAX
     // Bind the label at MAX - 4 so delta is -4 (in range, aligned) and reaches the bounds guard.
     oob_at_max.labels[om.raw.to_u64()] = std.NonMaxU64.new(std.u64.MAX - 4u64)
-    let oob_at_max_word: u32 = word_at(oob_at_max, 0u64)
-    assert a64_finish_status(mut oob_at_max) is .BranchOutOfRange
-    assert word_at(oob_at_max, 0u64) == oob_at_max_word
+    let oob_at_max_word: u32 = std.bytes.load_u32_le(oob_at_max.code(), 0u64)
+    assert oob_at_max.finish(arm64_patch_branch) is .BranchOutOfRange
+    assert std.bytes.load_u32_le(oob_at_max.code(), 0u64) == oob_at_max_word
 
-    let partial: Arm64Asm = a64_new()
-    let pl: Label = a64_label(mut partial)
+    let partial: CodeBuffer = CodeBuffer.new()
+    let pl: Label = partial.label()
     b(mut partial, pl)
     partial.fixups[0].at = partial.bytes.len() - 2u64
     partial.labels[pl.raw.to_u64()] = std.NonMaxU64.new(partial.bytes.len() - 2u64)
-    let partial_word: u32 = word_at(partial, 0u64)
-    assert a64_finish_status(mut partial) is .BranchOutOfRange
-    assert word_at(partial, 0u64) == partial_word
+    let partial_word: u32 = std.bytes.load_u32_le(partial.code(), 0u64)
+    assert partial.finish(arm64_patch_branch) is .BranchOutOfRange
+    assert std.bytes.load_u32_le(partial.code(), 0u64) == partial_word
 
-    let unbound_first: Arm64Asm = a64_new()
+    let unbound_first: CodeBuffer = CodeBuffer.new()
     b(mut unbound_first, Label { raw: 99u32 })
-    let uf: Label = a64_label(mut unbound_first)
+    let uf: Label = unbound_first.label()
     b(mut unbound_first, uf)
-    let _ = a64_bind(mut unbound_first, uf)
+    let _ = unbound_first.bind(uf)
     unbound_first.fixups[1].at = 100u64
-    assert a64_finish_status(mut unbound_first) is .UnboundLabel
+    assert unbound_first.finish(arm64_patch_branch) is .UnboundLabel
 
-    let oob_first: Arm64Asm = a64_new()
-    let of: Label = a64_label(mut oob_first)
+    let oob_first: CodeBuffer = CodeBuffer.new()
+    let of: Label = oob_first.label()
     b(mut oob_first, of)
-    let _ = a64_bind(mut oob_first, of)
+    let _ = oob_first.bind(of)
     b(mut oob_first, Label { raw: 99u32 })
     oob_first.fixups[0].at = 100u64
-    assert a64_finish_status(mut oob_first) is .BranchOutOfRange
+    assert oob_first.finish(arm64_patch_branch) is .BranchOutOfRange
 }
 
 test "NativeCode.reserve probes Aarch64Linux reservations from 1 KiB" {
     let empty = NativeCode { on: .Aarch64Linux, memo: abi_memo(empty_module()) }
     empty.reserve(0)
-    assert a64_len(empty.a) == 0
+    assert empty.code.len() == 0
 
     let tiny = NativeCode { on: .Aarch64Linux, memo: abi_memo(empty_module()) }
     tiny.reserve(1008)
-    assert a64_len(tiny.a) == 4
-    assert a64t_word_at(tiny.a, 0) == 0xD10F_C3FF
+    assert tiny.code.len() == 4
+    assert a64t_word_at(tiny.code, 0) == 0xD10F_C3FF
 
     let edge = NativeCode { on: .Aarch64Linux, memo: abi_memo(empty_module()) }
     edge.reserve(1024)
-    assert a64_len(edge.a) == 8
-    assert a64t_word_at(edge.a, 0) == 0xD110_03FF
-    assert a64t_word_at(edge.a, 0) != 0xF900_03FF
-    assert a64t_word_at(edge.a, 1) == 0xF900_03FF
+    assert edge.code.len() == 8
+    assert a64t_word_at(edge.code, 0) == 0xD110_03FF
+    assert a64t_word_at(edge.code, 0) != 0xF900_03FF
+    assert a64t_word_at(edge.code, 1) == 0xF900_03FF
 
     let sub = NativeCode { on: .Aarch64Linux, memo: abi_memo(empty_module()) }
     sub.reserve(4080)
-    assert a64_len(sub.a) == 16
-    assert a64t_word_at(sub.a, 0) == 0xD110_03FF
-    assert a64t_word_at(sub.a, 1) == 0xF900_03FF
-    assert a64t_word_at(sub.a, 2) == 0xD12F_C3FF
-    assert a64t_word_at(sub.a, 3) == 0xF900_03FF
+    assert sub.code.len() == 16
+    assert a64t_word_at(sub.code, 0) == 0xD110_03FF
+    assert a64t_word_at(sub.code, 1) == 0xF900_03FF
+    assert a64t_word_at(sub.code, 2) == 0xD12F_C3FF
+    assert a64t_word_at(sub.code, 3) == 0xF900_03FF
 
     let exact = NativeCode { on: .Aarch64Linux, memo: abi_memo(empty_module()) }
     exact.reserve(4096)
-    assert a64_len(exact.a) == 16
-    assert a64t_word_at(exact.a, 0) == 0xD110_03FF
-    assert a64t_word_at(exact.a, 1) == 0xF900_03FF
-    assert a64t_word_at(exact.a, 2) == 0xD130_03FF
-    assert a64t_word_at(exact.a, 3) == 0xF900_03FF
+    assert exact.code.len() == 16
+    assert a64t_word_at(exact.code, 0) == 0xD110_03FF
+    assert a64t_word_at(exact.code, 1) == 0xF900_03FF
+    assert a64t_word_at(exact.code, 2) == 0xD130_03FF
+    assert a64t_word_at(exact.code, 3) == 0xF900_03FF
 
     let one = NativeCode { on: .Aarch64Linux, memo: abi_memo(empty_module()) }
     one.reserve(5120)
-    assert a64_len(one.a) == 36
-    assert a64t_word_at(one.a, 0) == 0xD110_03FF
-    assert a64t_word_at(one.a, 1) == 0xF900_03FF
-    assert a64t_word_at(one.a, 2) == 0xD282_0010
-    assert a64t_word_at(one.a, 3) == 0xD140_07FF
-    assert a64t_word_at(one.a, 4) == 0xD100_03FF
-    assert a64t_word_at(one.a, 5) == 0xF900_03FF
-    assert a64t_word_at(one.a, 6) == 0xD140_0610
-    assert a64t_word_at(one.a, 7) == 0xD100_0210
-    assert a64_finish(mut one.a)
-    assert a64t_word_at(one.a, 8) == 0xB5FF_FF70
+    assert one.code.len() == 36
+    assert a64t_word_at(one.code, 0) == 0xD110_03FF
+    assert a64t_word_at(one.code, 1) == 0xF900_03FF
+    assert a64t_word_at(one.code, 2) == 0xD282_0010
+    assert a64t_word_at(one.code, 3) == 0xD140_07FF
+    assert a64t_word_at(one.code, 4) == 0xD100_03FF
+    assert a64t_word_at(one.code, 5) == 0xF900_03FF
+    assert a64t_word_at(one.code, 6) == 0xD140_0610
+    assert a64t_word_at(one.code, 7) == 0xD100_0210
+    assert a64_finish(mut one.code)
+    assert a64t_word_at(one.code, 8) == 0xB5FF_FF70
 
     let tailed = NativeCode { on: .Aarch64Linux, memo: abi_memo(empty_module()) }
     tailed.reserve(9232)
-    assert a64_len(tailed.a) == 44
-    assert a64t_word_at(tailed.a, 0) == 0xD110_03FF
-    assert a64t_word_at(tailed.a, 1) == 0xF900_03FF
-    assert a64t_word_at(tailed.a, 2) == 0xD284_0010
-    assert a64t_word_at(tailed.a, 3) == 0xD140_07FF
-    assert a64t_word_at(tailed.a, 4) == 0xD100_03FF
-    assert a64t_word_at(tailed.a, 5) == 0xF900_03FF
-    assert a64t_word_at(tailed.a, 6) == 0xD140_0610
-    assert a64t_word_at(tailed.a, 7) == 0xD100_0210
-    assert a64_finish(mut tailed.a)
-    assert a64t_word_at(tailed.a, 8) == 0xB5FF_FF70
-    assert a64t_word_at(tailed.a, 9) == 0xD100_43FF
-    assert a64t_word_at(tailed.a, 10) == 0xF900_03FF
+    assert tailed.code.len() == 44
+    assert a64t_word_at(tailed.code, 0) == 0xD110_03FF
+    assert a64t_word_at(tailed.code, 1) == 0xF900_03FF
+    assert a64t_word_at(tailed.code, 2) == 0xD284_0010
+    assert a64t_word_at(tailed.code, 3) == 0xD140_07FF
+    assert a64t_word_at(tailed.code, 4) == 0xD100_03FF
+    assert a64t_word_at(tailed.code, 5) == 0xF900_03FF
+    assert a64t_word_at(tailed.code, 6) == 0xD140_0610
+    assert a64t_word_at(tailed.code, 7) == 0xD100_0210
+    assert a64_finish(mut tailed.code)
+    assert a64t_word_at(tailed.code, 8) == 0xB5FF_FF70
+    assert a64t_word_at(tailed.code, 9) == 0xD100_43FF
+    assert a64t_word_at(tailed.code, 10) == 0xF900_03FF
 
     let mac = NativeCode { on: .Aarch64MacOs, memo: abi_memo(empty_module()) }
     mac.reserve(4096)
-    assert a64_len(mac.a) == 16
-    assert mac.a.relocs.len() == 1 && mac.a.relocs[0].symbol == "___chkstk_darwin"
-    assert a64t_word_at(mac.a, 0) == 0xD282_0009
-    assert a64t_word_at(mac.a, 1) == 0x9400_0000
-    assert a64t_word_at(mac.a, 2) == 0xD140_07FF
-    assert a64t_word_at(mac.a, 3) == 0xD100_03FF
-    assert a64_finish(mut mac.a)
+    assert mac.code.len() == 16
+    assert mac.code.relocs.len() == 1 && mac.code.relocs[0].symbol == "___chkstk_darwin"
+    assert a64t_word_at(mac.code, 0) == 0xD282_0009
+    assert a64t_word_at(mac.code, 1) == 0x9400_0000
+    assert a64t_word_at(mac.code, 2) == 0xD140_07FF
+    assert a64t_word_at(mac.code, 3) == 0xD100_03FF
+    assert a64_finish(mut mac.code)
 }
 
 test "NativeCode.reserve subtracts below the caller stack before probing" {
     let spaced = NativeCode { on: .Aarch64Linux, memo: abi_memo(empty_module()) }
     spaced.reserve(4080)
     spaced.reserve(4096)
-    assert a64_len(spaced.a) == 32
-    assert a64t_word_at(spaced.a, 0) == 0xD110_03FF
-    assert a64t_word_at(spaced.a, 1) == 0xF900_03FF
-    assert a64t_word_at(spaced.a, 2) == 0xD12F_C3FF
-    assert a64t_word_at(spaced.a, 3) == 0xF900_03FF
-    assert a64t_word_at(spaced.a, 4) == 0xD110_03FF
-    assert a64t_word_at(spaced.a, 5) == 0xF900_03FF
-    assert a64t_word_at(spaced.a, 6) == 0xD130_03FF
-    assert a64t_word_at(spaced.a, 7) == 0xF900_03FF
-    assert a64_finish(mut spaced.a)
+    assert spaced.code.len() == 32
+    assert a64t_word_at(spaced.code, 0) == 0xD110_03FF
+    assert a64t_word_at(spaced.code, 1) == 0xF900_03FF
+    assert a64t_word_at(spaced.code, 2) == 0xD12F_C3FF
+    assert a64t_word_at(spaced.code, 3) == 0xF900_03FF
+    assert a64t_word_at(spaced.code, 4) == 0xD110_03FF
+    assert a64t_word_at(spaced.code, 5) == 0xF900_03FF
+    assert a64t_word_at(spaced.code, 6) == 0xD130_03FF
+    assert a64t_word_at(spaced.code, 7) == 0xF900_03FF
+    assert a64_finish(mut spaced.code)
 
     let narrow = NativeCode { on: .Aarch64Linux, memo: abi_memo(empty_module()) }
     narrow.reserve(1008)
     narrow.reserve(5120)
-    assert a64_len(narrow.a) == 40
-    assert a64t_word_at(narrow.a, 0) == 0xD10F_C3FF
-    assert a64t_word_at(narrow.a, 1) == 0xD110_03FF
-    assert a64t_word_at(narrow.a, 2) == 0xF900_03FF
-    assert a64t_word_at(narrow.a, 3) == 0xD282_0010
-    assert a64t_word_at(narrow.a, 4) == 0xD140_07FF
-    assert a64t_word_at(narrow.a, 5) == 0xD100_03FF
-    assert a64t_word_at(narrow.a, 6) == 0xF900_03FF
-    assert a64t_word_at(narrow.a, 7) == 0xD140_0610
-    assert a64t_word_at(narrow.a, 8) == 0xD100_0210
-    assert a64_finish(mut narrow.a)
-    assert a64t_word_at(narrow.a, 9) == 0xB5FF_FF70
+    assert narrow.code.len() == 40
+    assert a64t_word_at(narrow.code, 0) == 0xD10F_C3FF
+    assert a64t_word_at(narrow.code, 1) == 0xD110_03FF
+    assert a64t_word_at(narrow.code, 2) == 0xF900_03FF
+    assert a64t_word_at(narrow.code, 3) == 0xD282_0010
+    assert a64t_word_at(narrow.code, 4) == 0xD140_07FF
+    assert a64t_word_at(narrow.code, 5) == 0xD100_03FF
+    assert a64t_word_at(narrow.code, 6) == 0xF900_03FF
+    assert a64t_word_at(narrow.code, 7) == 0xD140_0610
+    assert a64t_word_at(narrow.code, 8) == 0xD100_0210
+    assert a64_finish(mut narrow.code)
+    assert a64t_word_at(narrow.code, 9) == 0xB5FF_FF70
 }
 
 test "Aarch64Linux prologue subtracts below x29 before probing" {
@@ -457,15 +457,15 @@ test "Aarch64Linux prologue subtracts below x29 before probing" {
     let frame = NativeFrame { homes: NativeHomes {}, indirect: [], bytes: 4096 }
     let b = NativeBody { m, f, sites, syms, entries, defs, frame, dev: false }
     c.prologue(b, sig)
-    assert a64_len(c.a) == 24
-    assert a64t_word_at(c.a, 0) == 0xA9BF_7BFD
-    assert a64t_word_at(c.a, 1) == 0x9100_03FD
-    assert a64t_word_at(c.a, 2) == 0xD110_03FF
-    assert a64t_word_at(c.a, 2) != 0xF900_03FF
-    assert a64t_word_at(c.a, 3) == 0xF900_03FF
-    assert a64t_word_at(c.a, 4) == 0xD130_03FF
-    assert a64t_word_at(c.a, 5) == 0xF900_03FF
-    assert a64_finish(mut c.a)
+    assert c.code.len() == 24
+    assert a64t_word_at(c.code, 0) == 0xA9BF_7BFD
+    assert a64t_word_at(c.code, 1) == 0x9100_03FD
+    assert a64t_word_at(c.code, 2) == 0xD110_03FF
+    assert a64t_word_at(c.code, 2) != 0xF900_03FF
+    assert a64t_word_at(c.code, 3) == 0xF900_03FF
+    assert a64t_word_at(c.code, 4) == 0xD130_03FF
+    assert a64t_word_at(c.code, 5) == 0xF900_03FF
+    assert a64_finish(mut c.code)
 }
 
 priv fn a64t_cast_gap(from: BirScalar, to: BirScalar, kind: BirCastKind, on: LlvmTarget) -> Option<NativeGap> {
@@ -773,7 +773,7 @@ test "NativeCode.widen_half quiets signaling NaNs and matches IEEE 754 for all f
     // Verify AArch64 encoding directly on every host: cmp, csel, b.ls +12, movz #0x200, orr, adds.
     let c = NativeCode { on: .Aarch64Linux, memo: abi_memo_at(m, PtrWidth.B64) }
     c.fp_bits(.F16, 0)
-    assert a64_finish(mut c.a)
+    assert a64_finish(mut c.code)
     let want: [u32; 6] = [
         0xEB0A_013Fu32, // cmp x9, x10
         0x9A82_2062u32, // csel x2, x3, x2, cs
@@ -782,11 +782,11 @@ test "NativeCode.widen_half quiets signaling NaNs and matches IEEE 754 for all f
         0xAA0A_0129u32, // orr x9, x9, x10
         0xAB02_0129u32, // adds x9, x9, x2
     ]
-    let n = a64_code(c.a).len() / 4
+    let n = c.code.code().len() / 4
     assert n >= 6
     let matched = for i in 0..(n - 5) {
         let same = for j in 0..6u64 {
-            if a64t_word_at(c.a, i + j) != want[j] { break false }
+            if a64t_word_at(c.code, i + j) != want[j] { break false }
         } else { true }
         if same { break true }
     } else { false }

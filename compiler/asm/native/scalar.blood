@@ -22,27 +22,27 @@ fn NativeCode.literal(mut c: NativeCode, b: NativeBody, dst: u32, value: BirLite
     c.put(b, dst, .Acc)?
 }
 fn NativeCode.set(mut c: NativeCode, d: G, cond: When) {
-    if c.x86() { setcc(mut c.x, cond.x(), d.x()); movzx8(mut c.x, d.x(), d.x()) }
-    else { cset(mut c.a, d.arm(), cond.arm()) }
+    if c.x86() { setcc(mut c.code, cond.x(), d.x()); movzx8(mut c.code, d.x(), d.x()) }
+    else { cset(mut c.code, d.arm(), cond.arm()) }
 }
 fn NativeCode.and_bits(mut c: NativeCode, d: G, s: G) {
-    if c.x86() { and_rr(mut c.x, d.x(), s.x()) } else { and_reg(mut c.a, d.arm(), d.arm(), s.arm()) }
+    if c.x86() { and_rr(mut c.code, d.x(), s.x()) } else { and_reg(mut c.code, d.arm(), d.arm(), s.arm()) }
 }
 fn NativeCode.xor_bits(mut c: NativeCode, d: G, s: G) {
-    if c.x86() { xor_rr(mut c.x, d.x(), s.x()) } else { eor_reg(mut c.a, d.arm(), d.arm(), s.arm()) }
+    if c.x86() { xor_rr(mut c.code, d.x(), s.x()) } else { eor_reg(mut c.code, d.arm(), d.arm(), s.arm()) }
 }
 fn NativeCode.unsigned(mut c: NativeCode, r: G, bits: u64) {
     if bits < 64 { c.mask(r, (1u64 << bits.to_u32()) - 1) }
 }
 fn NativeCode.count_bits(mut c: NativeCode, bits: u64, op: BirUnaryOp) {
     c.unsigned(.Acc, bits)
-    if c.x86() { x64_count_bits(mut c.x, bits.to_i32(), op); return }
-    if op is .PopCount { a64_popcount(mut c.a, .X9, .X9); return }
+    if c.x86() { x64_count_bits(mut c.code, bits.to_i32(), op); return }
+    if op is .PopCount { a64_popcount(mut c.code, .X9, .X9); return }
     if op is .TrailingZeros {
         if bits < 64 { c.imm(.Tmp, 1u64 << bits.to_u32()); c.or_bits(.Acc, .Tmp) }
-        a64_rbit(mut c.a, .X9, .X9)
+        a64_rbit(mut c.code, .X9, .X9)
     }
-    a64_clz(mut c.a, .X9, .X9)
+    a64_clz(mut c.code, .X9, .X9)
     if bits < 64 && op is .LeadingZeros { c.addr(.Acc, .Acc, bits.to_i32() - 64) }
 }
 fn NativeCode.unary(mut c: NativeCode, b: NativeBody, dst: u32, ty: u32, op: BirUnaryOp, src: u32) fails { NativeGap } {
@@ -69,21 +69,21 @@ priv fn NativeCode.unary_op(mut c: NativeCode, b: NativeBody, s: BirScalar, op: 
                 c.cmp(.Acc, .Tmp)
                 c.guard(b, .Eq, .Kind(.IntegerOverflow))
             }
-            if c.x86() { neg(mut c.x, .Rax) } else { a64_neg(mut c.a, .X9, .X9) }
+            if c.x86() { neg(mut c.code, .Rax) } else { a64_neg(mut c.code, .X9, .X9) }
         }
         .FloatNeg => {
             if !is_float(s) { fail NativeGap.Op(.IntFloatNeg) }
             if c.x86() || s is .F16 { c.imm(.Tmp, 1u64 << (bits - 1).to_u32()); c.xor_bits(.Acc, .Tmp) }
             else {
-                a64_fmov_d_x(mut c.a, .D16, .X9)
-                if s is .F32 { a64_fneg_s(mut c.a, .D16, .D16) } else { a64_fneg(mut c.a, .D16, .D16) }
-                a64_fmov_x_d(mut c.a, .X9, .D16)
+                a64_fmov_d_x(mut c.code, .D16, .X9)
+                if s is .F32 { a64_fneg_s(mut c.code, .D16, .D16) } else { a64_fneg(mut c.code, .D16, .D16) }
+                a64_fmov_x_d(mut c.code, .X9, .D16)
             }
         }
         .BoolNot => { c.imm(.Tmp, 1); c.xor_bits(.Acc, .Tmp) }
-        .BitNot => if c.x86() { bit_not(mut c.x, .Rax) } else { a64_mvn(mut c.a, .X9, .X9) }
+        .BitNot => if c.x86() { bit_not(mut c.code, .Rax) } else { a64_mvn(mut c.code, .X9, .X9) }
         .SwapBytes => if bits > 8 {
-            if c.x86() { bswap(mut c.x, .Rax) } else { a64_rev(mut c.a, .X9, .X9) }
+            if c.x86() { bswap(mut c.code, .Rax) } else { a64_rev(mut c.code, .X9, .X9) }
             if bits < 64 { c.shr(.Acc, .Acc, (64 - bits).to_u32()) }
         }
         .TrailingZeros | .LeadingZeros | .PopCount => c.count_bits(bits, op)
@@ -119,7 +119,7 @@ fn NativeCode.branch_when(mut c: NativeCode, cond: When, then_bb: u32, else_bb: 
         c.jump(labels[else_bb.to_u64()])
     }
 }
-priv fn x64_branch_ord_eq(mut a: X64Asm, eq_l: Label, ne_l: Label, fall_eq: bool, fall_ne: bool) {
+priv fn x64_branch_ord_eq(mut a: CodeBuffer, eq_l: Label, ne_l: Label, fall_eq: bool, fall_ne: bool) {
     // Unordered (NaN) sets both PF and ZF; divert to `ne_l` before testing ZF.
     jcc(mut a, .P, ne_l)
     if fall_eq {
@@ -140,25 +140,25 @@ fn NativeCode.branch_cmp(mut c: NativeCode, b: NativeBody, fc: NativeCmp, labels
             let swap = fc.op is .Lt | .Le
             c.fp_in(b, if swap { fc.rhs } else { fc.lhs }, fc.scalar, false)?
             c.fp_in(b, if swap { fc.lhs } else { fc.rhs }, fc.scalar, true)?
-            if single { begin_rr(mut c.x, .None, false, true, 0x2e, 0, 1) } else { ucomisd(mut c.x, .Xmm0, .Xmm1) }
+            if single { begin_rr(mut c.code, .None, false, true, 0x2e, 0, 1) } else { ucomisd(mut c.code, .Xmm0, .Xmm1) }
             match fc.op {
                 .Gt | .Lt => c.branch_when(.Hi, fc.then_bb, fc.else_bb, labels, next_bb)
                 .Ge | .Le => c.branch_when(.Hs, fc.then_bb, fc.else_bb, labels, next_bb)
-                .Eq => x64_branch_ord_eq(mut c.x, then_l, else_l, fall_then, fall_else)
-                _ => x64_branch_ord_eq(mut c.x, else_l, then_l, fall_else, fall_then)
+                .Eq => x64_branch_ord_eq(mut c.code, then_l, else_l, fall_then, fall_else)
+                _ => x64_branch_ord_eq(mut c.code, else_l, then_l, fall_else, fall_then)
             }
             return
         }
         c.fp_in(b, fc.lhs, fc.scalar, false)?
         c.fp_in(b, fc.rhs, fc.scalar, true)?
-        if single { a64_fcmp_s(mut c.a, .D0, .D1) } else { fcmp(mut c.a, .D0, .D1) }
+        if single { a64_fcmp_s(mut c.code, .D0, .D1) } else { fcmp(mut c.code, .D0, .D1) }
         let ac = a64l_float_cond(fc.op)
         if fall_else {
-            b_cond(mut c.a, ac, then_l)
+            b_cond(mut c.code, ac, then_l)
         } else if fall_then {
-            b_cond(mut c.a, a64_not(ac), else_l)
+            b_cond(mut c.code, a64_not(ac), else_l)
         } else {
-            b_cond(mut c.a, ac, then_l)
+            b_cond(mut c.code, ac, then_l)
             c.jump(else_l)
         }
         return
@@ -171,7 +171,7 @@ fn NativeCode.branch_cmp(mut c: NativeCode, b: NativeBody, fc: NativeCmp, labels
     }
 }
 fn NativeCode.product(mut c: NativeCode, d: G, s: G) {
-    if c.x86() { imul_rr(mut c.x, d.x(), s.x()) } else { mul(mut c.a, d.arm(), d.arm(), s.arm()) }
+    if c.x86() { imul_rr(mut c.code, d.x(), s.x()) } else { mul(mut c.code, d.arm(), d.arm(), s.arm()) }
 }
 priv fn NativeCode.mul_high(mut c: NativeCode, bits: u64) {
     if bits < 64 {
@@ -179,8 +179,8 @@ priv fn NativeCode.mul_high(mut c: NativeCode, bits: u64) {
         c.unsigned(.A3, bits)
         c.product(.Acc, .A3)
         c.shr(.Acc, .Acc, bits.to_u32())
-    } else if c.x86() { mul_r(mut c.x, .Rcx); c.mov(.Acc, .A2) }
-    else { a64_umulh(mut c.a, .X9, .X9, .X3) }
+    } else if c.x86() { mul_r(mut c.code, .Rcx); c.mov(.Acc, .A2) }
+    else { a64_umulh(mut c.code, .X9, .X9, .X3) }
 }
 /// A narrow result must equal its truncation and re-extension. For a
 /// full-width product A64 compares the high half with the sign fill (or
@@ -192,11 +192,11 @@ priv fn NativeCode.checked(mut c: NativeCode, b: NativeBody, op: BirBinOp, s: Bi
     else if op is .IntSubChecked { c.sub(.Acc, .A3); if !signed { flag = .Lo } }
     else if bit_width(s) < 64 { c.product(.Acc, .A3) }
     else if c.x86() {
-        if signed { imul_rr(mut c.x, .Rax, .Rcx) } else { mul_r(mut c.x, .Rcx) }
+        if signed { imul_rr(mut c.code, .Rax, .Rcx) } else { mul_r(mut c.code, .Rcx) }
     } else {
-        if signed { a64_smulh(mut c.a, .X10, .X9, .X3) } else { a64_umulh(mut c.a, .X10, .X9, .X3) }
+        if signed { a64_smulh(mut c.code, .X10, .X9, .X3) } else { a64_umulh(mut c.code, .X10, .X9, .X3) }
         c.product(.Acc, .A3)
-        if signed { asr_imm(mut c.a, .X11, .X9, 63); c.cmp(.Tmp, .Ptr) } else { c.zero_flags(.Tmp) }
+        if signed { asr_imm(mut c.code, .X11, .X9, 63); c.cmp(.Tmp, .Ptr) } else { c.zero_flags(.Tmp) }
         flag = .Ne
     }
     if bit_width(s) < 64 {
@@ -225,25 +225,25 @@ priv fn NativeCode.divide(mut c: NativeCode, b: NativeBody, op: BirBinOp, s: Bir
         }
     }
     if c.x86() {
-        if signed { cqo(mut c.x); idiv(mut c.x, .Rcx) } else { xor_rr(mut c.x, .Rdx, .Rdx); div(mut c.x, .Rcx) }
+        if signed { cqo(mut c.code); idiv(mut c.code, .Rcx) } else { xor_rr(mut c.code, .Rdx, .Rdx); div(mut c.code, .Rcx) }
         if rem { c.mov(.Acc, .A2) }
     } else {
         let out: XReg = if rem { .X10 } else { .X9 }
-        if signed { sdiv(mut c.a, out, .X9, .X3) } else { udiv(mut c.a, out, .X9, .X3) }
-        if rem { msub(mut c.a, .X9, .X10, .X3, .X9) }
+        if signed { sdiv(mut c.code, out, .X9, .X3) } else { udiv(mut c.code, out, .X9, .X3) }
+        if rem { msub(mut c.code, .X9, .X10, .X3, .X9) }
     }
 }
 priv fn NativeCode.rotate(mut c: NativeCode, bits: u64, right: bool) {
-    if c.x86() { x64_rotate(mut c.x, bits, right); return }
-    if !right { a64_neg(mut c.a, .X3, .X3) }
-    if bits == 64 { a64_rorv(mut c.a, .X9, .X9, .X3); return }
+    if c.x86() { x64_rotate(mut c.code, bits, right); return }
+    if !right { a64_neg(mut c.code, .X3, .X3) }
+    if bits == 64 { a64_rorv(mut c.code, .X9, .X9, .X3); return }
     // Repeat a subword to fill the 32-bit rotation domain.
     if bits < 32 {
         c.unsigned(.Acc, bits)
-        if bits == 8 { add_reg(mut c.a, .X9, .X9, .X9, 8) }
-        add_reg(mut c.a, .X9, .X9, .X9, 16)
+        if bits == 8 { add_reg(mut c.code, .X9, .X9, .X9, 8) }
+        add_reg(mut c.code, .X9, .X9, .X9, 16)
     }
-    a64_rorv_w(mut c.a, .X9, .X9, .X3)
+    a64_rorv_w(mut c.code, .X9, .X9, .X3)
 }
 priv fn NativeCode.shift(mut c: NativeCode, b: NativeBody, s: BirScalar, op: BirBinOp) {
     let bits = bit_width(s)
@@ -253,10 +253,10 @@ priv fn NativeCode.shift(mut c: NativeCode, b: NativeBody, s: BirScalar, op: Bir
         c.cmp(.A3, .Tmp)
         c.guard(b, .Hs, .Kind(.ShiftOutOfBounds))
     } else if op is .ShlWrap | .ShrWrap && bits < 64 { c.mask(.A3, bits - 1) }
-    if c.x86() { shift_cl(mut c.x, if left { .Shl } else if is_signed_int(s) { .Sar } else { .Shr }, .Rax) }
-    else if left { lsl_reg(mut c.a, .X9, .X9, .X3) }
-    else if is_signed_int(s) { a64_asrv(mut c.a, .X9, .X9, .X3) }
-    else { a64_lsrv(mut c.a, .X9, .X9, .X3) }
+    if c.x86() { shift_cl(mut c.code, if left { .Shl } else if is_signed_int(s) { .Sar } else { .Shr }, .Rax) }
+    else if left { lsl_reg(mut c.code, .X9, .X9, .X3) }
+    else if is_signed_int(s) { a64_asrv(mut c.code, .X9, .X9, .X3) }
+    else { a64_lsrv(mut c.code, .X9, .X9, .X3) }
 }
 fn NativeCode.binary(mut c: NativeCode, b: NativeBody, dst: u32, ty: u32, op: BirBinOp, lhs: u32, rhs: u32) fails { NativeGap } {
     if b.m.types[ty.to_u64()] is .Simd {
@@ -321,15 +321,15 @@ priv fn NativeCode.half_grid(mut c: NativeCode, narrow: bool) {
     c.imm(.Tmp, 1051u64 << 52)
     if !narrow { c.or_bits(.Acc, .Tmp) }
     if c.x86() {
-        x64_movq_xmm(mut c.x, .Xmm14, .Rax)
-        x64_movq_xmm(mut c.x, .Xmm15, .R10)
-        ss_binop(mut c.x, if narrow { 0x58 } else { 0x5c }, .Xmm14, .Xmm15)
-        x64_movq_gpr(mut c.x, .Rax, .Xmm14)
+        x64_movq_xmm(mut c.code, .Xmm14, .Rax)
+        x64_movq_xmm(mut c.code, .Xmm15, .R10)
+        ss_binop(mut c.code, if narrow { 0x58 } else { 0x5c }, .Xmm14, .Xmm15)
+        x64_movq_gpr(mut c.code, .Rax, .Xmm14)
     } else {
-        a64_fmov_d_x(mut c.a, .D16, .X9)
-        a64_fmov_d_x(mut c.a, .D17, .X10)
-        if narrow { fadd(mut c.a, .D16, .D16, .D17) } else { fsub(mut c.a, .D16, .D16, .D17) }
-        a64_fmov_x_d(mut c.a, .X9, .D16)
+        a64_fmov_d_x(mut c.code, .D16, .X9)
+        a64_fmov_d_x(mut c.code, .D17, .X10)
+        if narrow { fadd(mut c.code, .D16, .D16, .D17) } else { fsub(mut c.code, .D16, .D16, .D17) }
+        a64_fmov_x_d(mut c.code, .X9, .D16)
     }
     if narrow { c.mask(.Acc, 0x7ff) }
 }
@@ -407,8 +407,8 @@ priv fn NativeCode.fp_in(mut c: NativeCode, b: NativeBody, r: u32, s: BirScalar,
         let single = s is .F32
         match c.allocated(r) {
             .Fp(src_i) => {
-                if c.x86() { movsd_rr(mut c.x, native_xmm(dst_i.to_u64()), native_xmm(src_i)) }
-                else { a64_fmov_dd(mut c.a, arm64_dreg(dst_i), arm64_dreg(src_i.to_u32() + 16)) }
+                if c.x86() { movsd_rr(mut c.code, native_xmm(dst_i.to_u64()), native_xmm(src_i)) }
+                else { a64_fmov_dd(mut c.code, arm64_dreg(dst_i), arm64_dreg(src_i.to_u32() + 16)) }
                 return
             }
             .Home => {
@@ -417,10 +417,10 @@ priv fn NativeCode.fp_in(mut c: NativeCode, b: NativeBody, r: u32, s: BirScalar,
                     let off = b.reg(r)
                     if c.x86() {
                         let dst_x = native_xmm(dst_i.to_u64())
-                        if single { begin_mem(mut c.x, .Rep, false, true, 0x10, dst_x.code(), mem_operand(.Rbp, off)) }
-                        else { movsd_r_mem(mut c.x, dst_x, mem_operand(.Rbp, off)) }
-                    } else if single { a64_ldr_s(mut c.a, arm64_dreg(dst_i), .X29, off) }
-                    else { a64_ldr_d(mut c.a, arm64_dreg(dst_i), .X29, off) }
+                        if single { begin_mem(mut c.code, .Rep, false, true, 0x10, dst_x.code(), mem_operand(.Rbp, off)) }
+                        else { movsd_r_mem(mut c.code, dst_x, mem_operand(.Rbp, off)) }
+                    } else if single { a64_ldr_s(mut c.code, arm64_dreg(dst_i), .X29, off) }
+                    else { a64_ldr_d(mut c.code, arm64_dreg(dst_i), .X29, off) }
                     return
                 }
             }
@@ -432,11 +432,11 @@ priv fn NativeCode.fp_in(mut c: NativeCode, b: NativeBody, r: u32, s: BirScalar,
 }
 fn NativeCode.fp_bits(mut c: NativeCode, s: BirScalar, i: u32) {
     if s is .F16 { c.widen_half() }
-    if c.x86() { x64_movq_xmm(mut c.x, native_xmm(i.to_u64()), .Rax) }
-    else { a64_fmov_d_x(mut c.a, arm64_dreg(i), .X9) }
+    if c.x86() { x64_movq_xmm(mut c.code, native_xmm(i.to_u64()), .Rax) }
+    else { a64_fmov_d_x(mut c.code, arm64_dreg(i), .X9) }
 }
 fn NativeCode.fp_out(mut c: NativeCode, s: BirScalar) {
-    if c.x86() { x64_movq_gpr(mut c.x, .Rax, .Xmm0) } else { a64_fmov_x_d(mut c.a, .X9, .D0) }
+    if c.x86() { x64_movq_gpr(mut c.code, .Rax, .Xmm0) } else { a64_fmov_x_d(mut c.code, .X9, .D0) }
     if s is .F16 { c.narrow_half() }
 }
 priv fn NativeCode.fp_put(mut c: NativeCode, b: NativeBody, reg: u32, s: BirScalar) fails { NativeGap } {
@@ -448,14 +448,14 @@ priv fn NativeCode.fp_put(mut c: NativeCode, b: NativeBody, reg: u32, s: BirScal
             if !(c.skip_home() && dst is .Fp) {
                 let off = b.reg(reg)
                 if c.x86() {
-                    if single { begin_mem(mut c.x, .Rep, false, true, 0x11, Xmm.Xmm0.code(), mem_operand(.Rbp, off)) }
-                    else { movsd_mem_r(mut c.x, mem_operand(.Rbp, off), .Xmm0) }
-                } else if single { a64_str_s(mut c.a, .D0, .X29, off) }
-                else { a64_str_d(mut c.a, .D0, .X29, off) }
+                    if single { begin_mem(mut c.code, .Rep, false, true, 0x11, Xmm.Xmm0.code(), mem_operand(.Rbp, off)) }
+                    else { movsd_mem_r(mut c.code, mem_operand(.Rbp, off), .Xmm0) }
+                } else if single { a64_str_s(mut c.code, .D0, .X29, off) }
+                else { a64_str_d(mut c.code, .D0, .X29, off) }
             }
             if dst is .Fp(i) {
-                if c.x86() { movsd_rr(mut c.x, native_xmm(i), .Xmm0) }
-                else { a64_fmov_dd(mut c.a, arm64_dreg(i.to_u32() + 16), .D0) }
+                if c.x86() { movsd_rr(mut c.code, native_xmm(i), .Xmm0) }
+                else { a64_fmov_dd(mut c.code, arm64_dreg(i.to_u32() + 16), .D0) }
             }
             return
         }
@@ -465,10 +465,10 @@ priv fn NativeCode.fp_put(mut c: NativeCode, b: NativeBody, reg: u32, s: BirScal
 }
 priv fn NativeCode.fp_cmp(mut c: NativeCode, s: BirScalar, op: BirBinOp) {
     let single = s is .F32
-    if c.x86() { x64_float_cmp(mut c.x, op, single) }
+    if c.x86() { x64_float_cmp(mut c.code, op, single) }
     else {
-        if single { a64_fcmp_s(mut c.a, .D0, .D1) } else { fcmp(mut c.a, .D0, .D1) }
-        cset(mut c.a, .X9, a64l_float_cond(op))
+        if single { a64_fcmp_s(mut c.code, .D0, .D1) } else { fcmp(mut c.code, .D0, .D1) }
+        cset(mut c.code, .X9, a64l_float_cond(op))
     }
 }
 priv fn NativeCode.fp_arith(mut c: NativeCode, b: NativeBody, s: BirScalar, op: BirBinOp) fails { NativeGap } {
@@ -479,12 +479,12 @@ priv fn NativeCode.fp_arith(mut c: NativeCode, b: NativeBody, s: BirScalar, op: 
             .FloatAdd => 0x58, .FloatSub => 0x5c, .FloatMul => 0x59, .FloatDiv => 0x5e
             _ => fail NativeGap.Op(.FloatBinary)
         }
-        begin_rr(mut c.x, if single { .Rep } else { .Repne }, false, true, code, 0, 1)
+        begin_rr(mut c.code, if single { .Rep } else { .Repne }, false, true, code, 0, 1)
     } else { match op {
-        .FloatAdd => if single { a64_fadd_s(mut c.a, .D0, .D0, .D1) } else { fadd(mut c.a, .D0, .D0, .D1) }
-        .FloatSub => if single { a64_fsub_s(mut c.a, .D0, .D0, .D1) } else { fsub(mut c.a, .D0, .D0, .D1) }
-        .FloatMul => if single { a64_fmul_s(mut c.a, .D0, .D0, .D1) } else { fmul(mut c.a, .D0, .D0, .D1) }
-        .FloatDiv => if single { a64_fdiv_s(mut c.a, .D0, .D0, .D1) } else { fdiv(mut c.a, .D0, .D0, .D1) }
+        .FloatAdd => if single { a64_fadd_s(mut c.code, .D0, .D0, .D1) } else { fadd(mut c.code, .D0, .D0, .D1) }
+        .FloatSub => if single { a64_fsub_s(mut c.code, .D0, .D0, .D1) } else { fsub(mut c.code, .D0, .D0, .D1) }
+        .FloatMul => if single { a64_fmul_s(mut c.code, .D0, .D0, .D1) } else { fmul(mut c.code, .D0, .D0, .D1) }
+        .FloatDiv => if single { a64_fdiv_s(mut c.code, .D0, .D0, .D1) } else { fdiv(mut c.code, .D0, .D0, .D1) }
         _ => fail NativeGap.Op(.FloatBinary)
     } }
 }
@@ -539,7 +539,7 @@ fn NativeCode.math(mut c: NativeCode, b: NativeBody, dst: u32, s: BirScalar, op:
         c.fp_in(b, src, s, false)?
         if c.x86() {
             match op {
-                .Sqrt => begin_rr(mut c.x, if single { .Rep } else { .Repne }, false, true, 0x51, 0, 0)
+                .Sqrt => begin_rr(mut c.code, if single { .Rep } else { .Repne }, false, true, 0x51, 0, 0)
                 .Floor => c.call_c(b, if single { "floorf" } else { "floor" })
                 .Ceil => c.call_c(b, if single { "ceilf" } else { "ceil" })
                 .Trunc => c.call_c(b, if single { "truncf" } else { "trunc" })
@@ -547,10 +547,10 @@ fn NativeCode.math(mut c: NativeCode, b: NativeBody, dst: u32, s: BirScalar, op:
             }
         } else {
             match op {
-                .Sqrt => if single { a64_fsqrt_s(mut c.a, .D0, .D0) } else { a64_fsqrt(mut c.a, .D0, .D0) }
-                .Floor => if single { a64_frintm_s(mut c.a, .D0, .D0) } else { a64_frintm(mut c.a, .D0, .D0) }
-                .Ceil => if single { a64_frintp_s(mut c.a, .D0, .D0) } else { a64_frintp(mut c.a, .D0, .D0) }
-                .Trunc => if single { a64_frintz_s(mut c.a, .D0, .D0) } else { a64_frintz(mut c.a, .D0, .D0) }
+                .Sqrt => if single { a64_fsqrt_s(mut c.code, .D0, .D0) } else { a64_fsqrt(mut c.code, .D0, .D0) }
+                .Floor => if single { a64_frintm_s(mut c.code, .D0, .D0) } else { a64_frintm(mut c.code, .D0, .D0) }
+                .Ceil => if single { a64_frintp_s(mut c.code, .D0, .D0) } else { a64_frintp(mut c.code, .D0, .D0) }
+                .Trunc => if single { a64_frintz_s(mut c.code, .D0, .D0) } else { a64_frintz(mut c.code, .D0, .D0) }
                 .Abs => ()
             }
         }
@@ -561,13 +561,13 @@ fn NativeCode.math(mut c: NativeCode, b: NativeBody, dst: u32, s: BirScalar, op:
 }
 priv fn NativeCode.saturate(mut c: NativeCode, src: BirScalar, bits: u64, signed: bool) {
     if c.x86() {
-        if src is .F32 { begin_rr(mut c.x, .Rep, false, true, 0x5a, 0, 0) }
-        x64_to_int(mut c.x, bits, signed)
+        if src is .F32 { begin_rr(mut c.code, .Rep, false, true, 0x5a, 0, 0) }
+        x64_to_int(mut c.code, bits, signed)
         return
     }
     if src is .F32 {
-        if signed { a64_fcvtzs_s(mut c.a, .X9, .D0) } else { a64_fcvtzu_s(mut c.a, .X9, .D0) }
-    } else if signed { fcvtzs(mut c.a, .X9, .D0) } else { a64_fcvtzu(mut c.a, .X9, .D0) }
+        if signed { a64_fcvtzs_s(mut c.code, .X9, .D0) } else { a64_fcvtzu_s(mut c.code, .X9, .D0) }
+    } else if signed { fcvtzs(mut c.code, .X9, .D0) } else { a64_fcvtzu(mut c.code, .X9, .D0) }
     // FCVTZ saturates to 64 bits. Clamp again for a narrower destination.
     if bits >= 64 { return }
     let limit = 1u64 << (if signed { bits - 1 } else { bits })
@@ -613,9 +613,9 @@ fn NativeCode.cast(mut c: NativeCode, b: NativeBody, dst: u32, src_ty: u32, dst_
             let unsigned = kind is .IntToFloatUnsigned
             c.get(b, .Acc, src)?
             if unsigned { c.unsigned(.Acc, bit_width(s)) }
-            if c.x86() { x64_from_int(mut c.x, d, unsigned && bit_width(s) == 64) }
-            else if unsigned { ucvtf_x(mut c.a, .D0, .X9, !(d is .F32)) }
-            else if d is .F32 { a64_scvtf_s(mut c.a, .D0, .X9) } else { scvtf(mut c.a, .D0, .X9) }
+            if c.x86() { x64_from_int(mut c.code, d, unsigned && bit_width(s) == 64) }
+            else if unsigned { ucvtf_x(mut c.code, .D0, .X9, !(d is .F32)) }
+            else if d is .F32 { a64_scvtf_s(mut c.code, .D0, .X9) } else { scvtf(mut c.code, .D0, .X9) }
             c.fp_put(b, dst, d)?
             return
         }
@@ -628,8 +628,8 @@ fn NativeCode.cast(mut c: NativeCode, b: NativeBody, dst: u32, src_ty: u32, dst_
             // F16 is handled by fp_in/fp_put widening through a double.
             c.fp_in(b, src, s, false)?
             if s is .F32 || d is .F32 {
-                if c.x86() { begin_rr(mut c.x, if s is .F32 { .Rep } else { .Repne }, false, true, 0x5a, 0, 0) }
-                else if s is .F32 { a64_fcvt_d_s(mut c.a, .D0, .D0) } else { a64_fcvt_s_d(mut c.a, .D0, .D0) }
+                if c.x86() { begin_rr(mut c.code, if s is .F32 { .Rep } else { .Repne }, false, true, 0x5a, 0, 0) }
+                else if s is .F32 { a64_fcvt_d_s(mut c.code, .D0, .D0) } else { a64_fcvt_s_d(mut c.code, .D0, .D0) }
             }
             c.fp_put(b, dst, d)?
             return

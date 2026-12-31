@@ -5,26 +5,26 @@ namespace blood.dev_arm64;
 const DISPATCH_AT: u64 = 64
 pub const ENTRIES_AT: u64 = 128
 
-priv fn address(mut a: compiler.Arm64Asm, start: u64, reg: compiler.XReg, target: u64) fails { blood.dev.BackendFault } {
-    let pc = start + compiler.a64_len(a)
+priv fn address(mut a: compiler.CodeBuffer, start: u64, reg: compiler.XReg, target: u64) fails { blood.dev.BackendFault } {
+    let pc = start + a.len()
     if !compiler.adrp_at(mut a, reg, pc, target) { fail too_large("address") }
     compiler.add_imm(mut a, reg, reg, (target & 4095).to_u32())
 }
 
 priv fn emit_runtime(mut b: std.bytes.Bytes, m: Mach, imports: Imports) fails { blood.dev.BackendFault } {
-    let start = compiler.a64_new()
+    let start = compiler.CodeBuffer.new()
     address(mut start, m.main, .X3, 0)?
     address(mut start, m.main, .X4, m.main + ENTRIES_AT)?
     let stub = import_stub(imports, .Runtime, "blood_dev_run")?
-    let len = compiler.a64_len(start)
+    let len = start.len()
     let word = compiler.arm64_branch26(.Jump26, m.main + len, stub) ?? fail too_large("entry branch")
     if len + 4 > DISPATCH_AT { fail too_large("start") }
-    b.copy_from_slice(m.main, compiler.a64_code(start), 0, len)
+    b.copy_from_slice(m.main, start.code(), 0, len)
     b.put_u32_le(m.main + len, word)
 
     // Each immutable entry captures its PC. Its byte index is also the
     // offset in the writable table. Preserve x0..x8, v0..v7, SP and LR.
-    let jump = compiler.a64_new()
+    let jump = compiler.CodeBuffer.new()
     let base = m.main + DISPATCH_AT
     address(mut jump, base, .X17, m.main + ENTRIES_AT)?
     compiler.sub_reg(mut jump, .X16, .X16, .X17, 0)
@@ -33,13 +33,13 @@ priv fn emit_runtime(mut b: std.bytes.Bytes, m: Mach, imports: Imports) fails { 
     compiler.ldr_x(mut jump, .X16, .X16, 0)
     compiler.add_reg(mut jump, .X16, .X17, .X16, 0)
     compiler.br(mut jump, .X16)
-    if compiler.a64_len(jump) > ENTRIES_AT - DISPATCH_AT { fail too_large("dispatcher") }
-    b.copy_from_slice(base, compiler.a64_code(jump), 0, compiler.a64_len(jump))
+    if jump.len() > ENTRIES_AT - DISPATCH_AT { fail too_large("dispatcher") }
+    b.copy_from_slice(base, jump.code(), 0, jump.len())
 }
 
 priv fn entry_words(main: u64, at: u64) -> u64 fails { blood.dev.BackendFault } {
-    let entry = compiler.a64_new()
+    let entry = compiler.CodeBuffer.new()
     if !compiler.adr_offset(mut entry, .X16, 0) { fail too_large("entry address") }
     let jump = compiler.arm64_branch26(.Jump26, at + 4, main + DISPATCH_AT) ?? fail too_large("dispatch branch")
-    std.bytes.load_u32_le(compiler.a64_code(entry), 0).to_u64() | (jump.to_u64() << 32)
+    std.bytes.load_u32_le(entry.code(), 0).to_u64() | (jump.to_u64() << 32)
 }

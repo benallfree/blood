@@ -498,16 +498,16 @@ test "native arm64 c_arg stages nullable HandlePtr in scratch without zeroing ca
     let nul = c.label()
     c.c_arg(b, p, p.args[0], CParam.HandlePtr { nullable: true }, false, nul)?
     c.bind(nul)
-    assert a64_finish(mut c.a)
+    assert a64_finish(mut c.code)
     // p.area() == 16, a.scratch == 0 => tmp = 16 (scratch word), tmp + 8 = 24 (saved ptr).
-    assert a64_word_at(c.a, 0) == 0xF900_0FEB // str x11, [sp, #24]
-    assert a64_word_at(c.a, 1) == 0x3940_0169 // ldrb w9, [x11]
-    assert a64_word_at(c.a, 2) == 0xF100_013F // cmp x9, #0
-    assert a64_word_at(c.a, 3) == 0x5400_0040 // b.eq +8
-    assert a64_word_at(c.a, 4) == 0xF940_0569 // ldr x9, [x11, #8]
-    assert a64_word_at(c.a, 5) == 0xF900_0BE9 // str x9, [sp, #16]
-    assert a64_word_at(c.a, 6) == 0x9100_43E9 // add x9, sp, #16
-    assert a64_word_at(c.a, 7) == 0xF900_03E9 // str x9, [sp]
+    assert a64_word_at(c.code, 0) == 0xF900_0FEB // str x11, [sp, #24]
+    assert a64_word_at(c.code, 1) == 0x3940_0169 // ldrb w9, [x11]
+    assert a64_word_at(c.code, 2) == 0xF100_013F // cmp x9, #0
+    assert a64_word_at(c.code, 3) == 0x5400_0040 // b.eq +8
+    assert a64_word_at(c.code, 4) == 0xF940_0569 // ldr x9, [x11, #8]
+    assert a64_word_at(c.code, 5) == 0xF900_0BE9 // str x9, [sp, #16]
+    assert a64_word_at(c.code, 6) == 0x9100_43E9 // add x9, sp, #16
+    assert a64_word_at(c.code, 7) == 0xF900_03E9 // str x9, [sp]
 }
 
 test "native HandlePtr stages in scratch across errno failure, success writeback, and null traps" {

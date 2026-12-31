@@ -21,14 +21,14 @@ priv fn cst_emit_pro_epi(m: BirModule, f: BirFunction, on: LlvmTarget, frame: Na
     let defs: Vec<u32> = []
     let b = NativeBody { m, f, sites, syms, entries, defs, frame, dev: false }
     c.prologue(b, sig)
-    if c.x86() { let _ = x64_finish(mut c.x) } else { let _ = a64_finish(mut c.a) }
-    let pro = if c.x86() { c.x.bytes } else { c.a.bytes }
+    if c.x86() { let _ = x64_finish(mut c.code) } else { let _ = a64_finish(mut c.code) }
+    let pro = if c.x86() { c.code.bytes } else { c.code.bytes }
 
     let ce = NativeCode { on, memo: abi_memo(m) }
     let be = NativeBody { m, f, sites, syms, entries, defs, frame, dev: false }
     ce.epilogue(be, sig.ret, 0u32)?
-    if ce.x86() { let _ = x64_finish(mut ce.x) } else { let _ = a64_finish(mut ce.a) }
-    let epi = if ce.x86() { ce.x.bytes } else { ce.a.bytes }
+    if ce.x86() { let _ = x64_finish(mut ce.code) } else { let _ = a64_finish(mut ce.code) }
+    let epi = if ce.x86() { ce.code.bytes } else { ce.code.bytes }
     (pro, epi)
 }
 
@@ -260,10 +260,10 @@ test "callee-saved arm64 prologue and epilogue bytes for small, boundary, and la
         let defs: Vec<u32> = []
         let b = NativeBody { m: ml, f: fl, sites, syms, entries, defs, frame: big, dev: false }
         cl.prologue(b, sigl)
-        assert a64_finish(mut cl.a)
-        let has_chkstk = for r in cl.a.relocs { if r.symbol == "___chkstk_darwin" { break true } } else { false }
+        assert a64_finish(mut cl.code)
+        let has_chkstk = for r in cl.code.relocs { if r.symbol == "___chkstk_darwin" { break true } } else { false }
         assert has_chkstk == (on is .Aarch64MacOs)
-        let lpro = cl.a.bytes
+        let lpro = cl.code.bytes
         // str x19, [x16]; str x28, [x16]; str d8, [x16]; str d15, [x16]
         assert cst_has_u32(lpro, 0xF900_0213u32)
         assert cst_has_u32(lpro, 0xF900_021Cu32)
@@ -290,7 +290,7 @@ priv fn cst_emit_clobber_x64(mut c: NativeCode, m: BirModule, f: BirFunction, ma
     let entries: Vec<Label> = []
     let defs: Vec<u32> = []
     let b = NativeBody { m, f, sites, syms, entries, defs, frame, dev: false }
-    let at = c.x.bytes.len()
+    let at = c.code.bytes.len()
     c.prologue(b, sig)
     // Read incoming arg from slot 0, add delta, save into return register home r0.
     c.ld(.Acc, .Fp, b.local(0))
@@ -298,11 +298,11 @@ priv fn cst_emit_clobber_x64(mut c: NativeCode, m: BirModule, f: BirFunction, ma
     c.add(.Acc, .Tmp)
     c.st(.Fp, b.reg(0), .Acc)
     // Clobber all five SysV64 callee-saved GPRs with distinct sentinel values.
-    mov_ri64(mut c.x, .Rbx, seed ^ 0xdead_beef_0000_0001u64)
-    mov_ri64(mut c.x, .R12, seed ^ 0xdead_beef_0000_0002u64)
-    mov_ri64(mut c.x, .R13, seed ^ 0xdead_beef_0000_0003u64)
-    mov_ri64(mut c.x, .R14, seed ^ 0xdead_beef_0000_0004u64)
-    mov_ri64(mut c.x, .R15, seed ^ 0xdead_beef_0000_0005u64)
+    mov_ri64(mut c.code, .Rbx, seed ^ 0xdead_beef_0000_0001u64)
+    mov_ri64(mut c.code, .R12, seed ^ 0xdead_beef_0000_0002u64)
+    mov_ri64(mut c.code, .R13, seed ^ 0xdead_beef_0000_0003u64)
+    mov_ri64(mut c.code, .R14, seed ^ 0xdead_beef_0000_0004u64)
+    mov_ri64(mut c.code, .R15, seed ^ 0xdead_beef_0000_0005u64)
     c.epilogue(b, sig.ret, 0u32)?
     at
 }
@@ -321,12 +321,12 @@ test "callee-saved x64 runtime preserves Rbx and R12..R15 plus return value" {
     let c = NativeCode { on: .X86_64Linux, memo: abi_memo(m) }
     let at_small = cst_emit_clobber_x64(mut c, m, f_small, CALLEE_GP_X64_MASK, 0x1122_3344_5566_7788u64, 0u64)?
     let at_large = cst_emit_clobber_x64(mut c, m, f_large, CALLEE_GP_X64_MASK, 0x0000_0000_0000_4242u64, 0x5555_aaaa_5555_aaaau64)?
-    assert x64_finish(mut c.x)
+    assert x64_finish(mut c.code)
     let syms: Vec<ObjSymDef> = [
         ObjSymDef { name: "cs_small", kind: .Global, section: .Text, at: at_small },
         ObjSymDef { name: "cs_large", kind: .Global, section: .Text, at: at_large },
     ]
-    let img = ObjImage { target: .X86_64, text: c.x.bytes, rodata: [], symbols: syms, relocs: c.x.relocs }
+    let img = ObjImage { target: .X86_64, text: c.code.bytes, rodata: [], symbols: syms, relocs: c.code.relocs }
     let obj = elf64_object(img)?
 
     let c_src = """

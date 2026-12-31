@@ -60,11 +60,6 @@ priv fn native_site_record(mut out: Vec<u8>, site_idx: u32, origin: Option<u32>,
     let _ = binfmt.align(mut out, SITE_RECORD_ALIGN, 0)
 }
 
-/// Labels are local to one object. Forward references are resolved once,
-/// after the last block and the cold failure paths have been emitted.
-@derive(Copy)
-pub struct Label { raw: u32 }
-
 /// Fixed scratch roles, not a virtual instruction set. Each operation writes
 /// directly into the selected machine's code buffer, including relocations.
 /// A0..5 are the common C arguments; Acc:Tmp:Ptr survive argument setup.
@@ -104,8 +99,11 @@ struct NativeCode {
     ii: u64 = 0
     scan: NativeScan = native_empty_scan()
     on: LlvmTarget
-    x: X64Asm = x64_new()
-    a: Arm64Asm = a64_new()
+    code: CodeBuffer = CodeBuffer.new()
+    /// Callees this image does not lower, keyed by def id (first match wins) with the exact linker
+    /// symbol a caller outside it defines: a shard lowered beside LLVM objects branches to the name
+    /// the LLVM emitter used.
+    ext_syms: Map<u32, str> = Map.new()
     pool_entries: Vec<ObjSymDef> = []
     origin: Option<u32> = .None
     priv site_idx: u32 = 0
@@ -152,71 +150,71 @@ priv fn native_ensure_consts(mut c: NativeCode, m: BirModule) -> bool {
 
 fn NativeCode.x86(c: NativeCode) -> bool { c.on is .X86_64Linux }
 fn NativeCode.result(c: NativeCode) -> G { if c.x86() { .Acc } else { .A0 } }
-fn NativeCode.label(mut c: NativeCode) -> Label { if c.x86() { x64_label(mut c.x) } else { a64_label(mut c.a) } }
+fn NativeCode.label(mut c: NativeCode) -> Label { c.code.label() }
 fn NativeCode.bind(mut c: NativeCode, l: Label) {
-    let _ = if c.x86() { x64_bind(mut c.x, l) } else { a64_bind(mut c.a, l) }
+    let _ = c.code.bind(l)
 }
 fn NativeCode.jump(mut c: NativeCode, l: Label) {
-    if c.x86() { jmp(mut c.x, l) } else { b(mut c.a, l) }
+    if c.x86() { jmp(mut c.code, l) } else { b(mut c.code, l) }
 }
 fn NativeCode.branch(mut c: NativeCode, cond: When, l: Label) {
-    if c.x86() { jcc(mut c.x, cond.x(), l) } else { b_cond(mut c.a, cond.arm(), l) }
+    if c.x86() { jcc(mut c.code, cond.x(), l) } else { b_cond(mut c.code, cond.arm(), l) }
 }
 fn NativeCode.imm(mut c: NativeCode, d: G, n: u64) {
-    if c.x86() { mov_ri64(mut c.x, d.x(), n) } else { mov_imm64(mut c.a, d.arm(), n) }
+    if c.x86() { mov_ri64(mut c.code, d.x(), n) } else { mov_imm64(mut c.code, d.arm(), n) }
 }
 fn NativeCode.mov(mut c: NativeCode, d: G, s: G) {
     if d == s { return }
-    if c.x86() { mov_rr(mut c.x, d.x(), s.x()) } else { mov_reg(mut c.a, d.arm(), s.arm()) }
+    if c.x86() { mov_rr(mut c.code, d.x(), s.x()) } else { mov_reg(mut c.code, d.arm(), s.arm()) }
 }
 fn NativeCode.addr(mut c: NativeCode, d: G, base: G, off: i32) {
-    if c.x86() { lea(mut c.x, d.x(), mem_operand(base.x(), off)) }
-    else { add_imm_any(mut c.a, d.arm(), base.arm(), off) }
+    if c.x86() { lea(mut c.code, d.x(), mem_operand(base.x(), off)) }
+    else { add_imm_any(mut c.code, d.arm(), base.arm(), off) }
 }
 fn NativeCode.ld(mut c: NativeCode, d: G, base: G, off: i32) {
-    if c.x86() { mov_r_mem(mut c.x, d.x(), mem_operand(base.x(), off)) }
-    else { ldr_x(mut c.a, d.arm(), base.arm(), off) }
+    if c.x86() { mov_r_mem(mut c.code, d.x(), mem_operand(base.x(), off)) }
+    else { ldr_x(mut c.code, d.arm(), base.arm(), off) }
 }
 fn NativeCode.st(mut c: NativeCode, base: G, off: i32, s: G) {
-    if c.x86() { mov_mem_r(mut c.x, mem_operand(base.x(), off), s.x()) }
-    else { str_x(mut c.a, s.arm(), base.arm(), off) }
+    if c.x86() { mov_mem_r(mut c.code, mem_operand(base.x(), off), s.x()) }
+    else { str_x(mut c.code, s.arm(), base.arm(), off) }
 }
 fn NativeCode.add(mut c: NativeCode, d: G, s: G) {
-    if c.x86() { add_rr(mut c.x, d.x(), s.x()) } else { a64_adds(mut c.a, d.arm(), d.arm(), s.arm()) }
+    if c.x86() { add_rr(mut c.code, d.x(), s.x()) } else { a64_adds(mut c.code, d.arm(), d.arm(), s.arm()) }
 }
 fn NativeCode.sub(mut c: NativeCode, d: G, s: G) {
-    if c.x86() { sub_rr(mut c.x, d.x(), s.x()) } else { a64_subs(mut c.a, d.arm(), d.arm(), s.arm()) }
+    if c.x86() { sub_rr(mut c.code, d.x(), s.x()) } else { a64_subs(mut c.code, d.arm(), d.arm(), s.arm()) }
 }
 fn NativeCode.cmp(mut c: NativeCode, l: G, r: G) {
-    if c.x86() { cmp_rr(mut c.x, l.x(), r.x()) } else { cmp_reg(mut c.a, l.arm(), r.arm()) }
+    if c.x86() { cmp_rr(mut c.code, l.x(), r.x()) } else { cmp_reg(mut c.code, l.arm(), r.arm()) }
 }
 fn NativeCode.zero_flags(mut c: NativeCode, r: G) {
-    if c.x86() { test_rr(mut c.x, r.x(), r.x()) } else { cmp_imm(mut c.a, r.arm(), 0) }
+    if c.x86() { test_rr(mut c.code, r.x(), r.x()) } else { cmp_imm(mut c.code, r.arm(), 0) }
 }
 fn NativeCode.take_if(mut c: NativeCode, cond: When, d: G, s: G) {
-    if c.x86() { cmovcc(mut c.x, cond.x(), d.x(), s.x()) }
-    else { csel(mut c.a, d.arm(), s.arm(), d.arm(), cond.arm()) }
+    if c.x86() { cmovcc(mut c.code, cond.x(), d.x(), s.x()) }
+    else { csel(mut c.code, d.arm(), s.arm(), d.arm(), cond.arm()) }
 }
 fn NativeCode.call_sym(mut c: NativeCode, move name: str) {
-    if c.x86() { x64_call_got(mut c.x, move name) }
-    else { bl_sym(mut c.a, if c.on is .Aarch64MacOs { "_$name" } else { name }) }
+    if c.x86() { x64_call_got(mut c.code, move name) }
+    else { bl_sym(mut c.code, if c.on is .Aarch64MacOs { "_$name" } else { name }) }
 }
 fn NativeCode.pool(mut c: NativeCode, d: G, at: u64) {
     let name = "x64data${c.pool_entries.len()}"
     c.pool_entries.push(ObjSymDef { name: name.clone(), kind: .Local, section: .Rodata, at })
-    lea_sym(mut c.x, d.x(), move name)
+    lea_sym(mut c.code, d.x(), move name)
 }
 fn NativeCode.site(mut c: NativeCode, sites: NativeProgram, d: G) {
     if c.x86() {
-        let _ = binfmt.align(mut c.x.consts, SITE_RECORD_ALIGN, 0)
-        let at = c.x.consts.len()
-        native_site_record(mut c.x.consts, c.site_idx, c.origin, sites)
+        let _ = binfmt.align(mut c.code.consts, SITE_RECORD_ALIGN, 0)
+        let at = c.code.consts.len()
+        native_site_record(mut c.code.consts, c.site_idx, c.origin, sites)
         c.pool(d, at)
     } else {
         let next = c.label()
-        require_arm64_fit(adr_offset(mut c.a, d.arm(), 8))
+        require_arm64_fit(adr_offset(mut c.code, d.arm(), 8))
         c.jump(next)
-        native_site_record(mut c.a.bytes, c.site_idx, c.origin, sites)
+        native_site_record(mut c.code.bytes, c.site_idx, c.origin, sites)
         c.bind(next)
     }
 }
@@ -242,8 +240,8 @@ fn NativeCode.traps(mut c: NativeCode, sites: NativeProgram) {
         c.site_idx = edge.site_idx
         c.site(sites, .A0)
         let name = edge.trap.symbol()
-        if c.x86() { x64_call_got(mut c.x, "__blood_trap_$name"); ud2(mut c.x) }
-        else { c.call_sym("blood_dev_trap_$name"); brk(mut c.a, 1) }
+        if c.x86() { x64_call_got(mut c.code, "__blood_trap_$name"); ud2(mut c.code) }
+        else { c.call_sym("blood_dev_trap_$name"); brk(mut c.code, 1) }
     }
 }
 
@@ -364,23 +362,23 @@ priv fn NativeCode.arena_space(mut c: NativeCode, b: NativeBody, saved: i32, cou
     c.ld(.Acc, .Fp, count)
     c.imm(.Tmp, size)
     if c.x86() {
-        mul_r(mut c.x, .R10)
-        setcc(mut c.x, .O, .Rcx)
-        movzx8(mut c.x, .Rcx, .Rcx)
-        mov_rr(mut c.x, .Rsi, .Rax)
+        mul_r(mut c.code, .R10)
+        setcc(mut c.code, .O, .Rcx)
+        movzx8(mut c.code, .Rcx, .Rcx)
+        mov_rr(mut c.code, .Rsi, .Rax)
     } else {
-        mul(mut c.a, .X1, .X9, .X10)
-        a64_umulh(mut c.a, .X11, .X9, .X10)
-        cmp_imm(mut c.a, .X11, 0)
-        cset(mut c.a, .X3, .Ne)
+        mul(mut c.code, .X1, .X9, .X10)
+        a64_umulh(mut c.code, .X11, .X9, .X10)
+        cmp_imm(mut c.code, .X11, 0)
+        cset(mut c.code, .X3, .Ne)
     }
     c.imm(.A2, if align < 8 { 8u64 } else { align })
     c.helper(b.sites, .A4, "arena_alloc")
 }
 priv fn NativeCode.link_drop(mut c: NativeCode, saved: i32, dst: i32, tag: str) {
-    if c.x86() { x64_mov_got(mut c.x, .R8, "__blood_drop_slice_$tag") }
+    if c.x86() { x64_mov_got(mut c.code, .R8, "__blood_drop_slice_$tag") }
     else {
-        bl_sym(mut c.a, "${ARM64_CONST_GETTER}___blood_drop_slice_$tag")
+        bl_sym(mut c.code, "${ARM64_CONST_GETTER}___blood_drop_slice_$tag")
         c.mov(.A4, .A0)
     }
     c.ld(.A0, .Fp, saved + 24)
@@ -784,8 +782,8 @@ fn NativeCode.get(mut c: NativeCode, b: NativeBody, d: G, reg: u32) fails { Nati
     match c.allocated(reg) {
         .Home => c.read(d, .Fp, b.reg(reg), b.scalar_size(reg)?)
         .Gp(r) => c.mov(d, r)
-        .Fp(i) => if c.x86() { x64_movq_gpr(mut c.x, d.x(), native_xmm(i)) }
-            else { a64_fmov_x_d(mut c.a, d.arm(), arm64_dreg(i.to_u32() + 16)) }
+        .Fp(i) => if c.x86() { x64_movq_gpr(mut c.code, d.x(), native_xmm(i)) }
+            else { a64_fmov_x_d(mut c.code, d.arm(), arm64_dreg(i.to_u32() + 16)) }
     }
     match b.m.types[b.ty(reg).to_u64()] {
         .Scalar { scalar } => if is_signed_int(scalar) { c.canon(d, scalar) }
@@ -810,52 +808,52 @@ fn NativeCode.put(mut c: NativeCode, b: NativeBody, reg: u32, s: G) fails { Nati
             c.mov(d, s)
             if b.m.types[b.ty(reg).to_u64()] is .Scalar { scalar } { c.canon(d, scalar) }
         }
-        .Fp(i) => if c.x86() { x64_movq_xmm(mut c.x, native_xmm(i), s.x()) }
-            else { a64_fmov_d_x(mut c.a, arm64_dreg(i.to_u32() + 16), s.arm()) }
+        .Fp(i) => if c.x86() { x64_movq_xmm(mut c.code, native_xmm(i), s.x()) }
+            else { a64_fmov_d_x(mut c.code, arm64_dreg(i.to_u32() + 16), s.arm()) }
     }
 }
 
 /// A power-of-two transfer. Wider records and odd-sized coercions go through
 /// copy and word respectively, never through an over-wide scalar load.
 fn NativeCode.read(mut c: NativeCode, d: G, base: G, at: i32, size: u64) requires size == 1 || size == 2 || size == 4 || size == 8 {
-    if c.x86() { x64_load_sized(mut c.x, d.x(), base.x(), at, size) }
+    if c.x86() { x64_load_sized(mut c.code, d.x(), base.x(), at, size) }
     else { match size {
-        1 => ldrb(mut c.a, d.arm(), base.arm(), at)
-        2 => a64_ldrh(mut c.a, d.arm(), base.arm(), at)
-        4 => ldr_w(mut c.a, d.arm(), base.arm(), at)
-        8 => ldr_x(mut c.a, d.arm(), base.arm(), at)
+        1 => ldrb(mut c.code, d.arm(), base.arm(), at)
+        2 => a64_ldrh(mut c.code, d.arm(), base.arm(), at)
+        4 => ldr_w(mut c.code, d.arm(), base.arm(), at)
+        8 => ldr_x(mut c.code, d.arm(), base.arm(), at)
         _ => () // unreachable: the contract above rejects every other width
     } }
 }
 fn NativeCode.write(mut c: NativeCode, base: G, at: i32, s: G, size: u64) {
-    if c.x86() { x64_store_sized(mut c.x, base.x(), at, s.x(), size) }
-    else { arm_store_sized(mut c.a, base.arm(), at, s.arm(), size) }
+    if c.x86() { x64_store_sized(mut c.code, base.x(), at, s.x(), size) }
+    else { arm_store_sized(mut c.code, base.arm(), at, s.arm(), size) }
 }
 fn NativeCode.shl(mut c: NativeCode, r: G, bits: u32) {
-    if c.x86() { shift_imm(mut c.x, .Shl, r.x(), bits.to_u8()) }
-    else { lsl_imm(mut c.a, r.arm(), r.arm(), bits) }
+    if c.x86() { shift_imm(mut c.code, .Shl, r.x(), bits.to_u8()) }
+    else { lsl_imm(mut c.code, r.arm(), r.arm(), bits) }
 }
 fn NativeCode.shr(mut c: NativeCode, d: G, s: G, bits: u32) {
-    if c.x86() { c.mov(d, s); shift_imm(mut c.x, .Shr, d.x(), bits.to_u8()) }
-    else { lsr_imm(mut c.a, d.arm(), s.arm(), bits) }
+    if c.x86() { c.mov(d, s); shift_imm(mut c.code, .Shr, d.x(), bits.to_u8()) }
+    else { lsr_imm(mut c.code, d.arm(), s.arm(), bits) }
 }
 fn NativeCode.or_bits(mut c: NativeCode, d: G, s: G) {
-    if c.x86() { or_rr(mut c.x, d.x(), s.x()) } else { orr_reg(mut c.a, d.arm(), d.arm(), s.arm()) }
+    if c.x86() { or_rr(mut c.code, d.x(), s.x()) } else { orr_reg(mut c.code, d.arm(), d.arm(), s.arm()) }
 }
 priv fn require_native_mask(ok: bool) requires ok { () }
 fn NativeCode.mask(mut c: NativeCode, d: G, n: u64) {
     if n == 0 { c.imm(d, 0); return }
     if n == std.u64.MAX { return }
     if c.x86() {
-        if n <= 0xffff_ffffu64 { x64_and32_imm(mut c.x, d.x(), n.to_u32()) }
+        if n <= 0xffff_ffffu64 { x64_and32_imm(mut c.code, d.x(), n.to_u32()) }
         else {
             require_native_mask(n >= 0xffff_ffff_8000_0000u64)
-            and_ri(mut c.x, d.x(), n.to_i32())
+            and_ri(mut c.code, d.x(), n.to_i32())
         }
-    } else { require_native_mask(and_imm(mut c.a, d.arm(), d.arm(), n)) }
+    } else { require_native_mask(and_imm(mut c.code, d.arm(), d.arm(), n)) }
 }
 fn NativeCode.canon(mut c: NativeCode, d: G, ty: BirScalar) {
-    if c.x86() { x64_canon(mut c.x, d.x(), ty) } else { a64l_norm(mut c.a, d.arm(), ty) }
+    if c.x86() { x64_canon(mut c.code, d.x(), ty) } else { a64l_norm(mut c.code, d.arm(), ty) }
 }
 
 /// A three-byte cell occupying two ABI lanes still contains just three

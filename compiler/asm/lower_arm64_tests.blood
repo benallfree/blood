@@ -940,7 +940,7 @@ priv fn jt_elf_calls(obj: [u8], parsed: binfmt.Elf64File, name: str) -> bool {
 // Encoder reference words
 // ---------------------------------------------------------------------------
 
-priv fn assert_asm_words(a: Arm64Asm, want: [u32]) needs { std.test.Asserts } {
+priv fn assert_asm_words(a: CodeBuffer, want: [u32]) needs { std.test.Asserts } {
     for i in 0..want.len() {
         let got = a64_word_at(a, i)
         std.test.assert_msg(got == want[i], "word $i: got $got, want ${want[i]}")
@@ -948,7 +948,7 @@ priv fn assert_asm_words(a: Arm64Asm, want: [u32]) needs { std.test.Asserts } {
 }
 
 test "the arm64 lowering's extra A64 words match clang's reference encoding" {
-    let a: Arm64Asm = a64_new()
+    let a: CodeBuffer = CodeBuffer.new()
     a64_adds(mut a, XReg.X11, XReg.X9, XReg.X10)
     a64_subs(mut a, XReg.X11, XReg.X9, XReg.X10)
     a64_neg(mut a, XReg.X11, XReg.X9)
@@ -1005,7 +1005,7 @@ test "the arm64 lowering's extra A64 words match clang's reference encoding" {
 }
 
 test "local loads and stores past simm9 materialize an address instead of truncating it" {
-    let a: Arm64Asm = a64_new()
+    let a: CodeBuffer = CodeBuffer.new()
     a64_ldr_d(mut a, DReg.D0, XReg.X1, 0 - 300)
     a64_str_d(mut a, DReg.D0, XReg.X1, 0 - 300)
     a64_ldr_s(mut a, DReg.D0, XReg.X1, 0 - 300)
@@ -1022,7 +1022,7 @@ test "local loads and stores past simm9 materialize an address instead of trunca
     ]
     for i in 0..odd.len() { assert a64_word_at(a, i * 2 + 1) == odd[i] }
     // A base of x16 materializes into x17, never into the base it is about to read.
-    let b: Arm64Asm = a64_new()
+    let b: CodeBuffer = CodeBuffer.new()
     a64_ldrsb(mut b, XReg.X0, XReg.X16, 0 - 300)
     assert a64_word_at(b, 0) == 0xD104_B211
     assert a64_word_at(b, 1) == 0x3980_0220
@@ -1030,15 +1030,15 @@ test "local loads and stores past simm9 materialize an address instead of trunca
 
 test "a store or load past simm9 never materializes its address into its own value" {
     // `str x16, [x29, #-520]`: the value is `x16`, so the address goes to `x17`.
-    let a: Arm64Asm = a64_new()
+    let a: CodeBuffer = CodeBuffer.new()
     str_x(mut a, XReg.X16, XReg.X29, 0 - 520)
     assert_asm_words(a, [0xD108_23B1, 0xF900_0230])
     // `str x17, [x16, #-520]`: both scratch registers are in use, so the address goes to `x9`.
-    let b: Arm64Asm = a64_new()
+    let b: CodeBuffer = CodeBuffer.new()
     str_x(mut b, XReg.X17, XReg.X16, 0 - 520)
     assert_asm_words(b, [0xD108_2209, 0xF900_0131])
     // The narrow stores and the loads follow the same rule: `ldrb w16` needs `x17` as its address.
-    let c: Arm64Asm = a64_new()
+    let c: CodeBuffer = CodeBuffer.new()
     strb(mut c, XReg.X16, XReg.X29, 0 - 520)
     str_w(mut c, XReg.X16, XReg.X29, 0 - 520)
     ldrb(mut c, XReg.X16, XReg.X29, 0 - 520)
@@ -1051,12 +1051,12 @@ test "a store or load past simm9 never materializes its address into its own val
 
 test "a pair offset outside the scaled imm7 range materializes the caller's scratch" {
     // `-512` and `504` are the ends of the encodable range and stay in the instruction.
-    let a: Arm64Asm = a64_new()
+    let a: CodeBuffer = CodeBuffer.new()
     ldp_off(mut a, XReg.X11, XReg.X12, XReg.X29, 0 - 512, XReg.X9)
     stp_off(mut a, XReg.X11, XReg.X12, XReg.X29, 504, XReg.X9)
     assert_asm_words(a, [0xA960_33AB, 0xA91F_B3AB])
     // `+512` is one past it: a masked `imm7` would encode `-512` instead.
-    let b: Arm64Asm = a64_new()
+    let b: CodeBuffer = CodeBuffer.new()
     ldp_off(mut b, XReg.X11, XReg.X12, XReg.X16, 512, XReg.X9)
     stp_off(mut b, XReg.X11, XReg.X12, XReg.X16, 512, XReg.X9)
     assert_asm_words(b, [0x9108_0209, 0xA940_312B, 0x9108_0209, 0xA900_312B])
@@ -1072,8 +1072,8 @@ test "a 12-byte argument home takes an 8-byte then a 4-byte store" {
     a.word(.A1, .Fp, 0 - 20, native_word_left(12, 0), true)
     a.word(.A2, .Fp, 0 - 12, native_word_left(12, 1), true)
     // stur x1, [x29, #-20] then stur w2, [x29, #-12]: the second word never writes 8 bytes.
-    assert (a64_word_at(a.a, 0) & 0xFFC0_0000u32) == 0xF800_0000u32
-    assert (a64_word_at(a.a, 1) & 0xFFC0_0000u32) == 0xB800_0000u32
+    assert (a64_word_at(a.code, 0) & 0xFFC0_0000u32) == 0xF800_0000u32
+    assert (a64_word_at(a.code, 1) & 0xFFC0_0000u32) == 0xB800_0000u32
 }
 
 /// A 3-byte and a 6-byte \`Coerced\` tail each occupy one word, so the exact store and load decompose
@@ -1096,9 +1096,9 @@ test "a three- and a six-byte argument word take every byte and nothing else" {
     for (reg, bytes, store, want_len, first, second_at, second) in cases {
         let code = NativeCode { on: .Aarch64Linux, memo: abi_memo(empty_module()) }
         code.word(reg, .Fp, 0, bytes, store)
-        assert a64_len(code.a) == want_len
-        assert (a64_word_at(code.a, 0) & 0xFFC0_0000u32) == first
-        assert (a64_word_at(code.a, second_at) & 0xFFC0_0000u32) == second
+        assert code.code.len() == want_len
+        assert (a64_word_at(code.code, 0) & 0xFFC0_0000u32) == first
+        assert (a64_word_at(code.code, second_at) & 0xFFC0_0000u32) == second
     }
 }
 
@@ -2401,7 +2401,7 @@ test "arm64 C results accept a tag-free record written as an enum" {
 }
 
 /// Emit just the foreign call so the words between BL and the errno check are observable.
-fn jt_c_result(m: BirModule, ty: u32, ret: CRet, errno: Option<u32>) -> Arm64Asm fails { NativeGap } {
+fn jt_c_result(m: BirModule, ty: u32, ret: CRet, errno: Option<u32>) -> CodeBuffer fails { NativeGap } {
     let f = jfn(JT_FIB, "probe", [], JT_UNIT, [], [ty, JT_I32], [])
     let sig = CSignature { symbol: "probe_result", kind: .Plain, params: [], ret,
         errno: errno is .Some, variadic_from: .None, callbacks: [] }
@@ -2414,7 +2414,7 @@ fn jt_c_result(m: BirModule, ty: u32, ret: CRet, errno: Option<u32>) -> Arm64Asm
     let defs: Vec<u32> = []
     let b = NativeBody { m, f: f.function, sites, frame, syms, entries, defs, dev: false }
     c.ccall(b, 0, errno, sig, [])?
-    c.a
+    c.code
 }
 
 test "arm64 normalizes C integers to a bool byte and checks errno on the original result" {
@@ -2503,7 +2503,7 @@ test "arm64 buffer fill and truncate refuse a 3 GiB owning element stride" {
         let c = NativeCode { on: .Aarch64MacOs, memo: abi_memo(m) }
         let res = try c.try_cursor(m, f.function, elem, buffer, fill)
         assert res is .Err(.Extent(bytes)) && bytes == 0xC000_0000
-        assert c.a.bytes.len() == 0
+        assert c.code.bytes.len() == 0
     }
 }
 
@@ -2611,7 +2611,7 @@ test "arm64 AAPCS64 C.8 distinguishes outer vs member align(16) and refuses wide
 }
 
 test "arm64 rounding encoders and NativeCode.math emit ARMv8.0 frint instructions with no relocations" {
-    let a: Arm64Asm = a64_new()
+    let a: CodeBuffer = CodeBuffer.new()
     a64_frintm(mut a, DReg.D0, DReg.D0)
     a64_frintp(mut a, DReg.D0, DReg.D0)
     a64_frintz(mut a, DReg.D0, DReg.D0)

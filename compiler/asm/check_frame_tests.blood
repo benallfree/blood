@@ -205,7 +205,7 @@ test "a counted array fill keeps the shared bytes live until the local's last re
     let states = own.blocks[0].entry.clone()
     c.ii = 2
     c.counted(b, own, mut states, f.blocks[0].insts[2])?
-    assert c.a.bytes.len() == 0
+    assert c.code.bytes.len() == 0
 
     frame.homes.cells[2].depth = frame.homes.cells[4].depth + 8
     assert cft_is(check_stack_slots(m, mut c.memo, f, sig, program, frame, false), .LiveOverlap(2, 4))

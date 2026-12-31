@@ -65,7 +65,7 @@ fn When.arm(cond: When) -> ACond {
 
 /// Re-canonicalizes `xr` to `scalar`'s width after arithmetic: `and` for unsigned, `sxt` for
 /// signed, bit 0 for `bool`. Every later op reads the canonical form, so narrowing happens once.
-priv fn a64l_norm(mut a: Arm64Asm, xr: XReg, scalar: BirScalar) {
+priv fn a64l_norm(mut a: CodeBuffer, xr: XReg, scalar: BirScalar) {
     match scalar {
         BirScalar.U8 => { let _ = and_imm(mut a, xr, xr, 0xFF) }
         BirScalar.I8 => a64_sxtb(mut a, xr, xr),
@@ -80,15 +80,15 @@ priv fn a64l_norm(mut a: Arm64Asm, xr: XReg, scalar: BirScalar) {
 
 /// The immutable body owns the literal. No pointer relocation is needed
 /// when a body outgrows its slot or a worker maps it at a different base.
-priv fn a64l_cstring(mut a: Arm64Asm, rd: XReg, value: str) {
-    let done = a64_label(mut a)
+priv fn a64l_cstring(mut a: CodeBuffer, rd: XReg, value: str) {
+    let done = a.label()
     require_arm64_fit(adr_offset(mut a, rd, 8))
     b(mut a, done)
     let raw = std.bytes.of_str(value)
     a.bytes.push_bytes(raw.view_of())
     a.bytes.push(0)
     let _ = binfmt.align(mut a.bytes, 4, 0)
-    let _ = a64_bind(mut a, done)
+    let _ = a.bind(done)
 }
 
 /// The shared export plan has already proved flatness. Check only lane shapes the native
@@ -183,7 +183,7 @@ pub fn lower_dev_arm64(m: BirModule, def: u32, syms: Vec<AsmSymbol>, move sites:
 
 /// Stores `size` bytes (1, 2, 4 or 8) of `s` at `[base + at]`. Any other width is a contract
 /// violation, never an eight-byte store that would clobber the neighboring cell.
-priv fn arm_store_sized(mut a: Arm64Asm, base: XReg, at: i32, s: XReg, size: u64) requires size == 1 || size == 2 || size == 4 || size == 8 {
+priv fn arm_store_sized(mut a: CodeBuffer, base: XReg, at: i32, s: XReg, size: u64) requires size == 1 || size == 2 || size == 4 || size == 8 {
     match size {
         1 => strb(mut a, s, base, at)
         2 => a64_strh(mut a, s, base, at)
@@ -218,11 +218,11 @@ priv fn a64l_objects(m: BirModule, defs: Vec<u32>, target: Arm64Target, syms: Ve
 
 /// Strong compare-exchange. Compare the zero-extended bits, not a
 /// sign-extended narrow integer; only an unequal value reports failure.
-priv fn arm_compare(mut a: Arm64Asm, n: u64) {
-    let retry = a64_label(mut a)
-    let mismatch = a64_label(mut a)
-    let done = a64_label(mut a)
-    let _ = a64_bind(mut a, retry)
+priv fn arm_compare(mut a: CodeBuffer, n: u64) {
+    let retry = a.label()
+    let mismatch = a.label()
+    let done = a.label()
+    let _ = a.bind(retry)
     a64_atomic(mut a, .LoadExclusive, n, .X9, .X11)
     cmp_reg(mut a, .X9, .X3)
     b_cond(mut a, .Ne, mismatch)
@@ -230,14 +230,14 @@ priv fn arm_compare(mut a: Arm64Asm, n: u64) {
     cbnz(mut a, .X10, retry)
     mov_imm64(mut a, .X3, 1)
     b(mut a, done)
-    let _ = a64_bind(mut a, mismatch)
+    let _ = a.bind(mismatch)
     a64_clrex(mut a)
     mov_imm64(mut a, .X3, 0)
-    let _ = a64_bind(mut a, done)
+    let _ = a.bind(done)
 }
-priv fn arm_rmw(mut a: Arm64Asm, op: AtomRmwOp, n: u64) {
-    let retry = a64_label(mut a)
-    let _ = a64_bind(mut a, retry)
+priv fn arm_rmw(mut a: CodeBuffer, op: AtomRmwOp, n: u64) {
+    let retry = a.label()
+    let _ = a.bind(retry)
     a64_atomic(mut a, .LoadExclusive, n, .X9, .X11)
     match op {
         .Xchg => mov_reg(mut a, .X3, .X2)

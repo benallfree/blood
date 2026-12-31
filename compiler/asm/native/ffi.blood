@@ -4,7 +4,7 @@ namespace compiler
 
 fn NativeCode.call_c(mut c: NativeCode, b: NativeBody, name: str) {
     if c.x86() {
-        if b.dev { c.call_sym("$X64_C_IMPORT$name") } else { call_sym(mut c.x, name.clone()) }
+        if b.dev { c.call_sym("$X64_C_IMPORT$name") } else { call_sym(mut c.code, name.clone()) }
     } else { c.call_sym(name.clone()) }
 }
 
@@ -131,13 +131,13 @@ fn NativeCode.c_arg(mut c: NativeCode, b: NativeBody, p: NativeSig, a: NativeArg
             if vararg {
                 if scalar is .F32 {
                     if c.x86() {
-                        x64_movq_xmm(mut c.x, .Xmm0, .Rax)
-                        begin_rr(mut c.x, .Rep, false, true, 0x5a, 0, 0)
-                        x64_movq_gpr(mut c.x, .Rax, .Xmm0)
+                        x64_movq_xmm(mut c.code, .Xmm0, .Rax)
+                        begin_rr(mut c.code, .Rep, false, true, 0x5a, 0, 0)
+                        x64_movq_gpr(mut c.code, .Rax, .Xmm0)
                     } else {
-                        a64_fmov_d_x(mut c.a, .D0, .X9)
-                        a64_fcvt_d_s(mut c.a, .D0, .D0)
-                        a64_fmov_x_d(mut c.a, .X9, .D0)
+                        a64_fmov_d_x(mut c.code, .D0, .X9)
+                        a64_fcvt_d_s(mut c.code, .D0, .D0)
+                        a64_fmov_x_d(mut c.code, .X9, .D0)
                     }
                 }
                 width = 8
@@ -257,7 +257,7 @@ priv fn NativeCode.c_result(mut c: NativeCode, b: NativeBody, dst: u32, s: Nativ
     let ty = b.ty(dst)
     if ret is .Int { scalar } && b.m.types[ty.to_u64()] is .Bool {
         let n = bit_width(scalar)
-        if !c.x86() && n < 64 { lsl_imm(mut c.a, .X9, .X0, 64 - n.to_u32()) }
+        if !c.x86() && n < 64 { lsl_imm(mut c.code, .X9, .X0, 64 - n.to_u32()) }
         else if c.x86() { c.mov(.A3, r); c.unsigned(.A3, n) }
         else { c.mov(.Acc, r) }
         let d: G = if c.x86() { .A3 } else { .Acc }
@@ -267,7 +267,7 @@ priv fn NativeCode.c_result(mut c: NativeCode, b: NativeBody, dst: u32, s: Nativ
         return
     }
     if ret is .TargetInt { kind, signed } { c.canon(r, c_target_int_scalar(c.on, kind, signed)) }
-    if s.vector { begin_mem(mut c.x, .Rep, false, true, 0x7f, 0, mem_operand(.Rbp, b.reg(dst))) }
+    if s.vector { begin_mem(mut c.code, .Rep, false, true, 0x7f, 0, mem_operand(.Rbp, b.reg(dst))) }
     else if ret is .Handle | .NullableCStr { c.pointer_result(b, dst, ret)? }
     else { c.result_lanes(b, dst, s, true) }
 }
@@ -281,7 +281,7 @@ fn NativeCode.c_errno(mut c: NativeCode, b: NativeBody, errno: u32, ret: CRet, f
     let at = b.reg(errno)
     let ok = c.label()
     let r = c.result()
-    if c.x86() { c.zero(.Fp, at, 4) } else { str_w(mut c.a, .Xzr, .X29, at) }
+    if c.x86() { c.zero(.Fp, at, 4) } else { str_w(mut c.code, .Xzr, .X29, at) }
     if bits < 64 { c.shl(r, (64 - bits).to_u32()) }
     c.zero_flags(r)
     c.branch(.Ge, ok)
@@ -297,26 +297,26 @@ priv fn NativeCode.c_invoke(mut c: NativeCode, b: NativeBody, dst: u32, p: Nativ
     if c.x86() {
         for a in p.args {
             if a.shape.vector && a.memory is .None && a.lanes[0] is .Fp(i) {
-                begin_mem(mut c.x, .Rep, false, true, 0x6f, i.to_u8(), mem_operand(.Rsp, p.area().to_i32() + a.scratch))
+                begin_mem(mut c.code, .Rep, false, true, 0x6f, i.to_u8(), mem_operand(.Rsp, p.area().to_i32() + a.scratch))
             }
         }
         if sig.variadic_from is .Some { c.imm(.Acc, p.fp) }
     }
     if sig.kind is .Indirect {
         c.ld(.Ptr, .Sp, p.area().to_i32())
-        if c.x86() { call_r(mut c.x, .R11) } else { blr(mut c.a, .X11) }
-    } else if !c.x86() && b.dev { bl_sym(mut c.a, "${ARM64_C_IMPORT}_${sig.symbol}") }
+        if c.x86() { call_r(mut c.code, .R11) } else { blr(mut c.code, .X11) }
+    } else if !c.x86() && b.dev { bl_sym(mut c.code, "${ARM64_C_IMPORT}_${sig.symbol}") }
     else { c.call_c(b, sig.symbol) }
 }
 fn NativeCode.ccall(mut c: NativeCode, b: NativeBody, dst: u32, errno: Option<u32>, sig: CSignature, args: Vec<BirCallArg>) fails { NativeGap } {
     if sig.callbacks.len() != 0 || sig.ctx_params.len() != 0 || (sig.target_mask & (1u8 << target_profile(c.on).os_tag())) == 0 { fail NativeGap.Call(.UnavailableCTargetOrCallback) }
     if errno is .Some && (!c_ret_supports_errno(sig.ret) || sig.kind is .Address) { fail NativeGap.Call(.NonIntegerCErrno) }
     if sig.kind is .Address {
-        if c.x86() { x64_mov_got(mut c.x, .Rax, if b.dev { "$X64_C_IMPORT${sig.symbol}" } else { sig.symbol.clone() }) }
+        if c.x86() { x64_mov_got(mut c.code, .Rax, if b.dev { "$X64_C_IMPORT${sig.symbol}" } else { sig.symbol.clone() }) }
         else if !b.dev {
             let name = if c.on is .Aarch64MacOs { "_${sig.symbol}" } else { sig.symbol.clone() }
-            adrp_sym(mut c.a, .X9, name.clone())
-            add_pageoff_sym(mut c.a, .X9, .X9, name)
+            adrp_sym(mut c.code, .X9, name.clone())
+            add_pageoff_sym(mut c.code, .X9, .X9, name)
         } else { fail NativeGap.Call(.ImportedCAddress) }
         c.put(b, dst, .Acc)?
         return
