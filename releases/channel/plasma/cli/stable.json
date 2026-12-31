@@ -1,0 +1,12 @@
+{
+  "release": {
+    "version": "0.0.26-plasma.1",
+    "notes_url": "https://github.com/bloodhq/plasma/releases/tag/v0.0.26-plasma.1",
+    "targets": {
+      "macos-arm64": { "sha256": "a1ac2aa7256d114a42736423ca4217e4031bb4a1073b54b456b4f00c7e4e76e3" },
+      "linux-x64": { "sha256": "2e8b58fb0ddaa9f1204c0135263fdaf27dff2c51580992cfc8f9430b88dd0199" },
+      "linux-arm64": { "sha256": "d3532bff22d56809f6da634f5f6ab9095452ef217f434d69786ab2cb2b0f5710" },
+      "windows-x64": { "sha256": "9092eda971f25258eb756dcfd3ab6ec51973991ceda53c767970c725b61a4ab7" }
+    }
+  }
+}
