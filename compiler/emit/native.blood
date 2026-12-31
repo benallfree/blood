@@ -827,32 +827,6 @@ priv fn native_obj_key(cc: CcIdentity, target_flag: str, flags: Vec<str>, src: [
 /// cache reader tells a C object from a `.ll` one by its name alone.
 pub fn native_obj_path(objs_dir: str, key: blood.Hash) -> str { "$objs_dir/c${key.hex()}.o" }
 
-/// Target library filename dialect for `native_lib_cands`.
-@derive(Copy)
-priv enum NativeLibOs { Apple, Windows, Elf }
-
-/// Candidate filenames a linker searches for `-l<name>`.
-priv fn native_lib_cands(l: str, os: NativeLibOs) -> Vec<str> {
-    if l.starts_with(":") {
-        return if l.len > 1 { [l[1u64..l.len].clone()] } else { [] }
-    }
-    match os {
-        NativeLibOs.Apple => {
-            let ext = compiler.target_profile(compiler.LlvmTarget.Aarch64MacOs).dylib_ext()
-            ["lib$l$ext", "lib$l.tbd", "lib$l.so", "lib$l.a"]
-        }
-        NativeLibOs.Windows => if blood.drive_core.ascii_ends_with_ignore_case(l, ".lib") {
-            [l.clone()]
-        } else {
-            ["$l.lib", "lib$l.lib", "lib$l.a"]
-        }
-        NativeLibOs.Elf => {
-            let ext = compiler.target_profile(compiler.LlvmTarget.X86_64Linux).dylib_ext()
-            ["lib$l$ext", "lib$l.a"]
-        }
-    }
-}
-
 /// Last Apple sysroot named by driver or linker flags in `list`.
 priv fn np_last_link_sysroot_in(list: Vec<str>) -> Option<str> {
     blood.drive_core.cc_flags_last_apple_sysroot(list)

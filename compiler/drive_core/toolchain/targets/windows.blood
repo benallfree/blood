@@ -13,7 +13,7 @@ pub fn windows_toolchain() -> Toolchain {
     Toolchain {
         c_flags: windows_c_flags, ms_extensions: true, build_tools: true,
         platform_args: windows_platform_args, image_args: windows_image_args, kind_args: windows_kind_args,
-        alias_args: windows_alias_args, system_libs: windows_system_libs,
+        alias_args: windows_alias_args, system_libs: windows_system_libs, library_files: windows_library_files,
         lto: LtoLinker {
             reads_bitcode: always_reads_bitcode, level: windows_lto_level, cache_dir: windows_lto_cache_dir,
             cache_policy: windows_lto_cache_policy, jobs: windows_lto_jobs, cpu: windows_lto_cpu,
@@ -122,4 +122,10 @@ priv fn windows_direct_command(link: PreparedLink, paths: DirectLinkPaths) -> Op
         let .Some(argv) = link_win_lld_argv(link.plan, link.inputs, paths.rsp, paths.link_out, tc.lib_paths) else { return .None }
         .Some((link_cc_command(tc.lld_link, argv, false), false))
     }
+}
+
+/// `lld-link` adds `.lib` to a name without it, and never puts `lib` in front.
+priv fn windows_library_files(name: str) -> Vec<str> {
+    if name.starts_with(":") { return if name.len() > 1 { [name[1..name.len()].clone()] } else { [] } }
+    if ascii_ends_with_ignore_case(name, ".lib") { [name.clone()] } else { ["$name.lib"] }
 }

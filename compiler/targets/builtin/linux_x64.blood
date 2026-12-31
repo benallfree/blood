@@ -59,9 +59,8 @@ priv fn linux_x64_dev_environment() -> Vec<str> {
 pub fn linux_x64_dev_images() -> blood.emit.DevImages {
     blood.emit.DevImages {
         os: .Linux, arch: .X86_64, tests_by_default: false, resident: true, links_packages: false,
-        pins_linker: true, shared_runtime: true,
+        pins_linker: true, shared_runtime: true, data_references: true,
         folder: "dev-x64", runtime_folder: "dev-x64/provider",
-        name_domain: blood.emit.DEV_X64_NAME_DOMAIN, request_domain: blood.emit.DEV_X64_REQUEST_DOMAIN,
         environment: linux_x64_dev_environment, tools_link: "",
     }
 }

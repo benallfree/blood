@@ -199,7 +199,7 @@ test "projects Linux, macOS, Windows and WebAssembly x64 and arm64 targets from 
         assert t == MACOS_X64
         assert t.arch() == compiler.TargetArch.X86_64 && t.system().os == compiler.TargetOsKind.MacOs
         assert t.obj_format() == compiler.ObjFormat.MachO && t.spec.env() == compiler.ParsedEnv.Darwin
-        assert t.profile().dylib_ext() == ".dylib" && t.profile().exe_ext() == ""
+        assert t.profile().obj_format.files().library_ext == ".dylib" && t.profile().exe_ext() == ""
         assert t.triple() == "x86_64-apple-darwin"
     }
     for spell in ["macos-arm64", "aarch64-apple-darwin", "arm64-apple-darwin", "arm64-apple-darwin27.0.0", "arm64-apple-macosx15.0", "aarch64-apple-macos"] {
@@ -207,7 +207,7 @@ test "projects Linux, macOS, Windows and WebAssembly x64 and arm64 targets from 
         assert t == MACOS_ARM64
         assert t.arch() == compiler.TargetArch.Aarch64 && t.system().os == compiler.TargetOsKind.MacOs
         assert t.obj_format() == compiler.ObjFormat.MachO && t.spec.env() == compiler.ParsedEnv.Darwin
-        assert t.profile().dylib_ext() == ".dylib" && t.profile().exe_ext() == ""
+        assert t.profile().obj_format.files().library_ext == ".dylib" && t.profile().exe_ext() == ""
         assert t.triple() == "aarch64-apple-darwin"
     }
 
@@ -217,7 +217,7 @@ test "projects Linux, macOS, Windows and WebAssembly x64 and arm64 targets from 
         assert t == WINDOWS_X64
         assert t.arch() == compiler.TargetArch.X86_64 && t.system().os == compiler.TargetOsKind.Windows
         assert t.obj_format() == compiler.ObjFormat.Coff && t.spec.env() == compiler.ParsedEnv.Msvc
-        assert t.profile().exe_ext() == ".exe" && t.profile().dylib_ext() == ".dll"
+        assert t.profile().exe_ext() == ".exe" && t.profile().obj_format.files().library_ext == ".dll"
         assert t.triple() == "x86_64-pc-windows-msvc"
     }
     for spell in ["windows-arm64", "aarch64-pc-windows-msvc", "arm64-pc-windows-msvc", "aarch64-windows-msvc", "arm64-windows-msvc", "aarch64-unknown-windows-msvc"] {
@@ -225,7 +225,7 @@ test "projects Linux, macOS, Windows and WebAssembly x64 and arm64 targets from 
         assert t == WINDOWS_ARM64
         assert t.arch() == compiler.TargetArch.Aarch64 && t.system().os == compiler.TargetOsKind.Windows
         assert t.obj_format() == compiler.ObjFormat.Coff && t.spec.env() == compiler.ParsedEnv.Msvc
-        assert t.profile().exe_ext() == ".exe" && t.profile().dylib_ext() == ".dll"
+        assert t.profile().exe_ext() == ".exe" && t.profile().obj_format.files().library_ext == ".dll"
         assert t.triple() == "aarch64-pc-windows-msvc"
     }
 

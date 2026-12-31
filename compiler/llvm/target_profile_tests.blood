@@ -51,7 +51,7 @@ test "all 25 TARGET_PROFILES rows agree on lookup, triple parsing, CAbi, ObjForm
     assert mx.c_narrow_int_ext == CNarrowIntExt.SignZeroExt && mx.c_bool_ext == CBoolExt.ZeroExt
     assert ma.obj_format == ObjFormat.MachO && mx.obj_format == ObjFormat.MachO
     assert target_errno_fn(ma.target) == "__error"
-    assert !ma.uses_comdat() && ma.exe_ext() == "" && ma.dylib_ext() == ".dylib" && ma.test_bin_ext() == ".bin"
+    assert !ma.uses_comdat() && ma.exe_ext() == "" && ma.obj_format.files().library_ext == ".dylib" && ma.test_bin_ext() == ".bin"
     assert ma.os_tag() == 1u8 && ma.blame_section_name() == "__TEXT,__blood_blame"
 
     // Linux x64 & ARM64 (SysV64 uses signext/zeroext; standard Linux AAPCS64 uses neither)
@@ -62,7 +62,7 @@ test "all 25 TARGET_PROFILES rows agree on lookup, triple parsing, CAbi, ObjForm
     assert la.c_narrow_int_ext == CNarrowIntExt.None && la.c_bool_ext == CBoolExt.None
     assert lx.obj_format == ObjFormat.Elf && la.obj_format == ObjFormat.Elf
     assert target_errno_fn(lx.target) == "__errno_location"
-    assert lx.uses_comdat() && lx.exe_ext() == "" && lx.dylib_ext() == ".so" && lx.test_bin_ext() == ".bin"
+    assert lx.uses_comdat() && lx.exe_ext() == "" && lx.obj_format.files().library_ext == ".so" && lx.test_bin_ext() == ".bin"
     assert lx.os_tag() == 0u8 && lx.blame_section_name() == ".blood_blame"
 
     // Windows x64 & ARM64 (Win64 uses zeroext only on _Bool; ARM64 Windows uses standard AAPCS64)
@@ -73,7 +73,7 @@ test "all 25 TARGET_PROFILES rows agree on lookup, triple parsing, CAbi, ObjForm
     assert wa.c_narrow_int_ext == CNarrowIntExt.None && wa.c_bool_ext == CBoolExt.None
     assert wx.obj_format == ObjFormat.Coff && wa.obj_format == ObjFormat.Coff
     assert target_errno_fn(wx.target) == "_errno"
-    assert wx.uses_comdat() && wx.exe_ext() == ".exe" && wx.dylib_ext() == ".dll" && wx.test_bin_ext() == ".exe"
+    assert wx.uses_comdat() && wx.exe_ext() == ".exe" && wx.obj_format.files().library_ext == ".dll" && wx.test_bin_ext() == ".exe"
     assert wx.os_tag() == 2u8 && wa.os_tag() == 2u8
     assert wx.blame_section == BlameSection.Omitted && wx.blame_section_name() == ""
     assert wa.blame_section == BlameSection.Omitted && wa.blame_section_name() == ""
@@ -90,7 +90,7 @@ test "all 25 TARGET_PROFILES rows agree on lookup, triple parsing, CAbi, ObjForm
     assert target_errno_fn(ww.target) == "__errno_location"
     assert wu.blame_section == BlameSection.Omitted && wu.blame_section_name() == ""
     assert ww.blame_section == BlameSection.DotBloodBlame && ww.blame_section_name() == ".blood_blame"
-    assert wu.exe_ext() == ".wasm" && wu.dylib_ext() == ".wasm" && wu.test_bin_ext() == ".wasm"
+    assert wu.exe_ext() == ".wasm" && wu.obj_format.files().library_ext == ".wasm" && wu.test_bin_ext() == ".wasm"
     assert wu.os_tag() == 3u8 && ww.os_tag() == 3u8
     assert target_system(wu.target).freestanding && !target_system(ww.target).freestanding
 
@@ -100,7 +100,7 @@ test "all 25 TARGET_PROFILES rows agree on lookup, triple parsing, CAbi, ObjForm
     assert an.c_abi == CAbi.Aapcs64 && an.c_narrow_int_ext == CNarrowIntExt.None && an.c_bool_ext == CBoolExt.None
     assert an.obj_format == ObjFormat.Elf && an.uses_comdat() && an.endian == Endian.Little
     assert target_errno_fn(an.target) == "__errno"
-    assert an.exe_ext() == "" && an.dylib_ext() == ".so" && an.test_bin_ext() == ".bin"
+    assert an.exe_ext() == "" && an.obj_format.files().library_ext == ".so" && an.test_bin_ext() == ".bin"
     assert an.os_tag() == 0u8 && !an.is_darwin() && !an.is_apple_app() && !an.is_apple_arm64()
     assert !an.is_windows() && !(an.obj_format is .Wasm) && target_is_arm64(LlvmTarget.Aarch64Android)
     assert an.blame_section == BlameSection.DotBloodBlame && an.blame_section_name() == ".blood_blame"

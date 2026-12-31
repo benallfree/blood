@@ -111,6 +111,9 @@ pub fn Hash.from_hex(text: str) -> Hash fails { std.Malformed } {
 /// BLAKE3 in derive-key mode under `domain`, as a digest: the one keyed hash every stage calls.
 pub fn digest(domain: str, bytes: [u8]) -> Hash { hash_from_bytes(std.hash.blake3_derive_key(domain, bytes)) }
 
+/// Names a saved development image after the program or the tests in it (`compiler/emit/dev/index.blood`).
+pub const DEV_STREAM_DOMAIN: str = "blood.dev.stream.v1"
+
 /// Digest order is lexicographic on canonical bytes, not numeric on little-endian words.
 pub fn hash_before(a: Hash, b: Hash) -> bool {
     if a.a != b.a { a.a.swap_bytes() < b.a.swap_bytes() }

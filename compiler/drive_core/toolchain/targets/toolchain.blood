@@ -216,6 +216,8 @@ pub struct Toolchain {
     pub alias_args: fn(str, str) -> Vec<str>,
     /// The system libraries that go after the package's own.
     pub system_libs: fn(LinkInputs) -> Vec<str>,
+    /// The file names that the linker looks for when it gets the name of a library, in order.
+    pub library_files: fn(str) -> Vec<str>,
     /// C functions that a library keeps when the program defines them, because the system calls them.
     pub library_entry_points: fn() -> Vec<str>,
     pub lto: LtoLinker,
@@ -299,7 +301,7 @@ pub fn plain_toolchain(linker: LinkerFamily) -> Toolchain {
         own_linker: .None, link_driver: same_link_driver, sdk_lld: .None,
         links_directly: no_direct_link, tls_descriptors: no_tls_descriptors, mold: false,
         platform_args: no_platform_args, image_args: no_image_args, kind_args: no_kind_args,
-        alias_args: no_alias_args, system_libs: no_system_libs, library_entry_points: no_entry_points,
+        alias_args: no_alias_args, system_libs: no_system_libs, library_files: elf_library_files, library_entry_points: no_entry_points,
         lto: no_lto_linker(), split_cold_args: no_split_cold_args, clang_runtime: true,
         shared_sanitizer: false, keeps_relocations: false, loader_packs_relocations: .None,
         refuse: refuse_token_rpath, prepare: prepare_plain, script: no_script, stage_out: stage_beside_scratch,

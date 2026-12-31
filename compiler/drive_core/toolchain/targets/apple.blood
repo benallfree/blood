@@ -17,11 +17,18 @@ pub fn apple_toolchain() -> Toolchain {
             limit: apple_archive_limit, refuse: apple_archive_refuse, write: apple_archive_write,
             objects_command: apple_archive_objects_command,
         }),
-        companion_paths: apple_companion_paths, dsym: true, link_proof: true,
+        companion_paths: apple_companion_paths, library_files: apple_library_files, dsym: true, link_proof: true,
         address_significance: false, hides_c_symbols: true, line_tables: true, std_comp_dir: ".",
         refuse_kind: apple_refuse_kind, profiles_asm: true,
         ..plain_toolchain(.AppleLd)
     }
+}
+
+/// `ld` has no `:name` form, and it looks for a name that ends with `.o` as it is. Both get no files, so
+/// that the link proof gives up.
+priv fn apple_library_files(name: str) -> Vec<str> {
+    if name.starts_with(":") || name.ends_with(".o") { return [] }
+    ["lib$name${compiler.MACHO_FILES.library_ext}", "lib$name.tbd", "lib$name.so", "lib$name.a"]
 }
 
 priv fn apple_refuse_kind(target: Target, kind: LinkKind, shown: str) -> Option<str> {

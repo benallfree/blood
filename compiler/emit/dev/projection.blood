@@ -446,6 +446,7 @@ priv fn dev_lower_input_with(move raw_uin: compiler.UnitInput, owner: str, proce
     if uin.function.uses_arena { uses += 1 }
     if emit_arena_pre_adopt(uin.function) { uses += 2 }
     if process { uses += 4 }
+    let data_references = dev_images_for(uin.target) is .Some(images) && images.data_references
     let sites = dev_sites(owner, uin.source)
     let rows: Vec<compiler.EmitRow> = []
     let (img, inlined_syms) = try {
@@ -454,8 +455,10 @@ priv fn dev_lower_input_with(move raw_uin: compiler.UnitInput, owner: str, proce
         compiler.BodyGap { reason } => fail EmitFault.BodyGap { item: owner.clone(), reason }
         gap => return .Err(gap)
     }
-    for r in img.relocs {
-        if !(img.target is .X86_64) && !(r.kind is .Branch26 || r.kind is .Jump26) { return .Err(DevGap { reason: "data relocation" }) }
+    if !data_references {
+        for r in img.relocs {
+            if !(r.kind is .Branch26 || r.kind is .Jump26) { return .Err(DevGap { reason: "data relocation" }) }
+        }
     }
     if rows.len() != 0 {
         let assembly = compiler.ShardAssembly {}

@@ -792,8 +792,10 @@ pub fn dev_type_glue(input: UnitInput, m: BirModule, mut tags_by_ty: Map<u32, st
     if ops.len() > 0 {
         let strings = static_strings()
         scan_unit_ops(m, mut memo, input.function, ops, mut strings, mut cl)?
+        // A closure without captures can be a jump to its function, where the machine writes one.
+        let jumps = target_machine(target) is .Some(machine) && machine.symbols.jump_stub is .Some(_)
         for (code, env) in cl.closures {
-            if target is .Aarch64MacOs {
+            if jumps {
                 let body = m.functions[fn_row_or_gap(memo.abi.functions, code)?].function
                 if env.caps.len() == 0 && !checks_requires(body) {
                     thunks.insert(code, .Tail("${prefix}${sym_ident(memo_fn_symbol(m, memo, code)?)}"))

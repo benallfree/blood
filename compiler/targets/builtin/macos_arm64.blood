@@ -55,9 +55,8 @@ priv fn macos_arm64_dev_environment() -> Vec<str> {
 pub fn macos_arm64_dev_images() -> blood.emit.DevImages {
     blood.emit.DevImages {
         os: .MacOs, arch: .Aarch64, tests_by_default: true, resident: false, links_packages: true,
-        pins_linker: false, shared_runtime: false,
+        pins_linker: false, shared_runtime: false, data_references: false,
         folder: "dev-arm64", runtime_folder: "dev-provider",
-        name_domain: blood.emit.DEV_ARM64_NAME_DOMAIN, request_domain: blood.emit.DEV_INDEX_SCHEMA,
         environment: macos_arm64_dev_environment, tools_link: "/var/db/xcode_select_link",
     }
 }

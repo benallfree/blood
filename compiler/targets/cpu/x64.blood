@@ -10,10 +10,10 @@ pub const CPU_X64: TargetCpu = TargetCpu {
 pub fn x64_tools() -> CpuTools {
     CpuTools {
         name: "x64", llvm_backend: "X86", llvm_backend_bit: 1u32, host: .Some(.X86_64),
-        elf_machine: .Some(binfmt.EM_X86_64), pe_machine: .Some("X64"),
+        elf_machine: .Some(binfmt.EM_X86_64), macho_cpu: .Some(binfmt.CPU_TYPE_X86_64), pe_machine: .Some("X64"),
         windows_build_tools: .Some(blood.drive_core.windows_x64_build_tools),
         is_other_elf: x64_is_other_elf, mca_cpu: x64_mca_cpu, hash_comments: true,
-        rosetta: true, ms_asm_blocks: true,
+        rosetta: true, ms_asm_blocks: true, splits_functions: true, musl_tls_descriptors: true,
     }
 }
 

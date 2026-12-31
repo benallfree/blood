@@ -37,7 +37,7 @@ priv fn glibc_library_hint(stderr: str, target: Target, os: std.os.Os, host_arch
 /// glibc's targets keep the default dialect: on an older glibc the TLSDESC resolver can clobber live
 /// vector registers on a thread's first access (glibc bug 31372), and the build host can't tell which
 /// glibc will load the library.
-priv fn musl_tls_descriptors(arch: compiler.TargetArch) -> bool { arch is .X86_64 }
+priv fn musl_tls_descriptors(arch: compiler.TargetArch) -> bool { arch.tools().musl_tls_descriptors }
 
 /// musl's folders come first on the command line, and the host's dynamic start files don't fit it.
 priv fn musl_prepare(start: LinkStart) -> Result<PreparedLink, LinkStop> {

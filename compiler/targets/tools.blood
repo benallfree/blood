@@ -15,6 +15,8 @@ pub struct CpuTools {
     pub host: Option<std.os.CpuArch>
     /// The CPU's number in an ELF file, for a CPU that Blood builds Linux programs for.
     pub elf_machine: Option<u16>
+    /// The CPU's number in a Mach-O file, for a CPU that Apple uses.
+    pub macho_cpu: Option<u32>
     /// Microsoft's name for the CPU, as `/MACHINE:` takes it.
     pub pe_machine: Option<str>
     /// What a Windows computer needs to build for the CPU.
@@ -30,14 +32,18 @@ pub struct CpuTools {
     pub rosetta: bool
     /// Whether clang takes Microsoft's `__asm` blocks for the CPU.
     pub ms_asm_blocks: bool
+    /// Whether LLVM can move the cold parts of the CPU's functions away from the hot ones.
+    pub splits_functions: bool
+    /// Whether a shared library for the CPU can use TLS descriptors with musl.
+    pub musl_tls_descriptors: bool
 }
 
 /// The tools of a CPU that no computer running Blood has.
 pub fn embedded_cpu_tools(move name: str, move llvm_backend: str, llvm_backend_bit: u32) -> CpuTools {
     CpuTools {
-        name, llvm_backend, llvm_backend_bit, host: .None, elf_machine: .None, pe_machine: .None,
+        name, llvm_backend, llvm_backend_bit, host: .None, elf_machine: .None, macho_cpu: .None, pe_machine: .None,
         windows_build_tools: .None, is_other_elf: never_other_elf, mca_cpu: generic_mca_cpu, hash_comments: true,
-        rosetta: false, ms_asm_blocks: false,
+        rosetta: false, ms_asm_blocks: false, splits_functions: false, musl_tls_descriptors: false,
     }
 }
 

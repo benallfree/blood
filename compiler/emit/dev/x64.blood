@@ -2027,7 +2027,7 @@ priv fn x64_provision(move req: DevCold, entries: Map<str, blood.dev.Entry>, glu
     let boundary = blood.dev_x64.boundary_ir(names, compiler.sorted_text(exports.items_view()))?
     let runtime = try { compiler.dev_program_rt_ir(req.source.rt)? }
         catch { compiler.BodyGap { reason } => fail blood.dev.Fallback { reason } }
-    let bridges = try { blood.dev.dev_helper_ir(req.source.bridges)? }
+    let bridges = try { blood.dev.dev_helper_ir(req.source.bridges, .X86_64Linux)? }
         catch { e => fail blood.dev.Fallback { reason: blood.dev.fault_text(e) } }
     let modules = req.source.helpers
     modules.push(runtime)

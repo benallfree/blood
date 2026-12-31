@@ -4,11 +4,7 @@
 namespace blood.emit;
 
 /// The format of a saved index and its receipt.
-pub const DEV_INDEX_SCHEMA: str = "b2.arm64.image.v10"
-/// The names that each CPU's [[DevImages]] has in the cache.
-pub const DEV_ARM64_NAME_DOMAIN: str = "b2.arm64.stream.v1"
-pub const DEV_X64_NAME_DOMAIN: str = "b2.x64.stream.v1"
-pub const DEV_X64_REQUEST_DOMAIN: str = "b2.x64.image.v1"
+priv const DEV_INDEX_SCHEMA: str = "b2.arm64.image.v10"
 /// The development image's own digest domain for its static link table
 /// (`.meta` file), so the dev stream shares no identity with V1 link receipts.
 pub const DEV_STATIC_DOMAIN: str = "b2.dev.static.v1"
@@ -211,7 +207,7 @@ priv fn dev_stream_for<R: bind.Pack, S: bind.Pack>(roots: R, purpose: blood.driv
     let out = if testing { output.clone() } else { dev_canonical_output_path(output) ?? return .None }
     let slot = blood.codec.pack(cd_purpose_digest(purpose))
     if testing { bind.Pack.pack(roots, mut slot.items) } else { bind.Pack.pack(out, mut slot.items) }
-    let key = blood.digest(images.name_domain, slot.view_of())
+    let key = blood.digest(blood.DEV_STREAM_DOMAIN, slot.view_of())
     let base = "$dir/${key.hex()}"
     let path = if testing { "$base.bin" } else { out }
     let req = blood.codec.pack(key)
@@ -255,7 +251,7 @@ priv fn dev_stream_for<R: bind.Pack, S: bind.Pack>(roots: R, purpose: blood.driv
         let selected: Option<ToolGeneration> = try { .Some(tool_generation(std.os.lstat(images.tools_link)?)) } catch { std.os.Errno { .. } => Option<ToolGeneration>.None }
         bind.Pack.pack(selected, mut req.items)
     }
-    .Some(DevStream { base, testing, path, request: blood.digest(images.request_domain, req.view_of()), standalone, no_cc_layer1 })
+    .Some(DevStream { base, testing, path, request: blood.digest(DEV_INDEX_SCHEMA, req.view_of()), standalone, no_cc_layer1 })
 }
 
 /// Opens `${stream.base}.lock` through `blood.host.StageDir` (regular file,

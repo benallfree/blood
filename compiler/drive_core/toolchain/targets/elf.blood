@@ -33,7 +33,13 @@ priv fn elf_lto_jobs(jobs: u64) -> Vec<str> { ["-Xlinker", "--thinlto-jobs=$jobs
 
 /// See [[link_pgo_layout_args_for]] for why these are the only layout flags.
 priv fn elf_split_cold_args(arch: compiler.TargetArch) -> Vec<str> {
-    if arch is .X86_64 { ["-Wl,-mllvm,-split-machine-functions"] } else { [] }
+    if arch.tools().splits_functions { ["-Wl,-mllvm,-split-machine-functions"] } else { [] }
+}
+
+/// The files that GNU `ld` and `ld.lld` look for when they get `-l` with `name`.
+pub fn elf_library_files(name: str) -> Vec<str> {
+    if name.starts_with(":") { return if name.len() > 1 { [name[1..name.len()].clone()] } else { [] } }
+    ["lib$name${compiler.ELF_FILES.library_ext}", "lib$name.a"]
 }
 
 priv fn elf_alias_args(old: str, new: str) -> Vec<str> { ["-Wl,--defsym=${new}=${old}"] }

@@ -1040,10 +1040,13 @@ test "native_parse_depfile preserves Windows drive letters in targets and prereq
 }
 
 test "native_lib_cands and prove_native_inputs discover Windows .lib archives" {
-    assert nn_eq(native_lib_cands("foo", NativeLibOs.Windows), ["foo.lib", "libfoo.lib", "libfoo.a"])
-    assert nn_eq(native_lib_cands(":exact.lib", NativeLibOs.Windows), ["exact.lib"])
-    assert nn_eq(native_lib_cands("foo", .Apple), ["libfoo.dylib", "libfoo.tbd", "libfoo.so", "libfoo.a"])
-    assert nn_eq(native_lib_cands("foo", NativeLibOs.Elf), ["libfoo.so", "libfoo.a"])
+    let windows = blood.drive_core.Target.parse("x86_64-pc-windows-msvc")?
+    assert nn_eq(native_lib_cands(windows, "foo"), ["foo.lib"])
+    assert nn_eq(native_lib_cands(windows, ":exact.lib"), ["exact.lib"])
+    let mac = blood.drive_core.Target.parse("arm64-apple-darwin")?
+    assert nn_eq(native_lib_cands(mac, "foo"), ["libfoo.dylib", "libfoo.tbd", "libfoo.so", "libfoo.a"])
+    let linux = blood.drive_core.Target.parse("x86_64-unknown-linux-gnu")?
+    assert nn_eq(native_lib_cands(linux, "foo"), ["libfoo.so", "libfoo.a"])
     provide { std.os.Libc } {
         let disk = blood.drive_core.mem_files()
         blood.drive_core.disk_replace(mut disk, "/wlib/foo.lib", lpt_valid_ar_for("x86_64-pc-windows-msvc", "winlib-v1"))?

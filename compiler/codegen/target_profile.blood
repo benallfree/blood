@@ -337,9 +337,6 @@ pub fn TargetProfile.triple(p: TargetProfile) -> str { target_definition(p.targe
 /// The default executable suffix (`".exe"`, `".wasm"`, `".elf"`, or `""`).
 pub fn TargetProfile.exe_ext(p: TargetProfile) -> str { p.obj_format.files().program_ext }
 
-/// The default shared library suffix (`".dylib"`, `".so"`, `".dll"`, or `".wasm"`).
-pub fn TargetProfile.dylib_ext(p: TargetProfile) -> str { p.obj_format.files().library_ext }
-
 /// The test runner binary suffix (`".exe"`, `".wasm"`, or `".bin"`).
 pub fn TargetProfile.test_bin_ext(p: TargetProfile) -> str { p.obj_format.files().test_ext }
 

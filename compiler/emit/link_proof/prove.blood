@@ -30,9 +30,15 @@ priv struct LpPreflight {
     priv raw_cc: str
     priv tcc: CcIdentity
     priv linker: blood.drive_core.LinkerFamily
-    priv lib_os: NativeLibOs
     priv ins: blood.drive_core.LinkInputs
     priv env_lib_dirs: Vec<str>
+}
+
+/// The file names that the target's linker looks for when it gets `-l` with `name`.
+priv fn lp_lib_cands(pf: LpPreflight, name: str) -> Vec<str> { native_lib_cands(pf.parsed_target, name) }
+priv fn native_lib_cands(target: blood.drive_core.Target, name: str) -> Vec<str> {
+    let library_files = target.toolchain().library_files
+    library_files(name).clone()
 }
 
 priv struct LpToolchain { priv resolved_cc_hash: Option<blood.Hash> = .None, priv win_tc_lib_dirs: Vec<str> = [] }
@@ -193,11 +199,6 @@ priv fn lp_preflight(
     }
     if !(linker is .AppleLd) && eff_spec.inputs.frameworks.len() > 0 { return .None }
     if !(linker is .LldLink) && eff_spec.inputs.win_res is .Some { return .None }
-    let lib_os: NativeLibOs = match linker {
-        .AppleLd => .Apple
-        .LldLink => .Windows
-        .Elf | .WasmLd | .ScriptedElf => .Elf
-    }
 
     let nplan_opt: Option<NativePlan> = if eff_spec.c_sources.len() > 0 {
         // Only flags the shared `c_flags` allowlist admits earn a proof: one list decides what a
@@ -216,7 +217,7 @@ priv fn lp_preflight(
 
     let pf = LpPreflight {
         spec_digest, parsed_target, eff_target, eff_cc, raw_cc, tcc,
-        linker, lib_os, ins, env_lib_dirs,
+        linker, ins, env_lib_dirs,
     }
     .Some((pf, nplan_opt))
 }
@@ -752,13 +753,13 @@ priv fn lp_hash_libraries(
 ) -> bool needs { std.os.Libc } {
     for l in pf.ins.libs {
         match blood.drive_core.link_optional_lib_name(l) {
-            .Some(opt_name) => if !lp_search_chain(pf, "opt", opt_name, ldirs, lp_lib_cands(opt_name, pf.lib_os), true, mut disk, mut ist, mut m) { return false }
-            .None => if !lp_search_chain(pf, "l", l, ldirs, lp_lib_cands(l, pf.lib_os), false, mut disk, mut ist, mut m) { return false }
+            .Some(opt_name) => if !lp_search_chain(pf, "opt", opt_name, ldirs, lp_lib_cands(pf, opt_name), true, mut disk, mut ist, mut m) { return false }
+            .None => if !lp_search_chain(pf, "l", l, ldirs, lp_lib_cands(pf, l), false, mut disk, mut ist, mut m) { return false }
         }
     }
     for xl in extra_ld_libs {
         let _ = ist.dep_seen.insert(xl.clone())
-        if !lp_search_chain(pf, "ldl", xl, ldirs, lp_lib_cands(xl, pf.lib_os), false, mut disk, mut ist, mut m) {
+        if !lp_search_chain(pf, "ldl", xl, ldirs, lp_lib_cands(pf, xl), false, mut disk, mut ist, mut m) {
             return false
         }
     }
@@ -768,7 +769,7 @@ priv fn lp_hash_libraries(
         if dl_idx >= 256 { return false }
         let dl = ist.deplibs[dl_idx].clone()
         dl_idx += 1
-        if !lp_search_chain(pf, "dl", dl, ldirs, lp_lib_cands(dl, NativeLibOs.Elf), false, mut disk, mut ist, mut m) {
+        if !lp_search_chain(pf, "dl", dl, ldirs, lp_lib_cands(pf, dl), false, mut disk, mut ist, mut m) {
             return false
         }
     }
@@ -799,7 +800,7 @@ priv fn lp_hash_win_crt_libs(
         let crt_stem = ist.win_crt_libs[wc_idx].clone()
         wc_idx += 1
         if explicit_win_stems.contains(crt_stem) { continue }
-        let crt_cands = lp_lib_cands(crt_stem, NativeLibOs.Windows)
+        let crt_cands = lp_lib_cands(pf, crt_stem)
         for ud in user_ldirs {
             for rel in crt_cands {
                 let cand = "$ud/$rel"
@@ -894,7 +895,7 @@ priv fn lp_hash_posix_implicit_libs(
     let style: blood.drive_core.PathStyle = if disk.is_system() { blood.drive_core.host_path_style() } else { .Posix }
     for stem in stems {
         if explicit.contains_str(stem) { continue }
-        let cands = lp_lib_cands(stem, pf.lib_os)
+        let cands = lp_lib_cands(pf, stem)
         for ud in user_ldirs {
             for rel in cands {
                 let cand = lp_join_search_cand(ud, rel, style)

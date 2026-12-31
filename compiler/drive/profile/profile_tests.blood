@@ -347,11 +347,11 @@ test "profile: objdump discovery parser and SIMD hazard scan detect AVX2, short 
     assert blood.drive_core.host_tool_major("llvm-objdump", "llvm-objdump") is Option.None
     assert blood.drive_core.host_tool_major("llvm-objdump-dev", "llvm-objdump") is Option.None
     let dis = "0000000000001000 <blood$$csv.scan$$00112233445566778899aabbccddeeff>:\n  1000:\tvmovdqu\t(%rdi), %ymm0\n  1004:\tvmovmskps\t%ymm0, %eax\n  1008:\tcallq\t0x0 <__blood_trap_bounds_check>\n  1010:\tretq\n0000000000002000 <blood$$csv.wide$$fedcba9876543210fedcba9876543210>:\n  2000:\tvpaddq\t%zmm0, %zmm1, %zmm2 {%k1}\n  2008:\tretq\n"
-    let fns = profile_scan_disasm(dis, ProfDisasmKind.Objdump, ProfArch.Other, "")
+    let fns = profile_scan_disasm(dis, ProfDisasmKind.Objdump, .None, "")
     assert fns.len() == 2
     assert fns[0].fn_name == "csv.scan" && fns[0].vec_bytes == 32u8 && fns[0].avx2_ops == 2 && fns[0].vmovmskps_ops == 1 && fns[0].trap_calls == 1 && fns[0].size_bytes == 20
     assert fns[1].fn_name == "csv.wide" && fns[1].vec_bytes == 64u8 && fns[1].zmm_ops == 1 && fns[1].k_mask_ops == 1
-    assert profile_scan_disasm(dis, ProfDisasmKind.Objdump, ProfArch.Other, "wide").len() == 1
+    assert profile_scan_disasm(dis, ProfDisasmKind.Objdump, .None, "wide").len() == 1
 }
 
 test "profile: runtime stub filter handles section-qualified and local symbols" {
@@ -411,7 +411,7 @@ test "profile: cold local trap sections vanish from static and alloc profiles" {
     let cold = ".text.unlikely..L__blood_trap_common"
     let arm_dis = "profile-aarch64.o:\tfile format elf64-littleaarch64\n\nDisassembly of section ${cold}:\n\n0000000000000000 <${cold}>:\n   0:\tsub\tsp, sp, #0x10\n   4:\tbl\t0x4 <__blood_trap_bounds_check>\n   8:\tb.ne\t0x0 <${cold}>\n   c:\tbrk\t#0x1\n"
     let x64_dis = "profile-x86-64.o:\tfile format elf64-x86-64\n\nDisassembly of section ${cold}:\n\n0000000000000000 <${cold}>:\n   0:\tpushq\t%rbp\n   1:\tcallq\t0x6 <__blood_trap_bounds_check>\n   6:\tjne\t0x0 <${cold}>\n   c:\tud2\n"
-    for (dis, arch, triple) in [(arm_dis, ProfArch.Aarch64, "aarch64-unknown-linux-gnu"), (x64_dis, ProfArch.X86_64, "x86_64-unknown-linux-gnu")] {
+    for (dis, arch, triple) in [(arm_dis, Option.Some(compiler.TargetArch.Aarch64), "aarch64-unknown-linux-gnu"), (x64_dis, Option.Some(compiler.TargetArch.X86_64), "x86_64-unknown-linux-gnu")] {
         let rows = profile_scan_disasm(dis, ProfDisasmKind.Objdump, arch, "")
         assert rows.len() == 1u64
         assert rows[0].raw_sym == cold && rows[0].fn_name == cold
@@ -1096,7 +1096,7 @@ test "profile: K2 static object and objdump joins key by symbol hex across disti
     let dis_a = "0000000000001000 <${sym_a}>:\n  1000:\tvmovdqu\t(%rdi), %ymm0\n  1004:\tvmovmskps\t%ymm0, %eax\n  1008:\tcallq\t0x0 <__blood_trap_bounds_check>\n  1010:\tretq\n"
     let dis_b = "0000000000002000 <${sym_b}>:\n  2000:\tvpaddq\t%zmm0, %zmm1, %zmm2 {%k1}\n  2008:\tcallq\t0x0 <__blood_trap_bounds_check>\n  2010:\tcallq\t0x0 <__blood_trap_bounds_check>\n  2018:\tretq\n"
     let dis_c = "0000000000003000 <${sym_c}>:\n  3000:\tvpaddd\t%ymm0, %ymm1, %ymm2\n  3004:\tcallq\t0x0 <__blood_trap_bounds_check>\n  3008:\tcallq\t0x0 <__blood_trap_bounds_check>\n  3010:\tretq\n"
-    let od_rows = profile_scan_disasm("$dis_a$dis_b$dis_c$dis_a", ProfDisasmKind.Objdump, ProfArch.Other, "")
+    let od_rows = profile_scan_disasm("$dis_a$dis_b$dis_c$dis_a", ProfDisasmKind.Objdump, .None, "")
     prof_k2_merge_objdump(od_rows, got.labels, Map.new<str, ProfGlueLabel>(), "", mut acc)
 
     assert acc.hot_list.len() == 3u64
@@ -1350,7 +1350,7 @@ test "profile: prof_demangle decodes all 7 glue families, Mach-O underscore, suf
     )
     assert acc2.hot_list.len() == 2u64
     let dis_ab = "0000000000001000 <${syma}>:\n  1000:\tvmovdqu\t(%rdi), %ymm0\n  1004:\tretq\n0000000000002000 <${symb}>:\n  2000:\tvpaddd\t%zmm0, %zmm1, %zmm2\n  2004:\tretq\n"
-    let od_ab = profile_scan_disasm(dis_ab, ProfDisasmKind.Objdump, ProfArch.Other, "")
+    let od_ab = profile_scan_disasm(dis_ab, ProfDisasmKind.Objdump, .None, "")
     prof_k2_merge_objdump(od_ab, Map.new<str, (str, str)>(), got_fb.glue_labels, "", mut acc2)
     assert acc2.hot_list[0].vec_bytes == 32u8 && acc2.hot_list[0].avx2_ops == 1u64 && acc2.hot_list[0].zmm_ops == 0u64
     assert acc2.hot_list[1].vec_bytes == 64u8 && acc2.hot_list[1].zmm_ops == 1u64 && acc2.hot_list[1].avx2_ops == 0u64
@@ -1369,7 +1369,7 @@ test "profile: prof_demangle decodes all 7 glue families, Mach-O underscore, suf
     let spill_hits: Vec<ProfileFinding> = [f.clone() for f in acc_sp.all if f.kind == ProfileKind.SpillFrame]
     assert spill_hits.len() == 1u64 && spill_hits[0].fn_name == "drop<Bar> (+1 same-layout: Foo)"
     let dis_bar = "0000000000003000 <___blood_drop_${v2_tag}>:\n  3000:\tcallq\t0x0 <__blood_trap_bounds_check>\n  3008:\tretq\n"
-    prof_k2_merge_objdump(profile_scan_disasm(dis_bar, ProfDisasmKind.Objdump, ProfArch.Other, ""), Map.new<str, (str, str)>(), got_fb.glue_labels, "Foo", mut acc_sp)
+    prof_k2_merge_objdump(profile_scan_disasm(dis_bar, ProfDisasmKind.Objdump, .None, ""), Map.new<str, (str, str)>(), got_fb.glue_labels, "Foo", mut acc_sp)
     let od_traps: Vec<ProfileFinding> = [f.clone() for f in acc_sp.all if f.kind == ProfileKind.LoopTrap]
     assert od_traps.len() == 1u64 && od_traps[0].fn_name == "drop<Bar> (+1 same-layout: Foo)"
 }
@@ -1895,9 +1895,9 @@ test "prof_fold_synth_stubs keeps relocations past 64 and breaks stub cycles" {
     let rels: Vec<str> = ["r_$i" for i in 0..n]
     rels.push("f.cold.0")
     let fns: Vec<ProfObjFn> = [
-        ProfObjFn { sym: "f", arch: ProfArch.Aarch64, code_off: 0, code_len: 16, relocs: rels },
-        ProfObjFn { sym: "f.cold.0", arch: ProfArch.Aarch64, code_off: 16, code_len: 8, relocs: ["__blood_trap_bounds_check", "f.cold.1"] },
-        ProfObjFn { sym: "f.cold.1", arch: ProfArch.Aarch64, code_off: 24, code_len: 8, relocs: ["f.cold.0", "tail"] },
+        ProfObjFn { sym: "f", arch: .Some(compiler.TargetArch.Aarch64), code_off: 0, code_len: 16, relocs: rels },
+        ProfObjFn { sym: "f.cold.0", arch: .Some(compiler.TargetArch.Aarch64), code_off: 16, code_len: 8, relocs: ["__blood_trap_bounds_check", "f.cold.1"] },
+        ProfObjFn { sym: "f.cold.1", arch: .Some(compiler.TargetArch.Aarch64), code_off: 24, code_len: 8, relocs: ["f.cold.0", "tail"] },
     ]
     let folded = prof_fold_synth_stubs(move fns)
     assert folded.len() == 1

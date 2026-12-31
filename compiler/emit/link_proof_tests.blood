@@ -750,6 +750,10 @@ priv fn lpt_coff_short_import(machine: u16) -> Vec<u8> {
     out
 }
 
+fn proof_lib_cands(triple: str, name: str) -> Vec<str> fails { blood.drive_core.TargetInvalid } {
+    native_lib_cands(blood.drive_core.Target.parse(triple)?, name)
+}
+
 test "in-place c<key>.o tamper eviction, Windows %LIB% + /<ECSYMBOLS>/ + ARM64EC + lp_lib_cands, non-idx0 __.SYMDEF, and ELF :deplib" {
     provide { std.os.Libc } {
         // 1) In-place `c<key>.o` tamper detection via `#b2-obj1:` `.o.rcpt`:
@@ -2434,7 +2438,7 @@ test "prove_native_inputs preserves exact blood.native.inputs.v9 digest across l
         native_field(mut exp_mac, "miss:/d2/libb.dylib")
         native_field(mut exp_mac, "hit:ldl:b:/d2/libb.tbd:${lpt_file_hex(b_bytes.view_of())}")
         for stem in MACHO_IMPLICIT_LIB_STEMS {
-            let cands = lp_lib_cands(stem, .Apple)
+            let cands = proof_lib_cands("arm64-apple-darwin", stem)?
             for ud in ["/d1", "/d2"] {
                 for rel in cands {
                     native_field(mut exp_mac, "implib-miss:$ud/$rel")
@@ -3186,11 +3190,11 @@ test "prove_native_inputs rejects Darwin -l*.o, probes .so before .a, and bounds
         let mem = blood.drive_core.mem_files()
 
         // Darwin -l*.o triggers literal object lookup; reject even when literal and decoy both exist.
-        assert lp_lib_cands("answer.o", .Apple).len() == 0
-        assert lp_lib_cands("sub/answer.o", .Apple).len() == 0
-        assert lp_lib_cands(":answer.o", .Apple).len() == 0
-        assert lp_lib_cands(":libanswer.a", .Apple).len() == 0
-        assert lp_lib_cands(":libanswer.so", .Elf) == ["libanswer.so"]
+        assert proof_lib_cands(target, "answer.o")?.len() == 0
+        assert proof_lib_cands(target, "sub/answer.o")?.len() == 0
+        assert proof_lib_cands(target, ":answer.o")?.len() == 0
+        assert proof_lib_cands(target, ":libanswer.a")?.len() == 0
+        assert proof_lib_cands("x86_64-unknown-linux-gnu", ":libanswer.so")? == ["libanswer.so"]
         blood.drive_core.disk_replace(mut mem, "/d/answer.o", lpt_macho64_obj(.None, b"lit"))?
         blood.drive_core.disk_replace(mut mem, "/d/libanswer.o.a", lpt_valid_ar_for(target, "decoy"))?
         assert prove_native_inputs(NativeLinkSpec { inputs: blood.drive_core.LinkInputs { lib_dirs: ["/d"], libs: ["answer.o"] } }, .Test, .Executable, target, "/objs", "clang", cc, mut mem) is .None

@@ -131,3 +131,11 @@ pub fn TargetSpec.hooks(s: TargetSpec) -> TargetHooks {
         .Chip => cortex_m_hooks(.None),
     }
 }
+
+/// A target of the system whose name is in `text`, or macOS when it has none.
+pub fn target_named_in(text: str) -> LlvmTarget {
+    if text.contains("linux") { .X86_64Linux }
+    else if text.contains("windows") { .X86_64Windows }
+    else if text.contains("wasm") { .Wasm32Unknown }
+    else { .Aarch64MacOs }
+}
