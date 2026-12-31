@@ -741,7 +741,10 @@ pub fn emit_function_blocks(mut e: Emit, mut run: FnEmit, m: BirModule) fails { 
         }
         if dsp.active && b == dsp.head {
             let copies = dsp_head.copies
-            dsp_head = dispatch_head(mut e.out, mut run.state, run.ctx.f.blocks[b].term, memo_fn_symbol(m, e.memo, run.ctx.f.def)?, e.out[block_from..e.out.len()].clone())
+            dsp_head = dispatch_head(
+                mut e.out, mut run.state, target_ptr_width(run.ctx.target), run.ctx.f.blocks[b].term,
+                memo_fn_symbol(m, e.memo, run.ctx.f.def)?, e.out[block_from..e.out.len()].clone(),
+            )
             dsp_head.copies = copies
         } else if dsp.active && dsp.from[b] {
             inst_push(mut e.out, run.state, "  br label %dsp_${dsp_head.copies}")

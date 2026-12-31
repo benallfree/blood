@@ -223,7 +223,10 @@ priv fn push_dispatch_jump(mut out: str, fe: FnEmitter, h: DispatchHead, op: str
 }
 
 /// Takes the head's code, `text`, and ends the head with a jump through a new table for `term`.
-priv fn dispatch_head(mut out: str, mut fe: FnEmitter, term: BirTerminator, fn_sym: str, move text: str) -> DispatchHead {
+priv fn dispatch_head(
+    mut out: str, mut fe: FnEmitter, ptr_width: PtrWidth, term: BirTerminator, fn_sym: str,
+    move text: str,
+) -> DispatchHead {
     let .Switch { discr, cases, default_bb, .. } = term else { return DispatchHead {} }
     let to: Vec<u32> = Vec.filled(256, default_bb)
     for c in cases { to[c.case & 255] = c.block }
@@ -234,7 +237,12 @@ priv fn dispatch_head(mut out: str, mut fe: FnEmitter, term: BirTerminator, fn_s
     let dests: str = ""
     for i in 0u64..256u64 {
         if i != 0 { row.push(", ") }
-        row.push("i32 trunc (i64 sub (i64 ptrtoint (ptr blockaddress($fn_sym, %bb_${to[i]}) to i64), i64 ptrtoint ($base to i64)) to i32)")
+        let at: str = "ptr blockaddress($fn_sym, %bb_${to[i]})"
+        // A 32-bit linker has no relocation for an offset computed in 64 bits.
+        row.push(match ptr_width {
+            .B64 => "i32 trunc (i64 sub (i64 ptrtoint ($at to i64), i64 ptrtoint ($base to i64)) to i32)"
+            .B32 => "i32 sub (i32 ptrtoint ($at to i32), i32 ptrtoint ($base to i32))"
+        })
         if seen.insert(to[i]) { if i != 0 { dests.push(", ") }; dests.push("label %bb_${to[i]}") }
     }
     row.push("], align 4\n")

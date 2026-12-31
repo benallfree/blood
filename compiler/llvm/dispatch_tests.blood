@@ -3,7 +3,9 @@ namespace compiler
 /// An interpreter loop: block 0 enters it, block 1 is its `while true`, block 2 loads the opcode and
 /// switches on it, blocks 3..`arms + 3` go back to block 1 and the last one returns. With `shared`, an arm reads the
 /// head's register. The result is the function's body and the module's other records.
-priv fn dispatch_ir(cases: u64, arms: u64, shared: bool, steps: StepCount) -> (str, str) fails { BodyGap } {
+priv fn dispatch_ir(
+    target: LlvmTarget, cases: u64, arms: u64, shared: bool, steps: StepCount,
+) -> (str, str) fails { BodyGap } {
     let m = empty_module()
     m.refs = [tcallee(0x7F01)]
     m.types = [ty_scalar(BirScalar.U8), BirTypeNode.Bool]
@@ -30,7 +32,7 @@ priv fn dispatch_ir(cases: u64, arms: u64, shared: bool, steps: StepCount) -> (s
     f.counted = Option<FnOwnership>.None
     let e = Emit { memo, md: module_metadata(false), traps: trap_table(), glue: Vec.new(), flags: unit_flags(), bounds: BoundsPolicy.Checked }
     let run = FnEmit {
-        ctx: FnCtx { f: move f, target: LlvmTarget.Aarch64MacOs, abi, ownership: move own, strings: static_strings() },
+        ctx: FnCtx { f: move f, target, abi, ownership: move own, strings: static_strings() },
         key: tsym(0x7F01),
         steps,
         ops,
@@ -43,7 +45,7 @@ priv fn dispatch_ir(cases: u64, arms: u64, shared: bool, steps: StepCount) -> (s
 }
 
 test "dispatch: every arm of an interpreter loop has its own copy of the head" {
-    let (ir, rows) = dispatch_ir(200, 40, false, .Off)?
+    let (ir, rows) = dispatch_ir(.Aarch64MacOs, 200, 40, false, .Off)?
     assert !ir.contains("switch i8")
     assert ir.split("indirectbr ptr").len() == 42
     assert ir.contains("dsp_39:\n") && !ir.contains("dsp_40:\n")
@@ -55,11 +57,20 @@ test "dispatch: every arm of an interpreter loop has its own copy of the head" {
     assert rows.split("%bb_43) to i64), i64").len() == 57
 }
 
+test "dispatch: a 32-bit chip has offsets of 32 bits and WebAssembly keeps the switch" {
+    let (ir, rows) = dispatch_ir(.Nrf52840, 200, 40, false, .Off)?
+    assert ir.split("indirectbr ptr").len() == 42
+    assert rows.split("i32 sub (i32 ptrtoint (ptr blockaddress(").len() == 257
+    assert !rows.contains("to i64")
+    let (wasm, _) = dispatch_ir(.Wasm32Wasi, 200, 40, false, .Off)?
+    assert wasm.contains("switch i8") && !wasm.contains("indirectbr")
+}
+
 test "dispatch: small switches, few arms, step counts and shared registers keep the switch" {
-    assert dispatch_ir(63, 40, false, .Off)?.0.contains("switch i8")
-    assert dispatch_ir(200, 20, false, .Off)?.0.contains("switch i8")
-    assert dispatch_ir(200, 40, false, .Shared)?.0.contains("switch i8")
-    let (ir, _) = dispatch_ir(200, 40, true, .Off)?
+    assert dispatch_ir(.Aarch64MacOs, 63, 40, false, .Off)?.0.contains("switch i8")
+    assert dispatch_ir(.Aarch64MacOs, 200, 20, false, .Off)?.0.contains("switch i8")
+    assert dispatch_ir(.Aarch64MacOs, 200, 40, false, .Shared)?.0.contains("switch i8")
+    let (ir, _) = dispatch_ir(.Aarch64MacOs, 200, 40, true, .Off)?
     assert ir.contains("switch i8") && !ir.contains("indirectbr")
 }
 
