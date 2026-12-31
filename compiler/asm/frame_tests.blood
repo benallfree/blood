@@ -1081,11 +1081,11 @@ test "native_homes heap and hole tree reuse exact offsets with tied expirations 
     assert homes.cells[128].depth == 1096u64 && homes.cells[129].depth == 8u64
     assert homes.used == 1152u64 && homes.peak == 1152u64
     frt_assert_linear_parity(lives, 0u64, 0u64, homes)?
-    let sig = NativeSig { on: .X86_64Linux, ret: NativeShape {} }
-    let c = NativeCode { on: .X86_64Linux, machine: x64_machine(), memo: abi_memo(m) }
+    let sig = NativeSig { rules: X64_CALLS, ret: NativeShape {} }
+    let c = NativeCode { on: .X86_64Linux, machine: linux_x64_machine(), memo: abi_memo(m) }
     let frame = c.frame(m, f, sig, .None)?
     assert frame.homes.used == homes.used && frame.homes.peak == homes.peak
-    assert check_stack_slots(m, mut memo, f, sig, .None, frame, true) is .None
+    assert check_stack_slots(m, mut memo, f, sig, .None, frame, X64_FRAME) is .None
 
     // 2. Mixed sizes and alignments (u32, u64, [u64; 2], align-16, align-32) above a pinned 8B
     // param, exercising tied expirations, left/right padding splits, and over-16 slack.
@@ -1173,11 +1173,11 @@ test "native_homes heap and hole tree reuse exact offsets with tied expirations 
     assert homes2.cells[74].depth == 32u64 && homes2.cells[75].depth == 80u64
     assert homes2.cells[110].depth == 36u64 && homes2.cells[111].depth == 40u64 && homes2.cells[112].depth == 60u64
     frt_assert_linear_parity(lives2, 8u64, 8u64, homes2)?
-    let sig2 = NativeSig { on: .X86_64Linux, ret: NativeShape {}, args: [NativeArg { ty: 1, shape: NativeShape {} }] }
-    let c2 = NativeCode { on: .X86_64Linux, machine: x64_machine(), memo: abi_memo(m2) }
+    let sig2 = NativeSig { rules: X64_CALLS, ret: NativeShape {}, args: [NativeArg { ty: 1, shape: NativeShape {} }] }
+    let c2 = NativeCode { on: .X86_64Linux, machine: linux_x64_machine(), memo: abi_memo(m2) }
     let frame2 = c2.frame(m2, f2, sig2, .None)?
     assert frame2.homes.used == homes2.used && frame2.homes.peak == homes2.peak
-    assert check_stack_slots(m2, mut memo2, f2, sig2, .None, frame2, true) is .None
+    assert check_stack_slots(m2, mut memo2, f2, sig2, .None, frame2, X64_FRAME) is .None
     let bump2 = native_homes_bump(m2, mut memo2, f2, [false], .None)?
     assert bump2.cells.len() == homes2.cells.len() && bump2.used > homes2.used
 }

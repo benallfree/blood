@@ -20,6 +20,8 @@ fn G.x(g: G) -> Reg64 {
     match g {
         .Acc => .Rax, .Tmp => .R10, .Ptr => .R11, .Fp => .Rbp, .Sp => .Rsp
         .A0 => .Rdi, .A1 => .Rsi, .A2 => .Rdx, .A3 => .Rcx, .A4 => .R8, .A5 => .R9
+        .Arg(i) => x64_arg_gpr(i)
+        .Saved(i) => match i { 0 => .Rbx, 1 => .R12, 2 => .R13, 3 => .R14, _ => .R15 }
     }
 }
 

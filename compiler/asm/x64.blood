@@ -154,14 +154,6 @@ priv fn shift_ext(s: Shift) -> u8 {
     }
 }
 
-/// Appends `s` and its NUL terminator to the constant pool and answers the offset of `s`.
-priv fn x64_const_cstr(mut a: CodeBuffer, s: str) -> u64 {
-    let at: u64 = a.consts.len()
-    a.consts.push_bytes(std.bytes.of_str(s))
-    a.consts.push(0)
-    at
-}
-
 /// Pads the constant pool to an 8-byte boundary.
 priv fn x64_seal_rodata(mut a: CodeBuffer) {
     let pad: u64 = (8 - (a.consts.len() & 7)) & 7

@@ -350,15 +350,13 @@ priv fn NativeCode.fp_in(mut c: NativeCode, b: NativeBody, r: u32, s: BirScalar,
         let single = s is .F32
         match c.allocated(r) {
             .Fp(i) => {
-                let copy = c.machine.float_moves.copy
-                copy(mut c, dst, .Lane(i))
+                c.float_copy(dst, .Lane(i))
                 return
             }
             .Home => {
                 let width = if single { 4u64 } else { 8u64 }
                 if b.scalar_size(r)? == width {
-                    let load = c.machine.float_moves.load
-                    load(mut c, dst, .Fp, b.reg(r), single)
+                    c.float_load(dst, .Fp, b.reg(r), width)
                     return
                 }
             }
@@ -383,13 +381,9 @@ priv fn NativeCode.fp_put(mut c: NativeCode, b: NativeBody, reg: u32, s: BirScal
         let dst = if c.ii < c.scan.rows.len() { c.scan.rows[c.ii].dst } else { NativePhys.Home }
         if b.scalar_size(reg)? == width && !(dst is .Gp) {
             if !(c.skip_home() && dst is .Fp) {
-                let store = c.machine.float_moves.store
-                store(mut c, .Fp, b.reg(reg), .Work(0), single)
+                c.float_store(.Fp, b.reg(reg), .Work(0), width)
             }
-            if dst is .Fp(i) {
-                let copy = c.machine.float_moves.copy
-                copy(mut c, .Lane(i), .Work(0))
-            }
+            if dst is .Fp(i) { c.float_copy(.Lane(i), .Work(0)) }
             return
         }
     }

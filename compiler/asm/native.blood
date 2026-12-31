@@ -141,11 +141,9 @@ fn NativeCode.guard(mut c: NativeCode, b: NativeBody, cond: When, trap: NativeTr
     c.branch(cond, bad)
 }
 fn NativeCode.cstring(mut c: NativeCode, dst: G, value: str) {
-    if c.x86() {
-        let _ = binfmt.align(mut c.code.consts, 8, 0)
-        let at = x64_const_cstr(mut c.code, value)
-        c.pool(dst, at)
-    } else { a64l_cstring(mut c.code, dst.arm(), value) }
+    let text = std.bytes.of_str(value)
+    text.push(0)
+    c.constant_bytes(dst, move text, 8)
 }
 priv fn NativeCode.blame(mut c: NativeCode, b: NativeBody, kind: BirTrapKind) fails { NativeGap } {
     if !b.dev || (kind != .RequiresViolation && kind != .EnsuresViolation) { return }
@@ -380,13 +378,13 @@ priv fn NativeCode.body(mut c: NativeCode, b: NativeBody, sig: NativeSig) fails 
         c.terminator(b, sig.ret, block.term, labels, next_bb)?
     }
     c.bind(c.trap)
-    if c.x86() { ud2(mut c.code) } else { brk(mut c.code, 1) }
+    c.trap_here()
     c.traps(b.sites)
 }
 
-/// First-match external linker symbols for arm64: every entry in `syms` whose `def` is not lowered
-/// in `defs`, formatted for `target` and keeping the earliest binding on duplicate defs.
-priv fn native_ext_syms(defs: Vec<u32>, syms: Vec<AsmSymbol>, target: Arm64Target) -> Map<u32, str> {
+/// First-match external linker symbols: every entry in `syms` whose `def` is not lowered in `defs`,
+/// with the system's prefix and keeping the earliest binding on duplicate defs.
+priv fn native_ext_syms(defs: Vec<u32>, syms: Vec<AsmSymbol>, prefix: str) -> Map<u32, str> {
     let out: Map<u32, str> = Map.new()
     if syms.len() == 0 { return out }
     let local: Set<u32> = if defs.len() > 1 {
@@ -398,7 +396,7 @@ priv fn native_ext_syms(defs: Vec<u32>, syms: Vec<AsmSymbol>, target: Arm64Targe
     for s in syms {
         let is_local = if defs.len() <= 1 { defs.len() == 1 && defs[0] == s.def } else { local.contains(s.def) }
         if !is_local && !out.contains(s.def) {
-            out.insert(s.def, arm64_symbol(target, s.symbol))
+            out.insert(s.def, "$prefix${s.symbol}")
         }
     }
     out
@@ -420,10 +418,7 @@ priv fn native_image(m: BirModule, defs: Vec<u32>, syms: Vec<AsmSymbol>, on: Llv
     let c = NativeCode { on, machine, memo: abi_memo_at(m, .B64) }
     let entries: Vec<Label> = []
     for _ in m.functions { entries.push(c.label()) }
-    let target: Arm64Target = if on is .Aarch64MacOs { .AppleArm64 } else { .Aapcs64 }
-    if !c.x86() {
-        c.ext_syms = native_ext_syms(defs, syms, target)
-    }
+    if c.machine.symbols.lists_externals { c.ext_syms = native_ext_syms(defs, syms, c.machine.system.symbol_prefix) }
     let empty = NativeProgram { owner: "" }
     let symbols: Vec<ObjSymDef> = []
     for d in defs {
@@ -440,7 +435,7 @@ priv fn native_image(m: BirModule, defs: Vec<u32>, syms: Vec<AsmSymbol>, on: Llv
             .Some(sites) => has_scalar_glue(m, f, sites)
             .None => false
         }
-        let plan = native_slot_plan(m, f, indirect, scalar_glue, c.x86())
+        let plan = native_slot_plan(m, f, indirect, scalar_glue, c.machine.frame)
         let frame = if plan.callee_gp == 0u16 && plan.callee_fp == 0u16 {
             c.frame(m, f, sig, program)?
         } else {
@@ -452,7 +447,7 @@ priv fn native_image(m: BirModule, defs: Vec<u32>, syms: Vec<AsmSymbol>, on: Llv
                 }
             }
         }
-        if check_slot_plan(m, f, frame.indirect, scalar_glue, frame, plan, c.x86()) is .Some {
+        if check_slot_plan(m, f, frame.indirect, scalar_glue, frame, plan, c.machine.frame) is .Some {
             plan = NativeSlotPlan {}
             frame = c.frame(m, f, sig, program)?
         }
@@ -467,32 +462,13 @@ priv fn native_image(m: BirModule, defs: Vec<u32>, syms: Vec<AsmSymbol>, on: Llv
         } else {
             native_lookup_sym(mut c, syms, d)
         }
-        let name = if c.x86() { x64_symbol(m, move supplied, d) } else {
-            let label = supplied ?? (f.export_name.clone() ?? continue)
-            arm64_symbol(target, label)
-        }
+        let name_function = c.machine.symbols.name_function
+        let name = name_function(m, d, f.export_name.clone(), move supplied).clone() ?? continue
+        name = "${c.machine.system.symbol_prefix}$name"
         symbols.push(ObjSymDef { name, kind: .Global, section: .Text, at })
     }
-    if c.x86() {
-        x64_seal_rodata(mut c.code)
-        native_check_finish(c.code.finish(x64_patch_branch))?
-        symbols.append_move(std.mem.take(mut c.pool_entries))
-        return ObjImage { target: .X86_64, text: c.code.bytes, rodata: c.code.consts, symbols, relocs: c.code.relocs }
-    }
-    flush_arm64_sentinel(mut c)
-    native_check_finish(c.code.finish(arm64_patch_branch))?
-    if !c.code.relocs.is_empty() {
-        let seen: Map<str, ()> = Map.with_capacity<str, ()>(symbols.len())
-        for s in symbols { seen.insert_str_view(s.name, ()) }
-        for r in c.code.relocs {
-            let before = seen.len()
-            seen.insert_str_view(r.symbol, ())
-            if seen.len() > before {
-                symbols.push(ObjSymDef { name: r.symbol.clone(), kind: .Undefined, section: .Text, at: 0 })
-            }
-        }
-    }
-    ObjImage { target: .Aarch64, text: c.code.bytes, rodata: [], symbols, relocs: c.code.relocs }
+    let image = c.machine.data.image
+    image(move c, move symbols)?
 }
 
 priv fn NativeCode.emit_spin_hint(mut c: NativeCode) {
@@ -733,7 +709,7 @@ fn NativeCode.instruction(mut c: NativeCode, b: NativeBody, op: BirOp) fails { N
             if !b.dev { fail NativeGap.Op(.RtTrap) }
             c.get(b, .A0, kind)?
             c.get(b, .A1, site)?
-            c.call_sym(if c.x86() { "__blood_rt_trap" } else { "blood_dev_rt_trap" })
+            c.call_sym("${c.machine.symbols.runtime_prefix}rt_trap")
             let trap = c.trap
             c.jump(trap)
         }

@@ -141,6 +141,28 @@ priv fn apple_crash_runtime(mut out: str, on: CrashInput) {
     push_posix_crash_runtime(mut out, on, PosixCrash { thread_key_bits: 64, declare: apple_crash_declare, is_secure: apple_is_secure })
 }
 
+fn apple_native_park(mut c: NativeCode, b: NativeBody, op: ParkOp, addr: u32, expected: Option<u32>) -> Result<(), NativeGap> {
+    try apple_park_call(mut c, b, op, addr, expected)
+}
+priv fn apple_park_call(mut c: NativeCode, b: NativeBody, op: ParkOp, addr: u32, expected: Option<u32>) fails { NativeGap } {
+    if op is .Wait {
+        let exp = expected ?? fail NativeGap.Inst(.MissingWaitValue)
+        // The address goes through `Tmp`, so that setting `A0` can't overwrite the expected value.
+        c.get(b, .Tmp, addr)?
+        c.get(b, .A1, exp)?
+        c.mov(.A0, .Tmp)
+        c.mask(.A1, 0xffff_ffff)
+        c.imm(.A2, 4)
+        c.imm(.A3, 0)
+        c.call_c(b, "os_sync_wait_on_address")
+        return
+    }
+    c.get(b, .A0, addr)?
+    c.imm(.A1, 4)
+    c.imm(.A2, 0)
+    c.call_c(b, if op is .WakeAll { "os_sync_wake_by_address_all" } else { "os_sync_wake_by_address_any" })
+}
+
 /// The hooks of Apple's systems on arm64.
 pub fn apple_hooks() -> TargetHooks {
     TargetHooks {

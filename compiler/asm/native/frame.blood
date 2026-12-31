@@ -494,22 +494,6 @@ priv fn color_homes(move order: Vec<(u64, u64)>, lives: Vec<SpillLife>, mut out:
     }
 }
 
-/// Canonical callee-saved register bitsets shared across frame layout,
-/// prologue/epilogue emission, and `check_stack_slots`:
-/// - x86-64 SysV64: GP bits `0..=4` (`Rbx, R12, R13, R14, R15`), no FP regs.
-/// - ARM64 AAPCS64/Apple: GP bits `0..=9` (`X19..=X28`), FP bits `0..=7`
-///   (`D8..=D15`, low 64 bits).
-priv const CALLEE_GP_X64_MASK: u16 = 0x001fu16
-priv const CALLEE_FP_X64_MASK: u16 = 0u16
-priv const CALLEE_GP_ARM64_MASK: u16 = 0x03ffu16
-priv const CALLEE_FP_ARM64_MASK: u16 = 0x00ffu16
-
-/// Allowed `(gp, fp)` callee-saved bitsets for the active native target.
-priv fn native_callee_masks(x86: bool) -> (u16, u16) {
-    if x86 { (CALLEE_GP_X64_MASK, CALLEE_FP_X64_MASK) }
-    else { (CALLEE_GP_ARM64_MASK, CALLEE_FP_ARM64_MASK) }
-}
-
 /// Number of set bits (saved 8-byte slots) in a callee-saved register mask.
 priv fn native_callee_count(mask: u16) -> u64 {
     let cur = mask
@@ -627,7 +611,8 @@ priv fn native_indirect_slots(f: BirFunction, sig: NativeSig) -> Vec<bool> fails
 }
 
 fn NativeCode.build_frame_with_callee(mut c: NativeCode, m: BirModule, f: BirFunction, sig: NativeSig, sites: Option<NativeProgram>, colored: bool, callee_gp: u16, callee_fp: u16) -> NativeFrame fails { NativeGap } {
-    let (gp_allowed, fp_allowed) = native_callee_masks(c.x86())
+    let gp_allowed = c.machine.frame.saved_integers
+    let fp_allowed = c.machine.frame.saved_floats
     if (callee_gp & (0xffffu16 ^ gp_allowed)) != 0u16 || (callee_fp & (0xffffu16 ^ fp_allowed)) != 0u16 {
         fail NativeGap.Frame(.InvalidFrame)
     }
@@ -668,15 +653,15 @@ fn NativeCode.build_frame_with_callee(mut c: NativeCode, m: BirModule, f: BirFun
     }
     frame.bytes = native_align(frame.bytes, 16)
     if sites is .Some && frame.bytes > frame.homes.limit() { fail NativeGap.Extent(frame.bytes) }
-    if frame.bytes >= MAX_STACK_FRAME_BYTES || (c.x86() && frame.bytes > 1048576) { fail NativeGap.Extent(frame.bytes) }
+    if frame.bytes > c.machine.frame.largest { fail NativeGap.Extent(frame.bytes) }
     frame
 }
 
 fn NativeCode.frame_with_callee(mut c: NativeCode, m: BirModule, f: BirFunction, sig: NativeSig, sites: Option<NativeProgram>, callee_gp: u16, callee_fp: u16) -> NativeFrame fails { NativeGap } {
     let frame = c.build_frame_with_callee(m, f, sig, sites, true, callee_gp, callee_fp)?
-    if check_stack_slots(m, mut c.memo, f, sig, sites, frame, c.x86()) is .Some {
+    if check_stack_slots(m, mut c.memo, f, sig, sites, frame, c.machine.frame) is .Some {
         let bump = c.build_frame_with_callee(m, f, sig, sites, false, callee_gp, callee_fp)?
-        if check_stack_slots(m, mut c.memo, f, sig, sites, bump, c.x86()) is .Some {
+        if check_stack_slots(m, mut c.memo, f, sig, sites, bump, c.machine.frame) is .Some {
             fail NativeGap.Frame(.InvalidFrame)
         }
         return bump

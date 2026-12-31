@@ -36,6 +36,15 @@ priv fn linux_x64_futex_wake_all(mut out: str) {
 
 priv fn linux_x64_park(mut out: str, mut fe: FnEmitter, on: ParkCall) { push_futex_park(mut out, mut fe, on, "202") }
 
+priv fn linux_x64_reserve(mut c: NativeCode, n: u64) { x64_reserve(mut c.code, n) }
+priv fn linux_x64_native_park(mut c: NativeCode, b: NativeBody, op: ParkOp, addr: u32, expected: Option<u32>) -> Result<(), NativeGap> {
+    try linux_native_park(mut c, b, op, addr, expected, 202)
+}
+
+pub fn linux_x64_machine() -> Machine {
+    x64_machine(MachineSystem { symbol_prefix: "", reserve: linux_x64_reserve, park: linux_x64_native_park })
+}
+
 pub fn linux_x64_hooks() -> TargetHooks {
-    TargetHooks { machine: .Some(x64_machine), ..linux_hooks(linux_x64_park, linux_x64_futex_wake_all, x64_cpu_hooks()) }
+    TargetHooks { machine: .Some(linux_x64_machine), ..linux_hooks(linux_x64_park, linux_x64_futex_wake_all, x64_cpu_hooks()) }
 }

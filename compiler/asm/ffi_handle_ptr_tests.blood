@@ -202,7 +202,7 @@ priv fn hptr_try_ccall_errno(on: LlvmTarget, m: BirModule, dst_ty: u32, ret: CRe
     let defs: Vec<u32> = []
     let res = try {
         let c = NativeCode { on, machine: machine_for_test(on), memo: abi_memo_at(m, PtrWidth.B64) }
-        let plan = NativeSig { on, ret: NativeShape {} }
+        let plan = NativeSig { rules: machine_for_test(on).calls, ret: NativeShape {} }
         let frame = c.frame(m, f, plan, Option<NativeProgram>.None)?
         let b = NativeBody { m, f, sites, frame, syms, entries, defs, dev: false }
         let sig = CSignature {
@@ -228,7 +228,7 @@ priv fn hptr_try_errno_both(on: LlvmTarget, m: BirModule, dst_ty: u32, ret: CRet
 
     let direct = try {
         let c = NativeCode { on, machine: machine_for_test(on), memo: abi_memo_at(m, PtrWidth.B64) }
-        let plan = NativeSig { on, ret: NativeShape {} }
+        let plan = NativeSig { rules: machine_for_test(on).calls, ret: NativeShape {} }
         let frame = c.frame(m, f, plan, Option<NativeProgram>.None)?
         let b = NativeBody { m, f, sites, frame, syms, entries, defs, dev: false }
         let failed = c.label()
@@ -490,7 +490,7 @@ test "native arm64 c_arg stages nullable HandlePtr in scratch without zeroing ca
     let syms: Vec<AsmSymbol> = []
     let entries: Vec<Label> = []
     let defs: Vec<u32> = []
-    let c = NativeCode { on: .Aarch64Linux, machine: arm64_machine(), memo: abi_memo_at(m, PtrWidth.B64) }
+    let c = NativeCode { on: .Aarch64Linux, machine: linux_arm64_machine(), memo: abi_memo_at(m, PtrWidth.B64) }
     let frame = NativeFrame { homes: NativeHomes {}, indirect: [false] }
     let b = NativeBody { m, f, sites, frame, syms, entries, defs, dev: false }
     let sig = hptr_sig("one", [CParam.HandlePtr { nullable: true }], CRet.Int { scalar: BirScalar.I64 }, true)

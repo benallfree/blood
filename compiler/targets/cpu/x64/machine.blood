@@ -1,11 +1,22 @@
-/// The instructions Blood's own code generator writes for x86-64.
+/// What Blood's own code generator writes for x86-64, with the System V calling convention.
 namespace compiler
 
-pub fn x64_machine() -> Machine {
+pub const X64_FRAME: FrameRules = FrameRules { saved_integers: 0x001f, saved_floats: 0, largest: 1048576 }
+
+pub const X64_CALLS: CallRules = CallRules {
+    integer_args: 6, result_address: .None, results: [.Acc, .A2, .A3, .A3], float_scratch: .A1,
+    packs_stack_args: false,
+    // LLVM's fastcc widens `<2 x float>` to `v4f32`, which takes 16 bytes.
+    float_pair_bytes: 16,
+    variadics_on_stack: false, copies_records: true, clears_empty_result: true, names_other_modules: true,
+}
+
+pub fn x64_machine(move system: MachineSystem) -> Machine {
     Machine {
-        name: "x64", result: .Acc, patch_branch: x64_patch_branch,
+        name: "x64", result: .Acc,
         moves: MoveHooks {
             imm: x64m_imm, copy: x64m_copy, address: x64m_address, load: x64m_load, store: x64m_store,
+            clear_word: x64m_clear_word,
             load_scalar: x64m_load_scalar, copy_if: x64m_copy_if,
         },
         arithmetic: ArithmeticHooks {
@@ -39,6 +50,24 @@ pub fn x64_machine() -> Machine {
             load: x64m_atomic_load, store: x64m_atomic_store, update: x64m_atomic_update, expected: .Acc,
             compare_exchange: x64m_compare_exchange, fence: x64m_fence, pause: x64m_pause,
         },
+        frame: X64_FRAME, calls: X64_CALLS,
+        call_code: CallHooks {
+            enter: x64m_enter, leave: x64m_leave, release: x64m_release, direct: x64m_direct,
+            through_frame: x64m_through_frame, through_ptr: x64m_through_ptr, c_record: x64m_c_record,
+            before_c_call: x64m_before_c_call, c_bool: x64m_c_bool, store_vector: .Some(x64m_store_vector),
+            check_export: .None,
+        },
+        symbols: SymbolHooks {
+            runtime_prefix: "__blood_", lists_externals: false, call: x64m_call, call_c: x64m_call_c,
+            import_c: x64m_call_c, c_address: x64m_c_address, address: x64m_symbol_address,
+            global_address: x64m_global_address, find: x64m_find, name_function: x64m_name_function,
+            jump_stub: .None,
+        },
+        data: DataHooks {
+            constant: x64m_constant, trap: x64m_trap, empty_storage: x64m_empty_storage, wipes_in_release: true,
+            image: x64m_image,
+        },
+        system,
     }
 }
 
@@ -200,3 +229,85 @@ priv fn x64m_compare_exchange(mut c: NativeCode, n: u64) {
 }
 priv fn x64m_fence(mut c: NativeCode) { x64_mfence(mut c.code) }
 priv fn x64m_pause(mut c: NativeCode) { x64_pause(mut c.code) }
+
+priv fn x64m_clear_word(mut c: NativeCode, base: G, at: i32) { c.zero(base, at, 4) }
+
+priv fn x64m_enter(mut c: NativeCode, frame: u64) { prologue_sysv(mut c.code, frame) }
+priv fn x64m_leave(mut c: NativeCode) { epilogue_sysv(mut c.code) }
+priv fn x64m_release(mut c: NativeCode, n: u64) { add_ri(mut c.code, .Rsp, n.to_i32()) }
+priv fn x64m_direct(mut c: NativeCode, b: NativeBody, callee: u32) -> Result<(), NativeGap> {
+    let sym = x64_symbol(b.m, native_lookup_sym(mut c, b.syms, callee), callee)
+    if b.dev { c.call_sym(move sym) } else { call_sym(mut c.code, move sym) }
+    .Ok(())
+}
+priv fn x64m_through_frame(mut c: NativeCode, at: i32) {
+    c.ld(.Ptr, .Fp, at)
+    call_r(mut c.code, .R11)
+}
+priv fn x64m_through_ptr(mut c: NativeCode) { call_r(mut c.code, .R11) }
+
+priv fn x64m_c_record(mut c: NativeCode, m: BirModule, ty: u32) -> Result<NativeShape, NativeGap> {
+    let (.Struct { def } | .Enum { def }) = m.types[ty.to_u64()] else { return .Err(NativeGap.Layout(ty)) }
+    let .Some(l) = type_layout(m, mut c.memo, ty) else { return .Err(NativeGap.Layout(ty)) }
+    if l.align > 16 { return .Err(NativeGap.Frame(.OverAlignedCRecord)) }
+    let a = sysv_classify(m, mut c.memo, def, l)
+    .Ok(NativeShape { size: l.size, n: a.gprs + a.sses, fp: a.sse_mask, skip: a.skip,
+        sret: a.pass is .ByVal, vector: a.regs == 16 && a.sses == 1 && a.gprs == 0 })
+}
+/// Vector arguments go in whole, and `al` says how many vector registers an optional argument may use.
+priv fn x64m_before_c_call(mut c: NativeCode, p: NativeSig, variadic: bool) {
+    for a in p.args {
+        if a.shape.vector && a.memory is .None && a.lanes[0] is .Fp(i) {
+            begin_mem(mut c.code, .Rep, false, true, 0x6f, i.to_u8(), mem_operand(.Rsp, p.area().to_i32() + a.scratch))
+        }
+    }
+    if variadic { c.imm(.Acc, p.fp) }
+}
+priv fn x64m_c_bool(mut c: NativeCode, bits: u64) -> G {
+    c.mov(.A3, .Acc)
+    c.unsigned(.A3, bits)
+    .A3
+}
+priv fn x64m_store_vector(mut c: NativeCode, base: G, at: i32) {
+    begin_mem(mut c.code, .Rep, false, true, 0x7f, 0, mem_operand(base.x(), at))
+}
+
+priv fn x64m_call(mut c: NativeCode, move name: str) { x64_call_got(mut c.code, move name) }
+/// The development program finds C functions by [[X64_C_IMPORT]].
+priv fn x64m_call_c(mut c: NativeCode, dev: bool, move name: str) {
+    if dev { x64_call_got(mut c.code, "$X64_C_IMPORT$name") } else { call_sym(mut c.code, move name) }
+}
+priv fn x64m_c_address(mut c: NativeCode, dev: bool, move name: str) -> bool {
+    x64_mov_got(mut c.code, .Rax, if dev { "$X64_C_IMPORT$name" } else { name })
+    true
+}
+priv fn x64m_symbol_address(mut c: NativeCode, d: G, move name: str) { x64_mov_got(mut c.code, d.x(), move name) }
+priv fn x64m_global_address(mut c: NativeCode, move name: str) { lea_sym(mut c.code, .R11, move name) }
+priv fn x64m_find(mut c: NativeCode, b: NativeBody, def: u32) -> Option<str> { native_lookup_sym(mut c, b.syms, def) }
+priv fn x64m_name_function(m: BirModule, def: u32, move _exported: Option<str>, move supplied: Option<str>) -> Option<str> {
+    .Some(x64_symbol(m, move supplied, def))
+}
+
+/// Constants go in a pool of their own, each with a local symbol.
+priv fn x64m_constant(mut c: NativeCode, d: G, move bytes: Vec<u8>, align: u64) {
+    let _ = binfmt.align(mut c.code.consts, align, 0)
+    let name = "x64data${c.pool_entries.len()}"
+    c.pool_entries.push(ObjSymDef { name: name.clone(), kind: .Local, section: .Rodata, at: c.code.consts.len() })
+    c.code.consts.append_move(move bytes)
+    lea_sym(mut c.code, d.x(), move name)
+}
+priv fn x64m_trap(mut c: NativeCode) { ud2(mut c.code) }
+priv fn x64m_empty_storage(mut c: NativeCode, dev: bool, align: u64) -> bool {
+    if dev && align <= BUF_DATA_ALIGN { c.address(.Acc, "__blood_buf_empty"); return false }
+    c.cstring(.Acc, "")
+    if align <= 4 { return false }
+    binfmt.push_zeros(mut c.code.consts, align)
+    true
+}
+priv fn x64m_image(move c: NativeCode, move symbols: Vec<ObjSymDef>) -> Result<ObjImage, NativeGap> {
+    x64_seal_rodata(mut c.code)
+    let finished = try native_check_finish(c.code.finish(x64_patch_branch))
+    if finished is .Err(gap) { return .Err(gap) }
+    symbols.append_move(std.mem.take(mut c.pool_entries))
+    .Ok(ObjImage { target: .X86_64, text: c.code.bytes, rodata: c.code.consts, symbols, relocs: c.code.relocs })
+}

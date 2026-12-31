@@ -155,7 +155,7 @@ fn NativeCode.little(mut c: NativeCode, b: NativeBody, dst: u32, src: u32, index
 /// Wipe the payload, not the handle. No elidable call or speculative
 /// store into a zero-length slice's sentinel.
 fn NativeCode.wipe(mut c: NativeCode, b: NativeBody, place: BirPlace) fails { NativeGap } {
-    if !b.dev && !c.x86() { fail NativeGap.Op(.VolatileZero) }
+    if !b.dev && !c.machine.data.wipes_in_release { fail NativeGap.Op(.VolatileZero) }
     let pty = place_ty(b.f, place)
     let elem_ty = match b.m.types[pty.to_u64()] {
         .Slice { elem } => elem
@@ -195,34 +195,14 @@ fn NativeCode.wipe(mut c: NativeCode, b: NativeBody, place: BirPlace) fails { Na
 /// Return a non-null pointer to actual storage, even for an over-aligned
 /// zero-length slice. A local literal can move with the image, so round
 /// within a reserved interval, not relative to an assumed image alignment.
-/// On ARM64, the reserved interval sits in one deferred tail stub per image
-/// reached via 26-bit `bl` so large alignments never sit inside 19-bit
-/// conditional-branch span and `rodata` stays empty for dev objects.
 priv fn NativeCode.sentinel(mut c: NativeCode, b: NativeBody, align: u64) fails { NativeGap } {
-    if c.x86() && b.dev && align <= BUF_DATA_ALIGN { c.address(.Acc, "__blood_buf_empty"); return }
     if align > 1048576 { fail NativeGap.Extent(align) }
-    if !c.x86() && align > 4 {
-        if c.arm64_sentinel_bytes == 0 { c.arm64_sentinel = c.label() }
-        let need = native_align(align, 4)
-        if need > c.arm64_sentinel_bytes { c.arm64_sentinel_bytes = need }
-        bl(mut c.code, c.arm64_sentinel)
-    } else {
-        c.cstring(.Acc, "")
-        if align <= 4 { return }
-        binfmt.push_zeros(mut c.code.consts, align)
-    }
+    let empty_storage = c.machine.data.empty_storage
+    if !empty_storage(mut c, b.dev, align) { return }
     c.addr(.Acc, .Acc, (align - 1).to_i32())
     c.mask(.Acc, 0u64.wrapping_sub(align))
 }
-/// Emit the shared deferred ARM64 sentinel stub and its zeroed interval after
-/// every lowered body and trap block, keeping `.text` 4-byte aligned.
-priv fn flush_arm64_sentinel(mut c: NativeCode) {
-    if c.arm64_sentinel_bytes == 0 { return }
-    c.bind(c.arm64_sentinel)
-    require_arm64_fit(adr_offset(mut c.code, .X9, 8))
-    ret_lr(mut c.code)
-    binfmt.push_zeros(mut c.code.bytes, c.arm64_sentinel_bytes)
-}
+
 /// Raw-parts validation has no language trap site. Check the complete
 /// allocation, including the trailing guard, before adopting its pointer.
 fn NativeCode.from_parts(mut c: NativeCode, b: NativeBody, dst: u32, elem: u32, data: u32, len: u32, cap: Option<u32>) fails { NativeGap } {
@@ -441,8 +421,7 @@ fn NativeBody.require_buf(b: NativeBody) fails { NativeGap } {
 }
 fn NativeCode.stride(c: NativeCode, size: u64) fails { NativeGap } {
     if size <= 0x7fff_ffff { return }
-    if c.x86() { fail NativeGap.Frame(.BufferElementStride) }
-    fail NativeGap.Extent(size)
+    fail NativeGap.Frame(.BufferElementStride)
 }
 fn NativeCode.buf_get(mut c: NativeCode, b: NativeBody, dst: u32, source: BirBufRead, index: u32, bounds: Bounds, take: bool) fails { NativeGap } {
     let size = c.bytes(b, dst)?
@@ -514,6 +493,14 @@ fn NativeCode.buf_set(mut c: NativeCode, b: NativeBody, p: BirPlace, index: u32,
 @derive(Copy)
 priv enum NativeGrow { Push, Reserve, Bytes }
 
+/// Sets argument `i`, which goes on the stack when the CPU has no register left for it. `through` is
+/// free to use.
+fn NativeCode.late_argument(mut c: NativeCode, i: u64, value: u64, through: G) {
+    let regs = c.machine.calls.integer_args
+    if i < regs { c.imm(.Arg(i), value); return }
+    c.imm(through, value)
+    c.st(.Sp, ((i - regs) * 8).to_i32(), through)
+}
 /// A grow helper returns either a pair (data, cap), or a triple with the
 /// new initialized length. Stage into scratch first: it can move the data
 /// but the address of the handle stays valid.
@@ -524,20 +511,17 @@ priv fn NativeCode.grow_call(mut c: NativeCode, b: NativeBody, l: TypeLayout, mo
     c.addr(.A0, .Fp, at + 8)
     if !bytes { c.imm(.A4, l.size) }
     if !reserve { c.imm(.A5, l.align) }
-    let extra: u64 = if !reserve && !c.x86() { 0 } else if reserve && c.x86() { 32 } else { 16 }
+    // The first six arguments are the same for both helpers.
+    let last: u64 = if reserve { 8 } else { 6 }
+    let regs = c.machine.calls.integer_args
+    let extra = if last < regs { 0u64 } else { native_align((last + 1 - regs) * 8, 16) }
     c.reserve(extra)
-    let flag: u64 = if bytes { 1 } else { 0 }
     if reserve {
-        if c.x86() {
-            c.imm(.Tmp, flag)
-            c.st(.Sp, 0, .Tmp)
-            c.imm(.Tmp, l.align)
-            c.st(.Sp, 8, .Tmp)
-        } else { mov_imm64(mut c.code, .X6, flag); mov_imm64(mut c.code, .X7, l.align) }
+        c.late_argument(6, if bytes { 1 } else { 0 }, .Tmp)
+        c.late_argument(7, l.align, .Tmp)
     }
     c.site(b.sites, .Tmp)
-    if extra == 0 { mov_reg(mut c.code, .X6, .X10) }
-    else { c.st(.Sp, if extra == 32 { 16 } else { 0 }, .Tmp) }
+    if last < regs { c.mov(.Arg(last), .Tmp) } else { c.st(.Sp, ((last - regs) * 8).to_i32(), .Tmp) }
     c.call_sym(if reserve { "blood_dev_buf_regrow_u8_val_aligned" } else { "blood_dev_buf_grow_val_aligned" })
     c.release(extra)
     c.ld(.Ptr, .Fp, at)

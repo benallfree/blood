@@ -24,6 +24,8 @@ pub struct MoveHooks {
     pub load: fn(mut NativeCode, G, G, i32, u64) -> ()
     /// Writes the low 1, 2, 4 or 8 bytes of the register to `base + offset`.
     pub store: fn(mut NativeCode, G, i32, G, u64) -> ()
+    /// Writes 4 zero bytes.
+    pub clear_word: fn(mut NativeCode, G, i32) -> ()
     /// Reads a scalar of the given size in the form [[NarrowHooks.canon]] gives it.
     pub load_scalar: fn(mut NativeCode, G, G, i32, u64, BirScalar) -> ()
     /// Copies the second register to the first when the condition holds.
@@ -167,14 +169,126 @@ pub struct AtomicHooks {
     pub pause: fn(mut NativeCode) -> ()
 }
 
-/// A CPU that Blood writes machine code for itself.
+/// Which registers a function keeps for its caller, and how large its frame may be. Bit `i` of a mask
+/// is `Saved(i)`.
+@derive(Copy)
+pub struct FrameRules {
+    pub saved_integers: u16
+    pub saved_floats: u16
+    pub largest: u64
+}
+
+/// Where arguments and results go. Every CPU passes the first 8 floating-point arguments in registers.
+@derive(Copy)
+pub struct CallRules {
+    /// How many integer arguments go in registers.
+    pub integer_args: u64
+    /// Where the caller puts the address of a result that goes through memory. `None` makes it the
+    /// first argument, which the function also returns.
+    pub result_address: Option<G>
+    /// The registers of an integer result, in order.
+    pub results: [G; 4]
+    /// An integer register that is free while a result's pieces are moved into place.
+    pub float_scratch: G
+    /// Whether an argument on the stack takes only its own size, and not 8 bytes.
+    pub packs_stack_args: bool
+    /// The stack space of an argument that is a pair of `f32`.
+    pub float_pair_bytes: u64
+    /// Whether the optional arguments of a C function all go on the stack.
+    pub variadics_on_stack: bool
+    /// Whether a C record that no longer fits in registers is copied to the stack, and not passed by
+    /// address.
+    pub copies_records: bool
+    /// Whether a function without a result returns zero.
+    pub clears_empty_result: bool
+    /// Whether a release build may call a function that is in another object file.
+    pub names_other_modules: bool
+}
+
+/// The instructions around calls. A hook that can refuse returns a `Result`.
+@derive(Copy)
+pub struct CallHooks {
+    /// Starts a function with a frame of the given size.
+    pub enter: fn(mut NativeCode, u64) -> ()
+    /// Ends the function.
+    pub leave: fn(mut NativeCode) -> ()
+    /// Gives back stack space.
+    pub release: fn(mut NativeCode, u64) -> ()
+    /// Calls a function of the program.
+    pub direct: fn(mut NativeCode, NativeBody, u32) -> Result<(), NativeGap>
+    /// Calls the function whose address is in the frame at the given offset.
+    pub through_frame: fn(mut NativeCode, i32) -> ()
+    /// Calls the function whose address is in `Ptr`.
+    pub through_ptr: fn(mut NativeCode) -> ()
+    /// How C passes and returns a record.
+    pub c_record: fn(mut NativeCode, BirModule, u32) -> Result<NativeShape, NativeGap>
+    /// Finishes the arguments of a C call. The flag is for a function with optional arguments.
+    pub before_c_call: fn(mut NativeCode, NativeSig, bool) -> ()
+    /// Puts a C integer of the given width in a register that is zero only when the integer is.
+    pub c_bool: fn(mut NativeCode, u64) -> G
+    /// Stores a C result that is one 16-byte vector, on a CPU that returns them that way.
+    pub store_vector: Option<fn(mut NativeCode, G, i32) -> ()>
+    /// Refuses a function that C can't call directly. `None` refuses every one.
+    pub check_export: Option<fn(mut NativeCode, BirModule, BirFunction, str) -> Result<(), NativeGap>>
+}
+
+/// How code reaches functions and data by name. The flag is for the development program.
+pub struct SymbolHooks {
+    /// What the names of Blood's own runtime functions start with.
+    pub runtime_prefix: str
+    /// Whether functions outside the image are looked up before any code is written.
+    pub lists_externals: bool
+    pub call: fn(mut NativeCode, move str) -> ()
+    /// Calls a C function that the compiler itself needs.
+    pub call_c: fn(mut NativeCode, bool, move str) -> ()
+    /// Calls a C function that the program names.
+    pub import_c: fn(mut NativeCode, bool, move str) -> ()
+    /// Puts the address of a C function in `Acc`, or gives `false`.
+    pub c_address: fn(mut NativeCode, bool, move str) -> bool
+    /// Puts the address of a runtime symbol in a register.
+    pub address: fn(mut NativeCode, G, move str) -> ()
+    /// Puts the address of a constant in `Ptr`, in a release build.
+    pub global_address: fn(mut NativeCode, move str) -> ()
+    /// The symbol of a constant.
+    pub find: fn(mut NativeCode, NativeBody, u32) -> Option<str>
+    /// The symbol of a function in the image, from its exported name and the name the caller supplied.
+    /// `None` leaves the function without one.
+    pub name_function: fn(BirModule, u32, move Option<str>, move Option<str>) -> Option<str>
+    /// Puts the address of a jump to the symbol in `Acc`.
+    pub jump_stub: Option<fn(mut NativeCode, move str) -> ()>
+}
+
+@derive(Copy)
+pub struct DataHooks {
+    /// Puts bytes in the image at a multiple of the given number, and their address in a register.
+    pub constant: fn(mut NativeCode, G, move Vec<u8>, u64) -> ()
+    /// Stops the program.
+    pub trap: fn(mut NativeCode) -> ()
+    /// Puts the address of storage for an empty slice in `Acc`. Gives `true` if it still has to be
+    /// rounded up to the alignment.
+    pub empty_storage: fn(mut NativeCode, bool, u64) -> bool
+    /// Whether a release build writes the code that wipes secrets here, and not with LLVM.
+    pub wipes_in_release: bool
+    /// Completes the branches and makes the object file's contents.
+    pub image: fn(move NativeCode, move Vec<ObjSymDef>) -> Result<ObjImage, NativeGap>
+}
+
+/// What the operating system decides.
+pub struct MachineSystem {
+    /// What the system puts in front of the name of a C symbol.
+    pub symbol_prefix: str
+    /// Moves the stack pointer down by a number that isn't zero.
+    pub reserve: fn(mut NativeCode, u64) -> ()
+    /// Waits on an address or wakes its waiters.
+    pub park: fn(mut NativeCode, NativeBody, ParkOp, u32, Option<u32>) -> Result<(), NativeGap>
+}
+
+/// A CPU and system that Blood writes machine code for itself.
 pub struct Machine {
     /// The name `BLOOD_DEV_BACKEND` picks it by.
     pub name: str
     /// Where a called function leaves its first integer result.
     pub result: G
-    /// Completes a branch once its label is known. See [[compiler.CodeBuffer.finish]].
-    pub patch_branch: fn(u32, u8, u64, u64) -> Option<u32>
     pub moves: MoveHooks
     pub arithmetic: ArithmeticHooks
     pub flow: FlowHooks
@@ -184,6 +298,12 @@ pub struct Machine {
     pub floats: FloatHooks
     pub float_casts: FloatCastHooks
     pub atomics: AtomicHooks
+    pub frame: FrameRules
+    pub calls: CallRules
+    pub call_code: CallHooks
+    pub symbols: SymbolHooks
+    pub data: DataHooks
+    pub system: MachineSystem
 }
 
 /// The machine of `on`, or nothing when only LLVM writes code for it.

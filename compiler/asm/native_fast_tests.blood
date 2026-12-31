@@ -131,7 +131,7 @@ priv fn nft_counts(f: BirFunction) -> FnOwnership {
 
 priv fn nft_lower_both(m: BirModule) -> (ObjImage, ObjImage) fails { NativeGap } {
     let x = lower_x64_image(m.clone(), [0], [])?
-    let a = a64l_objects(m, [0], .Aapcs64, [], .None)?
+    let a = native_image(m, [0], [], .Aarch64Linux, .None)?
     (x, a)
 }
 
@@ -1386,7 +1386,7 @@ test "native stack closure packet snapshot gates malloc on heap_deadline and cha
     let lookup = abi_memo(m)
     let row = fn_row(lookup.functions, 0) ?? return assert false
     let caller = m.functions[row].function
-    let probe = NativeCode { on: .X86_64Linux, machine: x64_machine(), memo: abi_memo(m) }
+    let probe = NativeCode { on: .X86_64Linux, machine: linux_x64_machine(), memo: abi_memo(m) }
     let sig = probe.fn_sig(m, caller)?
     let frame = probe.frame(m, caller, sig, .Some(packet_sites.clone()))?
     assert frame.snapshots.len() == 1 && frame.snapshots[0].chain
@@ -1494,7 +1494,7 @@ test "native stack closure packet snapshot gates malloc on heap_deadline and cha
                 0xAA00_03EBu32, 0xF940_0169u32, 0xD280_050Au32, 0xAB0A_0129u32, 0xF900_0169u32,
             ], bytes[0], img.text.len()) else { assert false; return }
             assert byte_at == bytes[0] + 4
-            let a_probe = NativeCode { on: .Aarch64MacOs, machine: arm64_machine(), memo: abi_memo(m) }
+            let a_probe = NativeCode { on: .Aarch64MacOs, machine: macos_arm64_machine(), memo: abi_memo(m) }
             let a_sig = a_probe.fn_sig(m, caller)?
             let a_frame = a_probe.frame(m, caller, a_sig, .Some(packet_sites.clone()))?
             let a_scratch = a_frame.snapshots[0].scratch
@@ -1558,7 +1558,7 @@ test "native stack closure environment rejects duplicate dst before mutating sna
     let lookup = abi_memo(m)
     let row = fn_row(lookup.functions, 0) ?? return assert false
     let caller = m.functions[row].function
-    let c = NativeCode { on: .X86_64Linux, machine: x64_machine(), memo: abi_memo(m) }
+    let c = NativeCode { on: .X86_64Linux, machine: linux_x64_machine(), memo: abi_memo(m) }
     let sig = c.fn_sig(m, caller)?
     let frame = c.frame(m, caller, sig, .Some(sites))?
     assert frame.snapshots.len() == 1

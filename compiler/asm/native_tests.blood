@@ -319,7 +319,12 @@ test "native trap: every BirTrapKind maps to trap_name and BoundsWithIndex stays
     assert NativeTrap.BoundsWithIndex.symbol() != NativeTrap.Kind(.BoundsCheck).symbol()
 }
 
-priv fn machine_for_test(on: LlvmTarget) -> Machine { if on is .X86_64Linux { x64_machine() } else { arm64_machine() } }
+priv fn finish_for_test(mut c: NativeCode) -> bool {
+    if c.on is .X86_64Linux { x64_finish(mut c.code) } else { a64_finish(mut c.code) }
+}
+priv fn machine_for_test(on: LlvmTarget) -> Machine {
+    match on { .X86_64Linux => linux_x64_machine(), .Aarch64MacOs => macos_arm64_machine(), _ => linux_arm64_machine() }
+}
 
 priv fn native_find_bytes(hay: [u8], needle: [u8]) -> Option<u64> {
     if needle.len == 0 || needle.len > hay.len { return Option<u64>.None }
@@ -416,9 +421,9 @@ test "native buffer allocation boundary checks precede filled and raw-parts head
             guard.cmp(.A2, .Tmp)
             let cap_store = NativeCode { on, machine: machine_for_test(on), memo: abi_memo(m) }
             cap_store.st(.Fp, -32, .A2)
-            let raw_text = if raw.x86() { raw.code.bytes } else { raw.code.bytes }
-            let guard_text = if guard.x86() { guard.code.bytes } else { guard.code.bytes }
-            let store_text = if cap_store.x86() { cap_store.code.bytes } else { cap_store.code.bytes }
+            let raw_text = raw.code.bytes
+            let guard_text = guard.code.bytes
+            let store_text = cap_store.code.bytes
             let .Some(guard_at) = native_find_bytes(raw_text.view_of(), guard_text.view_of()) else { return assert false }
             let .Some(store_at) = native_find_bytes(raw_text.view_of(), store_text.view_of()) else { return assert false }
             assert guard_at + guard_text.len() < store_at
@@ -426,7 +431,7 @@ test "native buffer allocation boundary checks precede filled and raw-parts head
             let fill = NativeCode { on, machine: machine_for_test(on), memo: abi_memo(m) }
             let l = b.layout(mut fill.memo, elem)?
             fill.fill(b, SliceFillSpec { arena: false, saved: -80, dst: -48, count: -8, init: -16, ty: elem, size: l.size, align: l.align })
-            let relocs = if fill.x86() { fill.code.relocs } else { fill.code.relocs }
+            let relocs = fill.code.relocs
             let call = for r in relocs {
                 if r.symbol.ends_with("blood_dev_buf_alloc_exact_buf_aligned") { break Option<u64>.Some(r.at) }
             } else { Option<u64>.None }
@@ -437,8 +442,8 @@ test "native buffer allocation boundary checks precede filled and raw-parts head
             header.ld(.Tmp, .Fp, -8)
             header.st(.Fp, -40, .Tmp)
             header.st(.Fp, -32, .Tmp)
-            let fill_text = if fill.x86() { fill.code.bytes } else { fill.code.bytes }
-            let header_text = if header.x86() { header.code.bytes } else { header.code.bytes }
+            let fill_text = fill.code.bytes
+            let header_text = header.code.bytes
             let .Some(header_at) = native_find_bytes(fill_text.view_of(), header_text.view_of()) else { return assert false }
             assert call_at < header_at
         }
@@ -585,15 +590,15 @@ test "the arm64 export gate leaves a signal_safe @c_fn to LLVM" {
     let m = xt_base()
     let memo = abi_memo(m)
     let f = xt_fn(0, .Some("demo_sig"), [], 1, [], [1], [xt_res([xt_const(0, .U64, 1)], 0)])
-    a64l_export_gate(m, mut memo, f, "demo_sig", .Aapcs64)?
+    a64l_export_gate(m, mut memo, f, "demo_sig", .Aarch64Linux)?
     f.signal_safe = true
-    assert try { a64l_export_gate(m, mut memo, f, "demo_sig", .Aapcs64)?; false } catch { NativeGap.Call(.ExportGate(why)) => why.contains("signal_safe"), other => fail other }
+    assert try { a64l_export_gate(m, mut memo, f, "demo_sig", .Aarch64Linux)?; false } catch { NativeGap.Call(.ExportGate(why)) => why.contains("signal_safe"), other => fail other }
 }
 
-priv fn linear_ext_sym_lookup(defs: Vec<u32>, syms: Vec<AsmSymbol>, target: Arm64Target, def: u32) -> Option<str> {
+priv fn linear_ext_sym_lookup(defs: Vec<u32>, syms: Vec<AsmSymbol>, prefix: str, def: u32) -> Option<str> {
     if defs.contains(def) { return .None }
     match asm_symbol_lookup(syms, def) {
-        .Some(name) => .Some(arm64_symbol(target, name))
+        .Some(name) => .Some("$prefix$name")
         .None => .None
     }
 }
@@ -622,10 +627,10 @@ priv fn native_test_lit_eq(a: Option<BirLiteral>, b: Option<BirLiteral>) -> bool
 test "native symbol index and arm64 ext_syms match linear first-match scan" {
     let empty_syms: Vec<AsmSymbol> = []
     let empty_defs: Vec<u32> = []
-    let c_empty = NativeCode { on: .X86_64Linux, machine: x64_machine(), memo: abi_memo(empty_module()) }
+    let c_empty = NativeCode { on: .X86_64Linux, machine: linux_x64_machine(), memo: abi_memo(empty_module()) }
     assert native_lookup_sym(mut c_empty, empty_syms, 0) is .None
     assert c_empty.sym_index is .None
-    assert native_ext_syms(empty_defs, empty_syms, .AppleArm64).len() == 0
+    assert native_ext_syms(empty_defs, empty_syms, "_").len() == 0
 
     let syms: Vec<AsmSymbol> = [
         AsmSymbol { def: 1, symbol: "local_first" }
@@ -643,7 +648,7 @@ test "native symbol index and arm64 ext_syms match linear first-match scan" {
     syms.push(AsmSymbol { def: 150u32, symbol: "sym_150_dup" })
 
     // Verify native_lookup_sym matches asm_symbol_lookup across duplicates, missing keys, and rehash.
-    let c = NativeCode { on: .X86_64Linux, machine: x64_machine(), memo: abi_memo(empty_module()) }
+    let c = NativeCode { on: .X86_64Linux, machine: linux_x64_machine(), memo: abi_memo(empty_module()) }
     for probe in [0u32, 1, 2, 3, 4, 5, 100, 150, 259, 260, 0xFFFF_FFFEu32, 0xFFFF_FFFFu32] {
         assert native_lookup_sym(mut c, syms, probe) == asm_symbol_lookup(syms, probe)
     }
@@ -651,12 +656,12 @@ test "native symbol index and arm64 ext_syms match linear first-match scan" {
 
     // Verify native_ext_syms for 0, 1 (fast path), and multiple (Set path, including duplicate) local defs.
     for defs in [empty_defs, [1u32], [1u32, 3u32, 1u32]] {
-        for target in [Arm64Target.AppleArm64, .Aapcs64] {
-            let ext_a = native_ext_syms(defs, syms, target)
-            let ext_b = native_ext_syms(defs, syms, target)
+        for prefix in ["_", ""] {
+            let ext_a = native_ext_syms(defs, syms, prefix)
+            let ext_b = native_ext_syms(defs, syms, prefix)
             assert ext_a.len() == ext_b.len()
             for probe in [0u32, 1, 2, 3, 4, 5, 100, 150, 259, 260, 0xFFFF_FFFEu32, 0xFFFF_FFFFu32] {
-                let want = linear_ext_sym_lookup(defs, syms, target, probe)
+                let want = linear_ext_sym_lookup(defs, syms, prefix, probe)
                 assert ext_a.get_cloned(probe) == want
                 assert ext_b.get_cloned(probe) == want
             }
@@ -1989,21 +1994,21 @@ priv fn nt_has_bytes(hay: Vec<u8>, needle: Vec<u8>) -> bool {
 priv fn nt_zero_bytes(on: LlvmTarget, off: i32, size: u64) -> Vec<u8> {
     let c = NativeCode { on, machine: machine_for_test(on), memo: abi_memo(empty_module()) }
     c.zero(.Ptr, off, size)
-    if c.x86() { c.code.bytes } else { c.code.bytes }
+    c.code.bytes
 }
 
 priv fn nt_alloc_args_bytes(on: LlvmTarget, size: u64, align: u64) -> Vec<u8> {
     let c = NativeCode { on, machine: machine_for_test(on), memo: abi_memo(empty_module()) }
     c.imm(.A0, size)
     c.imm(.A1, align)
-    if c.x86() { c.code.bytes } else { c.code.bytes }
+    c.code.bytes
 }
 
 priv fn nt_rc1_bytes(on: LlvmTarget) -> Vec<u8> {
     let c = NativeCode { on, machine: machine_for_test(on), memo: abi_memo(empty_module()) }
     c.imm(.Tmp, 1)
     c.st(.Acc, 0, .Tmp)
-    if c.x86() { c.code.bytes } else { c.code.bytes }
+    c.code.bytes
 }
 
 priv fn nt_rc1_disp_bytes(on: LlvmTarget) -> Vec<u8> {
@@ -2011,20 +2016,20 @@ priv fn nt_rc1_disp_bytes(on: LlvmTarget) -> Vec<u8> {
     c.imm(.Tmp, 1)
     c.st(.Acc, 0, .Tmp)
     c.st(.Acc, 8, .Ptr)
-    if c.x86() { c.code.bytes } else { c.code.bytes }
+    c.code.bytes
 }
 
 priv fn nt_rc1_result_bytes(on: LlvmTarget) -> Vec<u8> {
     let c = NativeCode { on, machine: machine_for_test(on), memo: abi_memo(empty_module()) }
     c.imm(.Tmp, 1)
     c.st(c.result(), 0, .Tmp)
-    if c.x86() { c.code.bytes } else { c.code.bytes }
+    c.code.bytes
 }
 
 priv fn nt_mov_bytes(on: LlvmTarget, d: G, s: G) -> Vec<u8> {
     let c = NativeCode { on, machine: machine_for_test(on), memo: abi_memo(empty_module()) }
     c.mov(d, s)
-    if c.x86() { c.code.bytes } else { c.code.bytes }
+    c.code.bytes
 }
 
 priv fn nt_lower_on(move m: BirModule, def: u32, move sites: NativeProgram, on: LlvmTarget) -> ObjImage fails { NativeGap } {
@@ -2345,10 +2350,10 @@ priv fn nt_assert_unit_cmp_lowered(
 
 test "native Unit Eq/Ne lowers to constant bool without comparing operand homes or dropping calls" {
     let syms: Vec<AsmSymbol> = [AsmSymbol { def: 1, symbol: "nt_unit_callee" }]
-    let cx = NativeCode { on: .X86_64Linux, machine: x64_machine(), memo: abi_memo(empty_module()) }
+    let cx = NativeCode { on: .X86_64Linux, machine: linux_x64_machine(), memo: abi_memo(empty_module()) }
     cx.cmp(.Acc, .A3)
     let x64_cmp = cx.code.bytes
-    let ca = NativeCode { on: .Aarch64MacOs, machine: arm64_machine(), memo: abi_memo(empty_module()) }
+    let ca = NativeCode { on: .Aarch64MacOs, machine: macos_arm64_machine(), memo: abi_memo(empty_module()) }
     ca.cmp(.Acc, .A3)
     let a64_cmp = nft_a64_word(ca.code.bytes, 0u64)
 
@@ -2726,13 +2731,13 @@ test "native backend masks bool ABI lanes to bit 0 without masking Option or wor
     assert return_abi(m, mut memo, 12) == .Scalar { value: .Words { lanes: [.Int] } }
     assert param_abi(m, mut memo, 12, .Move) == .Scalar { value: .Words { lanes: [.Int] } }
 
-    let cx = NativeCode { on: .X86_64Linux, machine: x64_machine(), memo: abi_memo(empty_module()) }
+    let cx = NativeCode { on: .X86_64Linux, machine: linux_x64_machine(), memo: abi_memo(empty_module()) }
     cx.mask(.Acc, 1)
     let x64_mask = cx.code.bytes
-    let ca0 = NativeCode { on: .Aarch64Linux, machine: arm64_machine(), memo: abi_memo(empty_module()) }
+    let ca0 = NativeCode { on: .Aarch64Linux, machine: linux_arm64_machine(), memo: abi_memo(empty_module()) }
     ca0.mask(.A0, 1)
     let a64_mask_a0 = nft_a64_word(ca0.code.bytes, 0)
-    let ca9 = NativeCode { on: .Aarch64Linux, machine: arm64_machine(), memo: abi_memo(empty_module()) }
+    let ca9 = NativeCode { on: .Aarch64Linux, machine: linux_arm64_machine(), memo: abi_memo(empty_module()) }
     ca9.mask(.Acc, 1)
     let a64_mask_acc = nft_a64_word(ca9.code.bytes, 0)
 

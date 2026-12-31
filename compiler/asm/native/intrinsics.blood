@@ -236,54 +236,17 @@ fn NativeCode.interrupt_set(mut c: NativeCode, b: NativeBody) fails { NativeGap 
     c.st(.Ptr, off, .A1)
 }
 fn NativeCode.park(mut c: NativeCode, b: NativeBody, op: ParkOp, addr: u32, expected: Option<u32>) fails { NativeGap } {
-    if c.on is .Aarch64MacOs {
-        if op is .Wait {
-            let exp = expected ?? fail NativeGap.Inst(.MissingWaitValue)
-            // Stage addr in .Tmp (X10, outside GP lanes and addr_scratch) so .A0 cannot
-            // clobber expected if .Park operands are ever assigned to GP lanes.
-            c.get(b, .Tmp, addr)?
-            c.get(b, .A1, exp)?
-            c.mov(.A0, .Tmp)
-            c.mask(.A1, 0xffff_ffff)
-            c.imm(.A2, 4)
-            c.imm(.A3, 0)
-            c.call_c(b, "os_sync_wait_on_address")
-        } else {
-            c.get(b, .A0, addr)?
-            c.imm(.A1, 4)
-            c.imm(.A2, 0)
-            let sym = if op is .WakeAll {
-                "os_sync_wake_by_address_all"
-            } else {
-                "os_sync_wake_by_address_any"
-            }
-            c.call_c(b, sym)
-        }
-        return
-    }
-    c.get(b, .A1, addr)?
-    // syscall(SYS_futex, address, {WAIT,WAKE}_PRIVATE, value, 0, 0, 0)
-    c.imm(.A0, if c.x86() { 202 } else { 98 })
-    c.imm(.A2, if op is .Wait { 128 } else { 129 })
-    if op is .Wait { c.get(b, .A3, expected ?? fail NativeGap.Inst(.MissingWaitValue))? }
-    else { c.imm(.A3, if op is .WakeOne { 1 } else { 2147483647 }) }
-    c.imm(.A4, 0)
-    c.imm(.A5, 0)
-    if c.x86() { c.reserve(16); c.imm(.Acc, 0); c.st(.Sp, 0, .Acc) } else { mov_imm64(mut c.code, .X6, 0) }
-    c.call_c(b, "syscall")
-    if c.x86() { c.release(16) }
+    let park = c.machine.system.park
+    park(mut c, b, op, addr, expected).clone()?
 }
 
 fn NativeCode.global(mut c: NativeCode, b: NativeBody, def: u32) fails { NativeGap } {
-    let key = if c.x86() { native_lookup_sym(mut c, b.syms, def) } else { c.ext_syms.get_cloned(def) }
+    let find = c.machine.symbols.find
+    let key = find(mut c, b, def).clone()
     let name = key ?? fail NativeGap.Const(.MissingConstSymbol)
-    if b.dev { c.address(.Ptr, move name) }
-    else if c.x86() { lea_sym(mut c.code, .R11, name) }
-    else {
-        adrp_sym(mut c.code, .X16, name.clone())
-        add_pageoff_sym(mut c.code, .X16, .X16, name)
-        mov_reg(mut c.code, .X11, .X16)
-    }
+    if b.dev { c.address(.Ptr, move name); return }
+    let global_address = c.machine.symbols.global_address
+    global_address(mut c, move name)
 }
 
 /// A baked constant needs no import. A provider's global may itself contain
@@ -573,18 +536,9 @@ fn NativeCode.lane_op(mut c: NativeCode, b: NativeBody, dst: Option<u32>, ty: u3
 /// Emits literal [[SHA256_K]] data (not a host instruction stencil) into the constant pool or
 /// inline table and points `.A5` at it.
 priv fn NativeCode.sha_k(mut c: NativeCode) {
-    if c.x86() {
-        let _ = binfmt.align(mut c.code.consts, 4, 0)
-        let at = c.code.consts.len()
-        for k in SHA256_K { c.code.consts.push_u32_le(k) }
-        c.pool(.A5, at)
-    } else {
-        let next = c.label()
-        require_arm64_fit(adr_offset(mut c.code, .X5, 8))
-        c.jump(next)
-        for k in SHA256_K { c.code.bytes.push_u32_le(k) }
-        c.bind(next)
-    }
+    let table: Vec<u8> = Vec.with_capacity<u8>(256)
+    for k in SHA256_K { table.push_u32_le(k) }
+    c.constant_bytes(.A5, move table, 4)
 }
 priv fn NativeCode.ror32(mut c: NativeCode, d: G, by: u32) {
     let rotate_word = c.machine.narrow.rotate_word

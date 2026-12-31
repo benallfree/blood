@@ -1,11 +1,23 @@
-/// The instructions Blood's own code generator writes for 64-bit Arm.
+/// What Blood's own code generator writes for 64-bit Arm, with Arm's AAPCS64 calling convention.
 namespace compiler
 
-pub fn arm64_machine() -> Machine {
+pub const ARM64_FRAME: FrameRules = FrameRules {
+    saved_integers: 0x03ff, saved_floats: 0x00ff, largest: MAX_STACK_FRAME_BYTES - 1,
+}
+
+pub const ARM64_CALLS: CallRules = CallRules {
+    // `Arg(8)` is `x8`, which carries no argument.
+    integer_args: 8, result_address: .Some(.Arg(8)), results: [.A0, .A1, .A2, .A3], float_scratch: .Acc,
+    packs_stack_args: false, float_pair_bytes: 8, variadics_on_stack: false, copies_records: false,
+    clears_empty_result: false, names_other_modules: false,
+}
+
+pub fn arm64_machine(calls: CallRules, move system: MachineSystem) -> Machine {
     Machine {
-        name: "arm64", result: .A0, patch_branch: arm64_patch_branch,
+        name: "arm64", result: .A0,
         moves: MoveHooks {
             imm: a64m_imm, copy: a64m_copy, address: a64m_address, load: a64m_load, store: a64m_store,
+            clear_word: a64m_clear_word,
             load_scalar: a64m_load_scalar, copy_if: a64m_copy_if,
         },
         arithmetic: ArithmeticHooks {
@@ -40,6 +52,24 @@ pub fn arm64_machine() -> Machine {
             load: a64m_atomic_load, store: a64m_atomic_store, update: a64m_atomic_update, expected: .A3,
             compare_exchange: a64m_compare_exchange, fence: a64m_fence, pause: a64m_pause,
         },
+        frame: ARM64_FRAME, calls,
+        call_code: CallHooks {
+            enter: a64m_enter, leave: a64m_leave, release: a64m_release, direct: a64m_direct,
+            through_frame: a64m_through_frame, through_ptr: a64m_through_ptr, c_record: a64m_c_record,
+            before_c_call: a64m_before_c_call, c_bool: a64m_c_bool, store_vector: .None,
+            check_export: .Some(a64m_check_export),
+        },
+        symbols: SymbolHooks {
+            runtime_prefix: "blood_dev_", lists_externals: true, call: a64m_call, call_c: a64m_call_c,
+            import_c: a64m_import_c, c_address: a64m_c_address, address: a64m_symbol_address,
+            global_address: a64m_global_address, find: a64m_find, name_function: a64m_name_function,
+            jump_stub: .Some(a64m_jump_stub),
+        },
+        data: DataHooks {
+            constant: a64m_constant, trap: a64m_trap, empty_storage: a64m_empty_storage, wipes_in_release: false,
+            image: a64m_image,
+        },
+        system,
     }
 }
 
@@ -230,3 +260,125 @@ priv fn a64m_compare_exchange(mut c: NativeCode, n: u64) {
 }
 priv fn a64m_fence(mut c: NativeCode) { a64_dmb_ish(mut c.code) }
 priv fn a64m_pause(mut c: NativeCode) { a64_isb(mut c.code) }
+
+priv fn a64m_clear_word(mut c: NativeCode, base: G, at: i32) { str_w(mut c.code, .Xzr, base.arm(), at) }
+
+priv fn a64m_enter(mut c: NativeCode, frame: u64) {
+    stp_pre(mut c.code, .X29, .X30, .Sp, -16)
+    mov_reg(mut c.code, .X29, .Sp)
+    c.reserve(frame)
+}
+priv fn a64m_leave(mut c: NativeCode) {
+    mov_reg(mut c.code, .Sp, .X29)
+    ldp_post(mut c.code, .X29, .X30, .Sp, 16)
+    ret_lr(mut c.code)
+}
+priv fn a64m_release(mut c: NativeCode, n: u64) { add_imm_any(mut c.code, .Sp, .Sp, n.to_i32()) }
+priv fn a64m_direct(mut c: NativeCode, b: NativeBody, callee: u32) -> Result<(), NativeGap> {
+    if c.ext_syms.get_cloned(callee) is .Some(sym) { bl_sym(mut c.code, move sym); return .Ok(()) }
+    let .Some(row) = fn_row(c.memo.functions, callee) else { return .Err(NativeGap.Call(.MissingCallee)) }
+    bl(mut c.code, b.entries[row])
+    .Ok(())
+}
+priv fn a64m_through_frame(mut c: NativeCode, at: i32) {
+    ldr_x(mut c.code, .X16, .X29, at)
+    blr(mut c.code, .X16)
+}
+priv fn a64m_through_ptr(mut c: NativeCode) { blr(mut c.code, .X11) }
+priv fn a64m_c_record(mut c: NativeCode, m: BirModule, ty: u32) -> Result<NativeShape, NativeGap> {
+    try arm_record(m, mut c.memo, ty, c.on)
+}
+priv fn a64m_before_c_call(mut _c: NativeCode, _p: NativeSig, _variadic: bool) {}
+priv fn a64m_c_bool(mut c: NativeCode, bits: u64) -> G {
+    if bits < 64 { lsl_imm(mut c.code, .X9, .X0, 64 - bits.to_u32()) } else { c.mov(.Acc, .A0) }
+    .Acc
+}
+priv fn a64m_check_export(mut c: NativeCode, m: BirModule, f: BirFunction, name: str) -> Result<(), NativeGap> {
+    try a64l_export_gate(m, mut c.memo, f, name, c.on)
+}
+
+/// `name` as the system's object files spell a C symbol.
+priv fn a64m_c_symbol(c: NativeCode, name: str) -> str { "${c.machine.system.symbol_prefix}$name" }
+priv fn a64m_call(mut c: NativeCode, move name: str) {
+    let symbol = a64m_c_symbol(c, name)
+    bl_sym(mut c.code, move symbol)
+}
+priv fn a64m_call_c(mut c: NativeCode, _dev: bool, move name: str) { a64m_call(mut c, move name) }
+/// The development program finds the program's C functions by [[ARM64_C_IMPORT]].
+priv fn a64m_import_c(mut c: NativeCode, dev: bool, move name: str) {
+    if !dev { a64m_call(mut c, move name); return }
+    let symbol = a64m_c_symbol(c, name)
+    bl_sym(mut c.code, "$ARM64_C_IMPORT$symbol")
+}
+priv fn a64m_c_address(mut c: NativeCode, dev: bool, move name: str) -> bool {
+    if dev { return false }
+    let symbol = a64m_c_symbol(c, name)
+    adrp_sym(mut c.code, .X9, symbol.clone())
+    add_pageoff_sym(mut c.code, .X9, .X9, move symbol)
+    true
+}
+priv fn a64m_symbol_address(mut c: NativeCode, d: G, move name: str) {
+    bl_sym(mut c.code, "$ARM64_CONST_GETTER$name")
+    c.mov(d, .A0)
+}
+priv fn a64m_global_address(mut c: NativeCode, move name: str) {
+    adrp_sym(mut c.code, .X16, name.clone())
+    add_pageoff_sym(mut c.code, .X16, .X16, move name)
+    mov_reg(mut c.code, .X11, .X16)
+}
+priv fn a64m_find(mut c: NativeCode, _b: NativeBody, def: u32) -> Option<str> { c.ext_syms.get_cloned(def) }
+priv fn a64m_name_function(_m: BirModule, _def: u32, move exported: Option<str>, move supplied: Option<str>) -> Option<str> {
+    if supplied is .Some { supplied } else { exported }
+}
+priv fn a64m_jump_stub(mut c: NativeCode, move name: str) {
+    let done = c.label()
+    require_arm64_fit(adr_offset(mut c.code, .X9, 8))
+    c.jump(done)
+    jump_sym(mut c.code, move name)
+    c.bind(done)
+}
+
+/// The body owns its constants. No pointer relocation is needed when a body outgrows its slot or a
+/// worker maps it at a different base. Instructions keep them at a multiple of 4.
+priv fn a64m_constant(mut c: NativeCode, d: G, move bytes: Vec<u8>, _align: u64) {
+    let next = c.label()
+    require_arm64_fit(adr_offset(mut c.code, d.arm(), 8))
+    c.jump(next)
+    c.code.bytes.append_move(move bytes)
+    let _ = binfmt.align(mut c.code.bytes, 4, 0)
+    c.bind(next)
+}
+priv fn a64m_trap(mut c: NativeCode) { brk(mut c.code, 1) }
+priv fn a64m_empty_storage(mut c: NativeCode, _dev: bool, align: u64) -> bool {
+    if align <= 4 { c.cstring(.Acc, ""); return false }
+    if c.empty_storage_bytes == 0 { c.empty_storage = c.label() }
+    let need = native_align(align, 4)
+    if need > c.empty_storage_bytes { c.empty_storage_bytes = need }
+    bl(mut c.code, c.empty_storage)
+    true
+}
+/// Writes the function that `a64m_empty_storage` calls and its zeroed bytes, after every body and trap.
+priv fn a64m_write_empty_storage(mut c: NativeCode) {
+    if c.empty_storage_bytes == 0 { return }
+    c.bind(c.empty_storage)
+    require_arm64_fit(adr_offset(mut c.code, .X9, 8))
+    ret_lr(mut c.code)
+    binfmt.push_zeros(mut c.code.bytes, c.empty_storage_bytes)
+}
+priv fn a64m_image(move c: NativeCode, move symbols: Vec<ObjSymDef>) -> Result<ObjImage, NativeGap> {
+    a64m_write_empty_storage(mut c)
+    let finished = try native_check_finish(c.code.finish(arm64_patch_branch))
+    if finished is .Err(gap) { return .Err(gap) }
+    if !c.code.relocs.is_empty() {
+        let seen: Map<str, ()> = Map.with_capacity<str, ()>(symbols.len())
+        for s in symbols { seen.insert_str_view(s.name, ()) }
+        for r in c.code.relocs {
+            let before = seen.len()
+            seen.insert_str_view(r.symbol, ())
+            if seen.len() > before {
+                symbols.push(ObjSymDef { name: r.symbol.clone(), kind: .Undefined, section: .Text, at: 0 })
+            }
+        }
+    }
+    .Ok(ObjImage { target: .Aarch64, text: c.code.bytes, rodata: [], symbols, relocs: c.code.relocs })
+}

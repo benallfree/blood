@@ -2420,7 +2420,7 @@ test "clang links and runs x64 fastcc records and coerced enums across native an
     let p_s = single.functions[2].function.params[0].clone()
     let p_e = single.functions[2].function.params[1].clone()
     single.functions[2].function.params = [p_e, p_s]
-    let nc1 = NativeCode { on: .X86_64Linux, machine: x64_machine(), memo: abi_memo(single) }
+    let nc1 = NativeCode { on: .X86_64Linux, machine: linux_x64_machine(), memo: abi_memo(single) }
     let sig1 = nc1.fn_sig(single, single.functions[2].function)?
     let sig1_ok = sig1.args[0].lanes.len() == 1 && sig1.args[0].lanes[0] is .Gp(0)
         && sig1.args[1].lanes.len() == 1 && sig1.args[1].lanes[0] is .Gp(1)

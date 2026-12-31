@@ -37,6 +37,51 @@ priv fn linux_arm64_futex_wake_all(mut out: str) {
 
 pub fn linux_arm64_park(mut out: str, mut fe: FnEmitter, on: ParkCall) { push_futex_park(mut out, mut fe, on, "98") }
 
+priv const A64_STACK_PAGE: u64 = 4096u64
+priv const A64_UNPROBED_LIMIT: u64 = 1024u64
+
+/// Linux has no chkstk helper. Every AArch64 prologue starts with `stp x29, x30, [sp, #-16]!`,
+/// so reservations under 1 KiB skip probing (a frame plus nested outgoing call and callee `stp`
+/// stays at most 2,032 bytes, well under 4 KiB, keeping small frames byte-identical to Darwin).
+/// For 1 KiB or more, subtract and touch the first 1 KiB strictly inside `[old_sp - n, old_sp)`
+/// (never writing at or above the incoming `sp`, preserving saved `x29` and caller slots while
+/// landing at `<= 3,040` bytes below the prior probe), then step down every 4 KiB and touch any
+/// remaining tail so final `sp` is probed. `x16` is volatile scratch, leaving `.Acc` (x9) live.
+priv fn a64_linux_reserve(mut a: CodeBuffer, n: u64) {
+    if n == 0u64 { return }
+    if n < A64_UNPROBED_LIMIT {
+        add_imm_any(mut a, XReg.Sp, XReg.Sp, -n.to_i32())
+        return
+    }
+    add_imm_any(mut a, XReg.Sp, XReg.Sp, -A64_UNPROBED_LIMIT.to_i32())
+    str_x(mut a, XReg.Xzr, XReg.Sp, 0)
+    let rem = n - A64_UNPROBED_LIMIT
+    let tail = rem % A64_STACK_PAGE
+    let full = rem - tail
+    if full != 0u64 {
+        let step = -A64_STACK_PAGE.to_i32()
+        mov_imm64(mut a, XReg.X16, full)
+        let probe = a.label()
+        let _ = a.bind(probe)
+        add_imm_any(mut a, XReg.Sp, XReg.Sp, step)
+        str_x(mut a, XReg.Xzr, XReg.Sp, 0)
+        add_imm_any(mut a, XReg.X16, XReg.X16, step)
+        cbnz(mut a, XReg.X16, probe)
+    }
+    if tail != 0u64 {
+        add_imm_any(mut a, XReg.Sp, XReg.Sp, -tail.to_i32())
+        str_x(mut a, XReg.Xzr, XReg.Sp, 0)
+    }
+}
+priv fn linux_arm64_reserve(mut c: NativeCode, n: u64) { a64_linux_reserve(mut c.code, n) }
+priv fn linux_arm64_native_park(mut c: NativeCode, b: NativeBody, op: ParkOp, addr: u32, expected: Option<u32>) -> Result<(), NativeGap> {
+    try linux_native_park(mut c, b, op, addr, expected, 98)
+}
+
+pub fn linux_arm64_machine() -> Machine {
+    arm64_machine(ARM64_CALLS, MachineSystem { symbol_prefix: "", reserve: linux_arm64_reserve, park: linux_arm64_native_park })
+}
+
 pub fn linux_arm64_hooks() -> TargetHooks {
-    TargetHooks { machine: .Some(arm64_machine), ..linux_hooks(linux_arm64_park, linux_arm64_futex_wake_all, arm64_cpu_hooks()) }
+    TargetHooks { machine: .Some(linux_arm64_machine), ..linux_hooks(linux_arm64_park, linux_arm64_futex_wake_all, arm64_cpu_hooks()) }
 }

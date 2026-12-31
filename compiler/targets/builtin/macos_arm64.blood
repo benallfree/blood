@@ -25,9 +25,23 @@ pub const TARGET_MACOS_ARM64: TargetDefinition = TargetDefinition {
     create_new_open_flags: .Some(DARWIN_CREATE_NEW | std.os.o_nofollow_for(false, .Aarch64)),
 }
 
+/// The system's own function touches each page of a large frame. It takes the size in `x9`.
+priv fn macos_arm64_reserve(mut c: NativeCode, n: u64) {
+    if n >= 4096 {
+        mov_imm64(mut c.code, .X9, n)
+        bl_sym(mut c.code, "___chkstk_darwin")
+    }
+    add_imm_any(mut c.code, .Sp, .Sp, -n.to_i32())
+}
+
+pub fn macos_arm64_machine() -> Machine {
+    let calls = CallRules { packs_stack_args: true, variadics_on_stack: true, ..ARM64_CALLS }
+    arm64_machine(calls, MachineSystem { symbol_prefix: "_", reserve: macos_arm64_reserve, park: apple_native_park })
+}
+
 pub fn macos_arm64_hooks() -> TargetHooks {
     let hooks = apple_hooks()
     hooks.cpu.sha512 = arm64_sha512_always
-    hooks.machine = .Some(arm64_machine)
+    hooks.machine = .Some(macos_arm64_machine)
     hooks
 }
