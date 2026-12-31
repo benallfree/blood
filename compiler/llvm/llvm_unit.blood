@@ -398,7 +398,7 @@ priv fn emit_unit_body_in(
     // Pin `@__blood_hot_unwind` through a retained pointer constant in `--dylib` (`RtMode.Shared`)
     // images that publish hot leases so a pre-patch `--export-rt` host fails `dlopen` eagerly
     // (even under `RTLD_LAZY`) instead of running without a TLS-word-33 unwinder.
-    if input.rt_mode is RtMode.Shared && target_system(target).has_host_process && unit_name_is_hot_lease_claim(input.self_sym.unit_name) {
+    if input.rt_mode is RtMode.Shared && !target_system(target).freestanding && unit_name_is_hot_lease_claim(input.self_sym.unit_name) {
         let pal = ptr_bytes(target_ptr_width(target))
         e.traps.sites.push(decl_row("@__blood_hot_unwind", "declare void @__blood_hot_unwind(i64) cold noinline nounwind"))
         e.traps.sites.push(global_row("@__blood_require_hot_unwind", "@__blood_require_hot_unwind = internal constant ptr @__blood_hot_unwind, align $pal\n", true))
