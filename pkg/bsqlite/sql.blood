@@ -237,6 +237,8 @@ priv enum MathFn {
 
 @derive(Copy, Eq, Show)
 priv enum Scalar {
+    /// One row of an ordered group_concat, and the text put in order from such rows.
+    PackTerm, SortTerms,
     Abs, Length, Octets, TypeOf, Lower, Upper, Hex, Coalesce, NullIf, If,
     SearchedCase, SimpleCase, Cast(Affinity), Char, BitNot, Least, Greatest,
     Core(CoreFn), Date(DateFn), Json(JsonFn), Math(MathFn),
@@ -246,7 +248,7 @@ priv enum Scalar {
 priv struct Call { priv func: Scalar, priv first: u32, priv count: u32 }
 
 @derive(Copy, Eq, Show)
-priv enum JoinKind { First, Inner, Left }
+priv enum JoinKind { First, Inner, Left, Right, Full }
 
 @derive(Copy, Eq, Show)
 priv enum NullPlacement { Native, First, Last }
@@ -282,6 +284,8 @@ priv struct Source {
     priv join: JoinKind,
     priv on: Option<ExprId>,
     priv using_cols: Vec<str>,
+    /// NATURAL: joined on every column name both sides share.
+    priv natural: bool = false,
 }
 
 pub struct CommonTable {
@@ -445,6 +449,9 @@ pub struct Query {
     pub has_limit: bool = false,
     pub has_offset: bool = false,
     pub skip_proj: u64 = 0,
+    /// USING columns of RIGHT and FULL joins: the left column and the first of the two `args` of coalesce(left, right).
+    priv either: Vec<(u32, u32)> = [],
+    priv either_all: Vec<(u32, u32)> = [],
     priv union_one: UnionOne = .Bare,
     pub distinct: bool,
     pub row_order: Option<bool> = .None,
@@ -794,7 +801,9 @@ priv fn aggregate_of(name: str) -> Option<Aggregate> {
 /// record entries there) and, when `max_terms` is `.Some`, rejecting more
 /// than `limit` terms with `.Sql`. Zero-argument calls pass `.None` because
 /// SQLite discards their `ORDER BY` clause before enforcing `SQLITE_LIMIT_COLUMN`.
-priv fn parse_agg_order_by(mut p: Parser, mut q: Query, max_terms: Option<u64>) fails { Error } {
+priv fn parse_agg_order_by(mut p: Parser, mut q: Query, max_terms: Option<u64>) -> Vec<ExprId> fails { Error } {
+    // Each term, then how it sorts: 1 for DESC, plus 2 for NULLS FIRST or 4 for NULLS LAST.
+    let found: Vec<ExprId> = []
     p.pos += 2
     let aggs_before: u64 = q.agg_args.len()
     let wins_before: u64 = q.windows.len()
@@ -804,17 +813,21 @@ priv fn parse_agg_order_by(mut p: Parser, mut q: Query, max_terms: Option<u64>) 
             if terms >= limit { fail .Sql { at: p.peek().off } }
         }
         terms += 1
-        let _ = parse_expr(mut p, mut q, 0)?
-        if p.word("DESC") || p.word("ASC") { p.pos += 1 }
+        let term: ExprId = parse_expr(mut p, mut q, 0)?
+        let how: i64 = 0
+        if p.word("DESC") { how = 1; p.pos += 1 } else if p.word("ASC") { p.pos += 1 }
         if p.consume("NULLS") {
-            if !p.consume("LAST") { p.expect("FIRST")? }
+            if p.consume("LAST") { how += 4 } else { p.expect("FIRST")?; how += 2 }
         }
+        found.push(term)
+        found.push(push_node(mut q, ExprKind.Lit(Val.Int(how))))
         if p.punct(',') { p.pos += 1 } else { break }
     }
     if q.agg_args.len() != aggs_before || q.windows.len() != wins_before { fail Error.Sql { at: p.peek().off } }
+    found
 }
 
-priv fn parse_aggregate(mut p: Parser, mut q: Query, func: Aggregate, require_sep: bool) -> ExprId fails { Error } {
+priv fn parse_aggregate(mut p: Parser, mut q: Query, func: Aggregate, require_sep: bool, json: JsonGroup) -> ExprId fails { Error } {
     let distinct: bool = p.consume("DISTINCT")
     let all_kw: bool = !distinct && p.consume("ALL")
     let arg: Option<ExprId> = .None
@@ -837,17 +850,27 @@ priv fn parse_aggregate(mut p: Parser, mut q: Query, func: Aggregate, require_se
             return scalar_call(mut q, if func is .Min { .Least } else { .Greatest }, move args)
         }
         arg = .Some(first)
+        match json {
+            .None => (),
+            .Array => arg = .Some(scalar_call(mut q, .Json(.JsonQuote), [first])),
+            .Object => {
+                p.expect_punct(',')?
+                let value: ExprId = parse_expr(mut p, mut q, 0)?
+                arg = .Some(json_member(mut q, first, value))
+            }
+        }
     }
     let separator: Option<ExprId> = .None
-    if func is .Concat && !distinct && p.punct(',') {
+    if func is .Concat && json is .None && !distinct && p.punct(',') {
         p.pos += 1
         separator = .Some(parse_expr(mut p, mut q, 0)?)
     }
     if require_sep && separator is .None { fail Error.Sql { at: p.peek().off } }
     let has_order: bool = false
+    let terms: Vec<ExprId> = []
     if !has_star && p.word("ORDER") && p.word_at(1, "BY") {
         let order_limit: Option<u64> = if arg is .Some(_) { .Some(MAX_CALL_ORDER_TERMS) } else { .None }
-        parse_agg_order_by(mut p, mut q, order_limit)?
+        terms = parse_agg_order_by(mut p, mut q, order_limit)?
         has_order = true
     }
     p.expect_punct(')')?
@@ -859,9 +882,17 @@ priv fn parse_aggregate(mut p: Parser, mut q: Query, func: Aggregate, require_se
         p.expect_punct(')')?
     }
     let over_here: bool = is_over_clause(p)
+    let packed: bool = false
     if has_order {
         if arg is .Some && over_here { fail Error.Sql { at: p.peek().off } }
-        q.has_ordered_agg = true
+        // Order changes only what group_concat returns.
+        if func is .Concat && arg is .Some(value) && !over_here {
+            let parts: Vec<ExprId> = [value, separator ?? push_text(mut q, ",")]
+            parts.append_move(move terms)
+            arg = .Some(scalar_call(mut q, .PackTerm, move parts))
+            separator = .Some(push_text(mut q, ""))
+            packed = true
+        }
     }
     let spec: AggArg = AggArg { func, arg, distinct, separator, filter }
     if over_here {
@@ -872,7 +903,29 @@ priv fn parse_aggregate(mut p: Parser, mut q: Query, func: Aggregate, require_se
     }
     let index: u32 = q.agg_args.len().to_u32()
     q.agg_args.push(spec)
-    push_node(mut q, ExprKind.Agg(index))
+    let done: ExprId = push_node(mut q, ExprKind.Agg(index))
+    if packed { scalar_call(mut q, .SortTerms, [done]) } else { done }
+}
+
+/// What a JSON aggregate collects: values for an array, or `"key":value` pairs.
+@derive(Copy)
+priv enum JsonGroup { None, Array, Object }
+
+priv fn push_text(mut q: Query, text: str) -> ExprId {
+    let span = intern(mut q, text)
+    push_node(mut q, ExprKind.Lit(Val.LitText { off: span.off, len: span.len }))
+}
+
+priv fn json_member(mut q: Query, key: ExprId, value: ExprId) -> ExprId {
+    let word: ExprId = scalar_call(mut q, .Cast(.Text), [key])
+    let quoted: ExprId = scalar_call(mut q, .Json(.JsonQuote), [word])
+    let colon: ExprId = push_text(mut q, ":")
+    let shown: ExprId = scalar_call(mut q, .Json(.JsonQuote), [value])
+    // SQLite leaves out members whose name is NULL.
+    let missing: ExprId = push_node(mut q, ExprKind.IsNull(BoolArg { operand: word, negated: false }))
+    let nothing: ExprId = push_node(mut q, ExprKind.Lit(Val.Null))
+    let member: ExprId = scalar_call(mut q, .Core(.Concat), [quoted, colon, shown])
+    scalar_call(mut q, .If, [missing, nothing, member])
 }
 
 /// Arguments are appended together *after* parsing. Nested lists cannot

@@ -623,7 +623,7 @@ priv fn join_modifier_bit(b: [u8], t: Token) -> u8 {
     0
 }
 
-priv fn parse_join_kind(mut p: Parser) -> Option<(JoinKind, bool)> fails { Error } {
+priv fn parse_join_kind(mut p: Parser) -> Option<(JoinKind, bool, bool)> fails { Error } {
     let first_at: u64 = p.peek().off
     let bits: u8 = 0
     let count: u8 = 0
@@ -642,9 +642,10 @@ priv fn parse_join_kind(mut p: Parser) -> Option<(JoinKind, bool)> fails { Error
     if (is_inner && (is_outer_side || has_outer)) || (has_outer && !is_outer_side) {
         fail Error.Sql { at: first_at }
     }
-    if (bits & (JT_NATURAL | JT_RIGHT)) != 0 { fail Error.Unsupported }
-    let kind: JoinKind = if (bits & JT_LEFT) != 0 { .Left } else { .Inner }
-    .Some((kind, (bits & JT_CROSS) != 0))
+    let left: bool = (bits & JT_LEFT) != 0
+    let right: bool = (bits & JT_RIGHT) != 0
+    let kind: JoinKind = if left && right { .Full } else if left { .Left } else if right { .Right } else { .Inner }
+    .Some((kind, (bits & JT_CROSS) != 0, (bits & JT_NATURAL) != 0))
 }
 
 priv const TABLE_INFO_COLUMNS: str = "SELECT 0 AS cid, '' AS name, '' AS type, 0 AS \"notnull\", NULL AS dflt_value, 0 AS pk"
@@ -660,6 +661,7 @@ priv fn opens_tables(p: Parser) -> bool {
 priv fn parse_sources(mut p: Parser, mut q: Query) fails { Error } {
     let join: JoinKind = .First
     let cross: bool = false
+    let natural: bool = false
     // Where each open `(` that holds tables, not a query, started.
     let groups: Vec<u64> = []
     loop {
@@ -685,6 +687,7 @@ priv fn parse_sources(mut p: Parser, mut q: Query) fails { Error } {
             base = fragment_base(p, p.peek().off)
             sql = p.nested()?
             for _ in 0..extra { p.expect_punct(')')? }
+            uses = fragment_slots(p.slots, base, sql.len())
         } else {
             if ddl_word_in(p.b, p.peek(), DDL_NAME_WORDS) { fail Error.Sql { at: p.peek().off } }
             name = p.ident()?
@@ -742,6 +745,7 @@ priv fn parse_sources(mut p: Parser, mut q: Query) fails { Error } {
         let on: Option<ExprId> = .None
         let using_cols: Vec<str> = []
         if !(join is .First) {
+            if natural && (p.word("ON") || p.word("USING")) { fail Error.Unsupported }
             if p.consume("ON") {
                 p.in_join_on = true
                 on = .Some(parse_expr(mut p, mut q, 0)?)
@@ -749,20 +753,21 @@ priv fn parse_sources(mut p: Parser, mut q: Query) fails { Error } {
             }
             else if p.consume("USING") { using_cols = ident_list(mut p)? }
         }
-        q.sources.push(Source { tvf_kind, tvf_args, info, name, alias, sql, join, cross, on, using_cols, hint, in_main, after_with, base, uses })
+        q.sources.push(Source { tvf_kind, tvf_args, info, name, alias, sql, join, cross, natural, on, using_cols, hint, in_main, after_with, base, uses })
         // `(a JOIN b)` at the start reads the same without its parentheses.
         while groups.len() != 0 && p.punct(')') {
             if groups[groups.len() - 1] != 0 { fail Error.Unsupported }
             let _ = try groups.pop()
             p.pos += 1
         }
-        if p.punct(',') { p.pos += 1; join = .Inner; cross = false; continue }
-        let .Some((next_join, next_cross)) = parse_join_kind(mut p)? else {
+        if p.punct(',') { p.pos += 1; join = .Inner; cross = false; natural = false; continue }
+        let .Some((next_join, next_cross, next_natural)) = parse_join_kind(mut p)? else {
             if groups.len() != 0 { fail Error.Sql { at: p.peek().off } }
             break
         }
         join = next_join
         cross = next_cross
+        natural = next_natural
     }
 }
 

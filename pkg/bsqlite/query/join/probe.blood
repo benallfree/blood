@@ -1320,12 +1320,10 @@ priv fn filter_source(q: Query, t: TableRef, rel: Relation, start: u64, width: u
     Kept { active: true, applied: true, rows: move keep }
 }
 
-priv const MAX_JOIN_STEPS: u64 = 25_000_000
-
 @inline
-priv fn join_step(mut tuple: Tuple) fails { Error } {
+priv fn join_step(mut p: Pager, mut tuple: Tuple) needs { std.sys.Fs } fails { Error } {
     tuple.steps += 1
-    if tuple.steps > MAX_JOIN_STEPS { fail Error.ResourceLimit }
+    check_limit(mut p)?
 }
 
 @inline
@@ -1446,7 +1444,7 @@ priv fn clear_join_step_row(sp: StepPlan, bytes: u64, mut tuple: Tuple) {
 
 @inline
 priv fn join_try_row(mut p: Pager, mut q: Query, t: TableRef, schema: Schema, env: Scope, ids: [u64], scans: [SourceScan], steps: [StepPlan], k: u64, rel: Relation, at: u64, bytes: u64, res: Residual, mut tuple: Tuple, mut probes: Vec<ProbeState>, mut acc: Acc, mut out: Output) -> bool needs { std.sys.Fs } fails { Error } {
-    join_step(mut tuple)?
+    join_step(mut p, mut tuple)?
     let sp: StepPlan = steps[k]
     load_join_step_row(sp, rel.rows[at].vals.view_of(), mut tuple)?
     let accept: bool = join_try_loaded(mut p, mut q, t, schema, env, ids, scans, steps, k, res, mut tuple, mut probes, mut acc, mut out)?

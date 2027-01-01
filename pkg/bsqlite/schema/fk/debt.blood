@@ -55,7 +55,7 @@ priv fn constraint_log_with_key(hash_key: std.crypto.SipKey) -> ConstraintLog {
     ConstraintLog { live: std.SecureMap.with_key<Vec<u8>, u64>(hash_key), hash_key }
 }
 priv struct RuleState {
-    priv recursive: bool = false, priv cache: TriggerCache, priv flow: TriggerFlow = .Continue,
+    priv recursive: bool = false, priv query_only: bool = false, priv cache: TriggerCache, priv flow: TriggerFlow = .Continue,
     priv schema_used: bool = false, priv foreign_keys: bool = false, priv defer_all: bool = false,
     priv log: ConstraintLog, priv repair: bool = false, priv callbacks: bool = false,
 }

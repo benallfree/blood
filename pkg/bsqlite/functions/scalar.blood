@@ -241,6 +241,8 @@ priv fn eval_call(q: Query, row: RowView, x: Call, mut tmp: std.bytes.Bytes) -> 
     if x.func is .SimpleCase | .SearchedCase | .If {
         return eval_case(q, row, x.func is .SimpleCase, args, mut tmp)?
     }
+    if x.func is .PackTerm { return eval_pack_term(q, row, args, mut tmp)? }
+    if x.func is .SortTerms { return eval_sort_terms(q, row, args[0], mut tmp)? }
     if x.func is .Char { return chars(q, row, args, mut tmp)? }
     if x.func is .Least | .Greatest { return extremum(q, row, args, x.func is .Least, mut tmp)? }
     if x.func is .Coalesce {

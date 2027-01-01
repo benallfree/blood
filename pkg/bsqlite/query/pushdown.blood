@@ -533,7 +533,7 @@ priv fn collect_source_pushdown(
 ) -> Vec<PushItem> {
     if env.pass is .Describe || env.describe_only || env.tracking { return [] }
     if push_budget_exhausted(env, depth) { return [] }
-    if q.arms.len() > 0 || q.sources[src_idx].join is .Left { return [] }
+    if q.arms.len() > 0 || q.sources[src_idx].join is .Left || last_right_join(q) is .Some { return [] }
     let inner_on = has_inner_on(q)
     if q.filter is .None && !inner_on { return [] }
     let .Some(kind) = push_source_kind(s, env, q.sources[src_idx]) else { return [] }

@@ -706,6 +706,7 @@ priv fn fetch_miss(mut p: Pager, id: PageId, at: VisibilityAt, hint: ReadHint, g
 
 @inline
 priv fn fetch(mut p: Pager, id: PageId, at: VisibilityAt, hint: ReadHint) -> Ticket needs { std.sys.Fs } fails { Error } {
+    check_limit(mut p)?
     let gen = 0u64
     let record_edit = false
     if at is .Current {

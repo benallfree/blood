@@ -1,0 +1,139 @@
+namespace bsqlite
+
+// RIGHT and FULL joins. The tables up to the last such join are joined row by
+// row into one relation, and the query then reads that relation as its first source.
+
+priv fn keeps_left(kind: JoinKind) -> bool { kind is .Left | .Full }
+priv fn keeps_right(kind: JoinKind) -> bool { kind is .Right | .Full }
+
+/// The last source that keeps its own unmatched rows.
+priv fn last_right_join(q: Query) -> Option<u64> {
+    let i = q.sources.len()
+    while i > 0 {
+        i -= 1
+        if keeps_right(q.sources[i].join) { return .Some(i) }
+    }
+    .None
+}
+
+priv fn load_joined(row: [OwnedVal], start: u64, mut tuple: Tuple) fails { Error } {
+    for k in 0..row.len { tuple.values[start + k] = lend_join_val(row[k], mut tuple.bytes)? }
+}
+
+priv fn joined_row(left: [OwnedVal], right: [OwnedVal]) -> OutRow {
+    let vals: Vec<OwnedVal> = Vec.with_capacity(left.len + right.len)
+    let bytes = 80u64
+    for v in left { bytes += 16 + owned_len(v); vals.push(v.clone()) }
+    for v in right { bytes += 16 + owned_len(v); vals.push(v.clone()) }
+    OutRow { vals, keys: [], ord: 0, bytes }
+}
+
+priv fn owned_len(v: OwnedVal) -> u64 {
+    match v { .Text(b) | .Blob(b) => b.len(), _ => 0 }
+}
+
+/// Joins sources `0..=last` and returns the relation holding every combination.
+priv fn joined_prefix(mut p: Pager, mut q: Query, t: TableRef, schema: Schema, mut env: Scope, ids: [u64], last: u64) -> Relation needs { std.sys.Fs } fails { Error } {
+    let starts: Vec<u64> = []
+    let total: u64 = 0
+    for i in 0..ids.len {
+        starts.push(total)
+        total += env.tables[ids[i]].cols.len()
+    }
+    let tuple: Tuple = Tuple { values: Vec.filled(total, Val.Null), bytes: std.bytes.Bytes.new(), key: std.bytes.Bytes.new(), sql: q.sql }
+    let tmp = std.bytes.Bytes.new()
+    let retained: u64 = 0
+    for i in 0..=last {
+        if !(q.sources[i].tvf_kind is .None) { fail Error.Unsupported }
+        if env.tables[ids[i]].outer is .Some(tidx) {
+            let table: Table = schema.tables[tidx]
+            let width = env.tables[ids[i]].cols.len()
+            let scan = build_source_scan(q, table, starts[i], width)?
+            let (rel, added, _) = materialize_join_source(mut p, q, t, schema, tidx, starts[i], scan, .FullTable, [], mut retained, mut tuple, mut tmp)?
+            // Stored rows hold only the columns the query reads.
+            let (packed, locals) = step_packing(scan)
+            if packed {
+                for row in mut rel.rows {
+                    let full: Vec<OwnedVal> = Vec.filled(width, OwnedVal.Null)
+                    for j in 0..locals.len() { full[locals[j].to_u64()] = row.vals[j].clone() }
+                    row.vals = move full
+                }
+            }
+            env.tables[ids[i]] = move rel
+            env.retained += added
+        }
+    }
+    for v in 0..total { tuple.values[v] = Val.Null }
+    tuple.bytes.clear()
+    let result = relation()
+    let rows: Vec<OutRow> = []
+    for r in env.tables[ids[0]].rows { rows.push(joined_row(r.vals.view_of(), [])) }
+    for i in 1..=last {
+        let kind = q.sources[i].join
+        let width = env.tables[ids[i]].cols.len()
+        let nulls: Vec<OwnedVal> = Vec.filled(width, OwnedVal.Null)
+        let count = env.tables[ids[i]].rows.len()
+        let used: Vec<bool> = Vec.filled(count, false)
+        let next: Vec<OutRow> = []
+        for left in rows {
+            tuple.bytes.clear()
+            load_joined(left.vals.view_of(), 0, mut tuple)?
+            let mark = tuple.bytes.len()
+            let matched = false
+            for j in 0..count {
+                join_step(mut p, mut tuple)?
+                load_joined(env.tables[ids[i]].rows[j].vals.view_of(), starts[i], mut tuple)?
+                let fits = match q.sources[i].on { .Some(on) => eval_filters(q, t, [on], tuple, mut tmp)?, .None => true }
+                for k in 0..width { tuple.values[starts[i] + k] = Val.Null }
+                tuple.bytes.truncate(mark)
+                if !fits { continue }
+                matched = true
+                used[j] = true
+                let row = joined_row(left.vals.view_of(), env.tables[ids[i]].rows[j].vals.view_of())
+                charge(mut result.retained, row.bytes)?
+                next.push(move row)
+            }
+            if !matched && keeps_left(kind) {
+                let row = joined_row(left.vals.view_of(), nulls.view_of())
+                charge(mut result.retained, row.bytes)?
+                next.push(move row)
+            }
+        }
+        if keeps_right(kind) {
+            let blank: Vec<OwnedVal> = Vec.filled(starts[i], OwnedVal.Null)
+            for j in 0..count {
+                if used[j] { continue }
+                let row = joined_row(blank.view_of(), env.tables[ids[i]].rows[j].vals.view_of())
+                charge(mut result.retained, row.bytes)?
+                next.push(move row)
+            }
+        }
+        rows = move next
+    }
+    for i in 0..=last { result.cols.append_cloned(env.tables[ids[i]].cols) }
+    for i in 0..rows.len() { rows[i].ord = i }
+    result.rows = move rows
+    result
+}
+
+/// Runs the query with the joined tables as its first source.
+priv fn scan_after_right_join(mut p: Pager, mut q: Query, t: TableRef, schema: Schema, mut env: Scope, ids: [u64], last: u64, mut acc: Acc, mut out: Output) -> Plan needs { std.sys.Fs } fails { Error } {
+    let rel = joined_prefix(mut p, mut q, t, schema, mut env, ids, last)?
+    for i in 0..rel.cols.len() { rel.cols[i].source = 0; rel.cols[i].generated_virtual = false; rel.cols[i].slot = i.to_i64() }
+    let id = store_table(mut env, move rel)?
+    let left_ids: Vec<u64> = [id]
+    for i in (last + 1)..ids.len { left_ids.push(ids[i]) }
+    let cols: Vec<ColSpec> = t.cols.to_vec()
+    for i in 0..cols.len() {
+        let from = cols[i].source.to_u64()
+        cols[i].source = if from <= last { 0u32 } else { (from - last).to_u32() }
+        if from <= last { cols[i].generated_virtual = false; cols[i].slot = i.to_i64() }
+    }
+    let sources: Vec<Source> = [Source { name: "", alias: .None, sql: "", join: .First, on: .None, using_cols: [] }]
+    for i in (last + 1)..q.sources.len() { sources.push(q.sources[i].clone()) }
+    let whole = std.mem.replace(mut q.sources, move sources)
+    let moved = TableRef { cols: cols.view_of(), rowid_alias: .None, root: 0 }
+    let ran = try scan_relations(mut p, mut q, moved, schema, mut env, left_ids.view_of(), mut acc, mut out)
+    q.sources = move whole
+    match move ran { .Ok(plan) => plan, .Err(e) => fail e }
+}
