@@ -1,0 +1,6 @@
+/// Generates a chip's register package from its CMSIS-SVD file.
+Package {
+    name: "svd_registers"
+    entry: "svd_registers.main"
+    deps: [Dep { name: "xml" }]
+}

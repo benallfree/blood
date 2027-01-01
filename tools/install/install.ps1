@@ -5,20 +5,20 @@
     Per-user, zero-UAC Windows installer and lock-safe atomic upgrader for Blood.
 
 .DESCRIPTION
-    Installs or upgrades Blood into %LOCALAPPDATA%\Programs\Blood (or -InstallRoot)
-    from a verified blood-<ver>-windows-x86_64.zip archive:
+    Installs or upgrades Plasma, Ben Allfree's fork of Blood, into %LOCALAPPDATA%\Programs\Plasma (or -InstallRoot)
+    from a verified plasma-<ver>-windows-x86_64.zip archive:
       - Verifies SHA-256 against SHA256SUMS.txt BEFORE extracting any bytes (fail-closed).
       - Optionally verifies the caller-supplied release manifest digest (-ExpectedSha256)
         against SHA256SUMS.txt before download and before extraction, and against the
         archive's actual SHA-256 before extraction (fail-closed).
       - Limits offline archive snapshots to 512 MiB.
       - Extracts into a same-volume .stage-<guid> directory with Zip-Slip path guards.
-      - Smoke-runs .stage-<guid>\bin\blood.exe --version before modifying live files.
+      - Smoke-runs .stage-<guid>\bin\plasma.exe --version before modifying live files.
       - Places versioned share\blood\std-store-<ver>-<sha12> side-by-side FIRST (or reuses
         an existing matching slot in place; never moves legacy share\blood\std-store on the
         critical path), leaf-renames bin\* executables to bin\.*.old-<ts><ext>, atomically
         switches share\blood\std-store.current, swaps root files, and retires orphaned files
-        from the prior manifest so upgrades succeed with zero downtime even while blood.exe
+        from the prior manifest so upgrades succeed with zero downtime even while plasma.exe
         is running with memory-mapped std-store packs open.
       - Rolls back uncommitted swap changes on swap or manifest faults and on Ctrl+C interruption,
         and reports cleanly if rollback was complete or partial.
@@ -37,7 +37,7 @@
 
 .EXAMPLE
     # Offline / CI install without touching HKCU\Environment:
-    pwsh -File tools/install/install.ps1 -ArchivePath dist\blood-0.1.0-windows-x86_64.zip `
+    pwsh -File tools/install/install.ps1 -ArchivePath dist\plasma-0.1.0-windows-x86_64.zip `
         -ChecksumsPath dist\SHA256SUMS.txt -InstallRoot C:\tmp\blood-test -NoPathUpdate
 
 .EXAMPLE
@@ -47,7 +47,7 @@
 [CmdletBinding()]
 param(
     [string]$Version = "latest",
-    [string]$Repo = "anomalyco/blood",
+    [string]$Repo = "bloodhq/plasma",
     [string]$Arch = "",
     [string]$ArchivePath = "",
     [string]$ChecksumsPath = "",
@@ -572,7 +572,7 @@ function New-BloodDirectoryForce {
 }
 
 function New-BloodPrivateDownloadDirectory {
-    $path = Join-Path ([System.IO.Path]::GetTempPath()) ("blood-dl-" + [guid]::NewGuid().ToString('N'))
+    $path = Join-Path ([System.IO.Path]::GetTempPath()) ("plasma-dl-" + [guid]::NewGuid().ToString('N'))
     $directory = [System.IO.DirectoryInfo]::new($path)
     if ($directory.Exists) { throw "Download temp directory already exists: $path" }
     $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
@@ -925,15 +925,15 @@ function Test-BloodStdStoreSlotIntact {
 function ConvertTo-BloodCanonicalVersion {
     <#
     .SYNOPSIS
-        Validates a canonical X.Y.Z version string (matching install.sh is_semver)
+        Validates a canonical X.Y.Z or X.Y.Z-plasma.N version string (matching install.sh)
         with at most one leading lowercase 'v', ASCII digits only, and no leading
-        zeros, prerelease suffix, build metadata, or surrounding whitespace.
+        zeros, other prerelease suffix, build metadata, or surrounding whitespace.
         Returns the normalized X.Y.Z string, or $null when invalid.
     #>
     param([AllowNull()][AllowEmptyString()][string]$Version)
 
     if ([string]::IsNullOrEmpty($Version)) { return $null }
-    if ($Version -cmatch '\Av?((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))\z') {
+    if ($Version -cmatch '\Av?((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-plasma\.[1-9][0-9]*)?)\z') {
         return $Matches[1]
     }
     return $null
@@ -961,7 +961,7 @@ function Select-BloodReleaseTag {
         leading 'v') tag_name from a GitHub releases API response safely under
         Set-StrictMode -Version Latest without throwing PropertyNotFoundException
         on empty arrays, $null, or objects lacking draft/prerelease/tag_name/assets properties.
-        When -WindowsArch is set, also requires a matching blood-<ver>-windows-<arch>.zip asset.
+        When -WindowsArch is set, also requires a matching plasma-<ver>-windows-<arch>.zip asset.
     #>
     param(
         [AllowNull()]
@@ -986,7 +986,7 @@ function Select-BloodReleaseTag {
         if ($null -eq $ver) { continue }
         $tag = $tagVal
         if ($checkZip) {
-            $wantZip = "blood-$ver-windows-$WindowsArch.zip"
+            $wantZip = "plasma-$ver-windows-$WindowsArch.zip"
             $assetsProp = $item.PSObject.Properties['assets']
             if ($null -eq $assetsProp -or $null -eq $assetsProp.Value) { continue }
             $hasZip = $false
@@ -1246,7 +1246,7 @@ function Get-BloodGitHubHeaders {
     )
 
     $headers = @{
-        "User-Agent" = "blood-windows-installer/1.0"
+        "User-Agent" = "plasma-windows-installer/1.0"
         "Accept"     = "application/vnd.github+json"
     }
     $token = $env:GITHUB_TOKEN
@@ -1322,13 +1322,13 @@ function Test-BloodVersionUnresolved {
 function Get-BloodVersionFromArchiveName {
     <#
     .SYNOPSIS
-        Extracts the version token from a standard blood-<ver>-windows-<arch>.zip
+        Extracts the version token from a standard plasma-<ver>-windows-<arch>.zip
         file name, returning $null when absent or equal to 'latest'.
     #>
     param([AllowNull()][AllowEmptyString()][string]$ArchiveFileName)
 
     if ([string]::IsNullOrWhiteSpace($ArchiveFileName)) { return $null }
-    if ($ArchiveFileName -match '\Ablood-(.+)-windows-[^-]+\.zip\z') {
+    if ($ArchiveFileName -match '\Aplasma-(.+)-windows-[^-]+\.zip\z') {
         $candidate = $Matches[1].Trim()
         if (-not (Test-BloodVersionUnresolved -Version $candidate)) {
             if ($candidate -match '^[vV][0-9]') {
@@ -1346,7 +1346,7 @@ function Resolve-BloodInitialArchiveVersion {
         Resolves the initial version for an -ArchivePath or -ArchiveUrl install:
         honors an explicit non-'latest' -Version, otherwise extracts the version
         from a standard archive file name, otherwise returns 'latest' so the
-        caller resolves it from the staged 'blood.exe --version' banner.
+        caller resolves it from the staged 'plasma.exe --version' banner.
     #>
     param(
         [AllowNull()][AllowEmptyString()][string]$Version,
@@ -1356,7 +1356,7 @@ function Resolve-BloodInitialArchiveVersion {
     if (-not (Test-BloodVersionUnresolved -Version $Version)) {
         $canon = ConvertTo-BloodCanonicalVersion -Version $Version
         if ($null -eq $canon) {
-            throw "Invalid -Version '$Version': expected X.Y.Z (e.g. 0.1.0)."
+            throw "Invalid -Version '$Version': expected X.Y.Z or X.Y.Z-plasma.N (e.g. 0.0.30-plasma.1)."
         }
         return $canon
     }
@@ -1370,8 +1370,8 @@ function Resolve-BloodInitialArchiveVersion {
 function Get-BloodVersionFromBanner {
     <#
     .SYNOPSIS
-        Extracts the semantic version from the first line of 'blood.exe --version'
-        output (for example 'blood 0.0.20 (#199df3de, store vintage #c0ae8ad1)').
+        Extracts the semantic version from the first line of 'plasma.exe --version'
+        output (for example 'plasma 0.0.30-plasma.1 (#199df3de, store vintage #c0ae8ad1)').
         Returns $null when the banner does not carry a Blood version (such as the
         cross-arch PE verification placeholder or an unexpected line).
     #>
@@ -1379,7 +1379,7 @@ function Get-BloodVersionFromBanner {
 
     if ([string]::IsNullOrWhiteSpace($Banner)) { return $null }
     $firstLine = (($Banner.TrimStart() -split '\r?\n')[0]).Trim()
-    if ($firstLine -cmatch '\Ablood\s+[vV]?([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)(?:\s|\z)') {
+    if ($firstLine -cmatch '\Aplasma\s+[vV]?([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)(?:\s|\z)') {
         return $Matches[1]
     }
     return $null
@@ -1467,17 +1467,17 @@ function Resolve-BloodReleaseDownloadUrls {
         }
         $resolvedVer = ConvertTo-BloodCanonicalVersion -Version $resolvedTag
         if ($null -eq $resolvedVer) {
-            throw "Invalid release tag '$resolvedTag': expected X.Y.Z (e.g. 0.1.0)."
+            throw "Invalid release tag '$resolvedTag': expected X.Y.Z or X.Y.Z-plasma.N (e.g. 0.0.30-plasma.1)."
         }
     } else {
         $resolvedVer = ConvertTo-BloodCanonicalVersion -Version $Version
         if ($null -eq $resolvedVer) {
-            throw "Invalid -Version '$Version': expected X.Y.Z (e.g. 0.1.0)."
+            throw "Invalid -Version '$Version': expected X.Y.Z or X.Y.Z-plasma.N (e.g. 0.0.30-plasma.1)."
         }
     }
 
     $tag = "v$resolvedVer"
-    $archiveName = "blood-$resolvedVer-windows-$canonArch.zip"
+    $archiveName = "plasma-$resolvedVer-windows-$canonArch.zip"
     $base = "https://github.com/$Repo/releases/download/$tag"
     $finalArchiveUrl = "$base/$archiveName"
     $usesDefaultChecksums = [string]::IsNullOrWhiteSpace($ChecksumsUrl)
@@ -1528,7 +1528,7 @@ function Expand-BloodVerifiedArchive {
             $destPath = [System.IO.Path]::GetFullPath((Join-Path $stageFull $rel))
             $relNorm = $destPath.Substring($stagePrefix.Length)
             $fileEntries.Add([pscustomobject]@{ Entry = $entry; Dest = $destPath; Rel = $relNorm })
-            $m = [regex]::Match($relNorm, '^(?:(?<wrap>[^\\]+)\\)?bin\\blood\.exe$', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+            $m = [regex]::Match($relNorm, '^(?:(?<wrap>[^\\]+)\\)?bin\\plasma\.exe$', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
             if ($m.Success) {
                 if ($m.Groups['wrap'].Success) { [void]$wrappers.Add($m.Groups['wrap'].Value) } else { $hasRootPayload = $true }
             }
@@ -1618,18 +1618,18 @@ function Expand-BloodVerifiedArchive {
 function Resolve-BloodStagedPayloadRoot {
     param([Parameter(Mandatory = $true)][string]$StageDir)
 
-    if (Test-Path -LiteralPath (Join-Path $StageDir "bin\blood.exe")) {
+    if (Test-Path -LiteralPath (Join-Path $StageDir "bin\plasma.exe")) {
         return $StageDir
     }
     $topDirs = @(Get-ChildItem -LiteralPath $StageDir -Directory -Force)
     $topFiles = @(Get-ChildItem -LiteralPath $StageDir -File -Force)
     if ($topDirs.Count -eq 1 -and $topFiles.Count -eq 0) {
         $inner = $topDirs[0].FullName
-        if (Test-Path -LiteralPath (Join-Path $inner "bin\blood.exe")) {
+        if (Test-Path -LiteralPath (Join-Path $inner "bin\plasma.exe")) {
             return $inner
         }
     }
-    throw "Invalid Blood archive layout: expected bin\blood.exe at archive root."
+    throw "Invalid Plasma archive layout: expected bin\plasma.exe at archive root."
 }
 
 function Get-BloodPeMachine {
@@ -1667,19 +1667,19 @@ function Invoke-BloodStagedSmokeTest {
 
     $peMachine = Get-BloodPeMachine -Path $BloodExePath
     if ($peMachine -ne [uint16]0x8664 -and $peMachine -ne [uint16]0xAA64) {
-        throw "Staged blood.exe has unsupported PE COFF Machine 0x$($peMachine.ToString('X4')) (expected 0x8664 or 0xAA64)."
+        throw "Staged plasma.exe has unsupported PE COFF Machine 0x$($peMachine.ToString('X4')) (expected 0x8664 or 0xAA64)."
     }
     if (-not [string]::IsNullOrWhiteSpace($ExpectedArch)) {
         $canonExpected = Resolve-BloodCanonicalArch -ArchName $ExpectedArch
         $wantMachine = if ($canonExpected -eq "aarch64") { [uint16]0xAA64 } else { [uint16]0x8664 }
         if ($peMachine -ne $wantMachine) {
-            throw "Staged blood.exe PE COFF Machine 0x$($peMachine.ToString('X4')) does not match expected architecture '$canonExpected' (0x$($wantMachine.ToString('X4')))."
+            throw "Staged plasma.exe PE COFF Machine 0x$($peMachine.ToString('X4')) does not match expected architecture '$canonExpected' (0x$($wantMachine.ToString('X4')))."
         }
     }
 
     $hostArch = Get-BloodHostCanonicalArch
     if ($peMachine -eq [uint16]0xAA64 -and $hostArch -ne "aarch64") {
-        Write-Warning "Skipping live '--version' execution for cross-staged ARM64 (0xAA64) blood.exe on '$hostArch' host (PE32+ header verified)."
+        Write-Warning "Skipping live '--version' execution for cross-staged ARM64 (0xAA64) plasma.exe on '$hostArch' host (PE32+ header verified)."
         return "cross-arch-verified (PE32+ ARM64 0xAA64)"
     }
 
@@ -1698,16 +1698,16 @@ function Invoke-BloodStagedSmokeTest {
         $errTask = $proc.StandardError.ReadToEndAsync()
         if (-not $proc.WaitForExit(15000)) {
             try { $proc.Kill() } catch {}
-            throw "Staged blood.exe --version timed out after 15s."
+            throw "Staged plasma.exe --version timed out after 15s."
         }
         [void]$proc.WaitForExit()
         $stdout = $outTask.GetAwaiter().GetResult().Trim()
         $stderr = $errTask.GetAwaiter().GetResult().Trim()
         if ($proc.ExitCode -ne 0) {
-            throw "Staged blood.exe --version failed (exit $($proc.ExitCode)): $stderr"
+            throw "Staged plasma.exe --version failed (exit $($proc.ExitCode)): $stderr"
         }
         if ([string]::IsNullOrWhiteSpace($stdout)) {
-            throw "Staged blood.exe --version produced empty output."
+            throw "Staged plasma.exe --version produced empty output."
         }
         return $stdout
     } finally {
@@ -2291,7 +2291,7 @@ function Complete-BloodActiveInstallTx {
 function Invoke-BloodInstall {
     param(
         [string]$Version = "latest",
-        [string]$Repo = "anomalyco/blood",
+        [string]$Repo = "bloodhq/plasma",
         [string]$Arch = "",
         [string]$ArchivePath = "",
         [string]$ChecksumsPath = "",
@@ -2307,7 +2307,7 @@ function Invoke-BloodInstall {
     if (-not (Test-BloodVersionUnresolved -Version $Version)) {
         $canonVersion = ConvertTo-BloodCanonicalVersion -Version $Version
         if ($null -eq $canonVersion) {
-            throw "Invalid -Version '$Version': expected X.Y.Z (e.g. 0.1.0)."
+            throw "Invalid -Version '$Version': expected X.Y.Z or X.Y.Z-plasma.N (e.g. 0.0.30-plasma.1)."
         }
         $Version = $canonVersion
     }
@@ -2321,9 +2321,9 @@ function Invoke-BloodInstall {
     }
 
     $defaultRoot = if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
-        Join-Path $env:LOCALAPPDATA "Programs\Blood"
+        Join-Path $env:LOCALAPPDATA "Programs\Plasma"
     } else {
-        Join-Path ([System.Environment]::GetFolderPath("LocalApplicationData")) "Programs\Blood"
+        Join-Path ([System.Environment]::GetFolderPath("LocalApplicationData")) "Programs\Plasma"
     }
     $defaultRootFull = $null
     if ([string]::IsNullOrWhiteSpace($InstallRoot)) {
@@ -2373,7 +2373,7 @@ function Invoke-BloodInstall {
                     $productProp = $parsedManifest.PSObject.Properties['product']
                     $productVal = $null
                     if ($null -ne $productProp) { $productVal = $productProp.Value }
-                    if ($productVal -is [string] -and $productVal -eq "blood") {
+                    if ($productVal -is [string] -and $productVal -eq "plasma") {
                         $priorManifest = $parsedManifest
                         if ($null -ne $priorManifest.PSObject.Properties['path_updated']) {
                             $priorPathUpdated = [bool]$priorManifest.path_updated
@@ -2469,7 +2469,7 @@ function Invoke-BloodInstall {
                 $expectedSha = Find-BloodArchiveChecksum -ChecksumsContent $checksumsText -ArchiveFileName $archiveFileName
                 if ([string]::IsNullOrWhiteSpace($expectedSha)) {
                     if ([string]::IsNullOrWhiteSpace($ArchiveUrl) -and $urls.ArchiveName -match '-windows-aarch64\.zip$') {
-                        throw "No Windows ARM64 archive is published for v$resolvedVersion; Blood for Windows is currently x86_64-only. Retry with -Arch x64."
+                        throw "No Windows ARM64 archive is published for v$resolvedVersion; Plasma for Windows is currently x86_64-only. Retry with -Arch x64."
                     }
                     if (-not [string]::IsNullOrWhiteSpace($ArchiveUrl)) {
                         throw "Checksums file does not include '$($urls.ArchiveName)'."
@@ -2498,7 +2498,7 @@ function Invoke-BloodInstall {
                 if ($sourceLength -gt 512MB) { throw "Archive exceeds maximum size of 536870912 bytes: $localArchive" }
                 # Keep the snapshot private even under permissive temp-directory ACLs:
                 # no other opens, no pathname reuse, and deletion on handle close.
-                $snapshotPath = Join-Path ([System.IO.Path]::GetTempPath()) ("blood-archive-" + [guid]::NewGuid().ToString('N'))
+                $snapshotPath = Join-Path ([System.IO.Path]::GetTempPath()) ("plasma-archive-" + [guid]::NewGuid().ToString('N'))
                 $snapshotStream = [System.IO.FileStream]::new($snapshotPath, [System.IO.FileMode]::CreateNew,
                     [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None, 81920, [System.IO.FileOptions]::DeleteOnClose)
                 $buffer = [byte[]]::new(81920)
@@ -2537,21 +2537,21 @@ function Invoke-BloodInstall {
         $snapshotStream = $null
 
         $payloadRoot = Resolve-BloodStagedPayloadRoot -StageDir $stageDir
-        $stagedBloodExe = Join-Path $payloadRoot "bin\blood.exe"
+        $stagedBloodExe = Join-Path $payloadRoot "bin\plasma.exe"
         $stagedStdStore = Join-Path $payloadRoot "share\blood\std-store"
         if (-not (Test-Path -LiteralPath $stagedBloodExe)) {
-            throw "Staged archive missing bin\blood.exe."
+            throw "Staged archive missing bin\plasma.exe."
         }
         if (-not (Test-Path -LiteralPath $stagedStdStore)) {
             throw "Staged archive missing share\blood\std-store."
         }
         if (-not (Test-BloodStdStoreK2Valid -StdStoreDir $stagedStdStore)) {
-            throw "Invalid Blood archive: share\blood\std-store is missing a non-empty K2 sysroot.k2 or sealed k2-std\<key>\std.pack."
+            throw "Invalid Plasma archive: share\blood\std-store is missing a non-empty K2 sysroot.k2 or sealed k2-std\<key>\std.pack."
         }
 
-        # 4. Smoke-run staged blood.exe --version (or verify PE32+ 0xAA64 header when cross-staging on x64)
+        # 4. Smoke-run staged plasma.exe --version (or verify PE32+ 0xAA64 header when cross-staging on x64)
         $expectedStageArch = $Arch
-        if ([string]::IsNullOrWhiteSpace($expectedStageArch) -and $archiveFileName -match '^blood-.+-windows-([^-]+)\.zip$') {
+        if ([string]::IsNullOrWhiteSpace($expectedStageArch) -and $archiveFileName -match '^plasma-.+-windows-([^-]+)\.zip$') {
             $expectedStageArch = $Matches[1]
         }
         $versionBanner = Invoke-BloodStagedSmokeTest -BloodExePath $stagedBloodExe -ExpectedArch $expectedStageArch
@@ -2559,7 +2559,7 @@ function Invoke-BloodInstall {
         if (Test-BloodVersionUnresolved -Version $resolvedVersion) {
             $bannerVersion = Get-BloodVersionFromBanner -Banner $versionBanner
             if ([string]::IsNullOrWhiteSpace($bannerVersion)) {
-                throw "Could not determine Blood version from archive '$archiveFileName' or staged 'blood.exe --version' output ('$versionBanner'). Pass -Version X.Y.Z."
+                throw "Could not determine Plasma version from archive '$archiveFileName' or staged 'plasma.exe --version' output ('$versionBanner'). Pass -Version X.Y.Z."
             }
             $resolvedVersion = $bannerVersion
         }
@@ -2947,7 +2947,7 @@ function Invoke-BloodInstall {
         #    registry failure never leaves live installed files without an ownership manifest.
         #    Preserve prior path_updated across upgrades so uninstall still cleans up PATH.
         $pathToken = if ($null -ne $defaultRootFull -and $resolvedRoot.Equals($defaultRootFull, [System.StringComparison]::OrdinalIgnoreCase)) {
-            "%LOCALAPPDATA%\Programs\Blood\bin"
+            "%LOCALAPPDATA%\Programs\Plasma\bin"
         } else {
             $liveBinDir
         }
@@ -3024,7 +3024,7 @@ function Invoke-BloodInstall {
         $pathUpdated = $priorPathUpdated
         $manifestObj = [ordered]@{
             schema_version   = 1
-            product          = "blood"
+            product          = "plasma"
             version          = $resolvedVersion
             version_banner   = $versionBanner
             archive          = $archiveFileName
@@ -3054,7 +3054,7 @@ function Invoke-BloodInstall {
             if ($pathRes.Changed) {
                 Write-Host "Added '$pathToken' to user PATH (REG_EXPAND_SZ) and broadcast WM_SETTINGCHANGE."
             } else {
-                Write-Host "User PATH already contains Blood bin directory ($pathToken)."
+                Write-Host "User PATH already contains Plasma bin directory ($pathToken)."
             }
             if ($pathRes.ProcessChanged) {
                 Write-Host "Updated this session's PATH (`$env:Path) with '$liveBinDir'."
@@ -3120,8 +3120,8 @@ function Invoke-BloodInstall {
         }
 
         Write-Host ""
-        Write-Host "Blood $resolvedVersion installed to: $resolvedRoot"
-        Write-Host "  blood.exe: $(Join-Path $liveBinDir 'blood.exe')"
+        Write-Host "Plasma $resolvedVersion installed to: $resolvedRoot"
+        Write-Host "  plasma.exe: $(Join-Path $liveBinDir 'plasma.exe')"
         Write-Host "  std-store: $liveSlotDir"
         foreach ($docSpec in @(
             @{ Label = "Upgrade guide"; Rel = "migrations\UPGRADE.md" },

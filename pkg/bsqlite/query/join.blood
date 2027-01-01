@@ -939,7 +939,7 @@ priv fn better_candidate(a: CandScore, b: CandScore) -> bool {
 
 @inline
 priv fn join_probe_cap(env_retained: u64, acc: Acc, peak: u64) -> u64 {
-    let used: u64 = env_retained.saturating_add(acc.tvf_retained).saturating_add(acc.results.retained)
+    let used: u64 = env_retained.saturating_add(acc.tvf_retained).saturating_add(acc.results.retained - acc.results.base)
     let avail: u64 = if used >= MAX_RETAINED { 0u64 } else { MAX_RETAINED - used }
     std.num.min(MAX_RETAINED, peak.saturating_add(avail))
 }

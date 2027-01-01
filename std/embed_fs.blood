@@ -1,0 +1,405 @@
+/// std.embed.Mount: a [[std.sys.Fs]] layer that shows embedded files as a read-only folder.
+///
+/// `provide { std.sys.Host, std.embed.Mount("/app", WEB) } { .. }` makes the files of `WEB` readable
+/// below `/app`, for code that knows nothing of embedding. Every other path goes to the layer below.
+namespace std;
+
+/// An open file's [[std.os.Fd.virtual]] number is `EMBED_FD_BASE | level << EMBED_FD_SHIFT | slot`: far
+/// above those the in-memory file systems count up from 0, and with its own `level` for each `Mount`
+/// inside another.
+priv const EMBED_FD_BASE: i32 = 1073741824;
+priv const EMBED_FD_SHIFT: i32 = 20;
+priv const EMBED_FD_SLOTS: u64 = 1048576;
+priv const EMBED_MAX_LEVEL: i32 = 1023;
+
+/// `read_link` of this path tells a `Mount` how many others are below it. The NUL byte keeps it from
+/// naming a real file.
+priv const EMBED_LEVEL_PATH: str = "\0std.embed.Mount/level";
+
+/// `Stat.dev` of an embedded file, plus the level of its `Mount` (the bytes of "bloodemb").
+priv const EMBED_DEV: u64 = 7092166037418110306;
+
+/// The names in one `Mount`: its files by path, and its folders, each with a number for `Stat.inode`.
+priv struct EmbedTree {
+    priv root: str,
+    priv level: i32,
+    priv started: std.time.Timestamp,
+    priv files: Map<str, u64>,
+    priv dirs: Map<str, u64>,
+}
+
+/// One open file: its place in the file list, and its bytes when `data` is coded.
+priv struct EmbedOpen { priv file: u64, priv bytes: Option<Vec<u8>> }
+
+/// The open files, and the read position of each.
+priv struct EmbedFds { priv slots: Vec<Option<EmbedOpen>>, priv at: Vec<u64> }
+
+priv fn embed_fds() -> std.sync.Shared<std.sync.Mutex<EmbedFds>> {
+    std.sync.Shared.new_mutex<EmbedFds>(EmbedFds { slots: [], at: [] })
+}
+
+@derive(Copy)
+priv enum EmbedNode { File { index: u64 }, Dir { id: u64 } }
+
+/// `path` normalized, with `/` between names on every system.
+priv fn embed_norm(path: str) -> str {
+    let out = std.path.normalize_in(std.path.host_flavor(), path)
+    if std.path.host_flavor() is .Windows { std.text.replace(out, "\\", "/") } else { out }
+}
+
+priv fn embed_tree(root: str, files: Vec<std.embed.File>) -> EmbedTree needs { std.sys.Fs, std.sys.Clock } {
+    let by_path: Map<str, u64> = Map.new()
+    let dirs: Map<str, u64> = Map.new()
+    let next = files.len() + 1
+    dirs.insert("", next)
+    for i in 0..files.len() {
+        let path = files[i].path
+        by_path.insert(path.clone(), i)
+        for at in 0..path.len() {
+            if path.byte(at) != '/' { continue }
+            let dir: str = path[0..at].clone()
+            if dirs.contains(dir) { continue }
+            next += 1
+            dirs.insert(dir, next)
+        }
+    }
+    EmbedTree { root: embed_norm(root), level: embed_level(), started: std.sys.Clock.wall(), files: by_path, dirs }
+}
+
+/// How many `Mount` layers are below this one.
+priv fn embed_level() -> i32 needs { std.sys.Fs } {
+    let below = try { std.sys.Fs.read_link(EMBED_LEVEL_PATH)? } catch { std.sys.IoError { .. } => return 0 }
+    let n = std.num.parse_u64(below) ?? 0
+    assert n < EMBED_MAX_LEVEL.to_u64()
+    n.to_i32() + 1
+}
+
+/// `path` below the root, `""` for the root itself, or `None` when it is outside.
+priv fn embed_inside(t: EmbedTree, path: str) -> Option<str> {
+    if path == "" { return .None }
+    let p = embed_norm(path)
+    if p == t.root { return .Some("") }
+    if t.root.ends_with("/") {
+        if !p.starts_with(t.root) { return .None }
+        return .Some(p[t.root.len()..p.len()].clone())
+    }
+    if !p.starts_with(t.root) || p.byte(t.root.len()) != '/' { return .None }
+    .Some(p[t.root.len() + 1..p.len()].clone())
+}
+
+priv fn embed_inside_os(t: EmbedTree, path: std.path.OsPath) -> Option<str> {
+    let text = try { path.to_str()? } catch { std.Malformed { .. } => return .None }
+    embed_inside(t, text)
+}
+
+priv fn embed_full(t: EmbedTree, name: str) -> str {
+    if name == "" { return t.root.clone() }
+    if t.root.ends_with("/") { "${t.root}$name" } else { "${t.root}/$name" }
+}
+
+/// What stands at `name`. `path` is the path as the caller wrote it, for the error and for a
+/// trailing `/`, which only a folder may have.
+priv fn embed_node(t: EmbedTree, name: str, path: str) -> EmbedNode fails { std.sys.IoError } {
+    if t.dirs.get_cloned(name) is .Some(id) { return .Dir { id } }
+    if t.files.get_cloned(name) is .Some(index) {
+        if path.ends_with("/") || path.ends_with("/.") { fail std.sys.io(.NotDir, path) }
+        return .File { index }
+    }
+    for at in 0..name.len() {
+        if name.byte(at) == '/' && t.files.contains_str(name[0..at]) { fail std.sys.io(.NotDir, path) }
+    }
+    fail std.sys.io(.NotFound, path)
+}
+
+priv fn embed_index(t: EmbedTree, name: str, path: str) -> u64 fails { std.sys.IoError } {
+    match embed_node(t, name, path)? {
+        .File { index } => index
+        .Dir { .. } => fail std.sys.io(.IsDir, path)
+    }
+}
+
+priv fn embed_stat(t: EmbedTree, files: Vec<std.embed.File>, node: EmbedNode) -> std.sys.Stat {
+    let (kind, len, inode): (std.sys.FileKind, u64, u64) = match node {
+        .File { index } => (.File, files[index].size, index + 1)
+        .Dir { id } => (.Dir, 0, id)
+    }
+    std.sys.Stat { kind, len, modified: t.started, changed: t.started, inode, dev: EMBED_DEV + t.level.to_u64(), nlink: 1 }
+}
+
+priv fn embed_exists(t: EmbedTree, name: str, path: str) -> bool {
+    try { let _ = embed_node(t, name, path)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn embed_list(t: EmbedTree, files: Vec<std.embed.File>, name: str, path: str) -> Vec<std.sys.DirEntry> fails { std.sys.IoError } {
+    if embed_node(t, name, path)? is .File { .. } { fail std.sys.io(.NotDir, path) }
+    let from = if name == "" { "" } else { "$name/" }
+    let seen: Set<str> = Set.new()
+    let out: Vec<std.sys.DirEntry> = []
+    for i in 0..files.len() {
+        let full = files[i].path
+        if !full.starts_with(from) { continue }
+        let rest: str = full[from.len()..full.len()].clone()
+        let cut = std.text.find(rest, "/") ?? rest.len()
+        let leaf: str = rest[0..cut].clone()
+        if seen.insert(leaf.clone()) {
+            out.push(std.sys.DirEntry { name: leaf, kind: if cut < rest.len() { .Dir } else { .File } })
+        }
+    }
+    out.sort_by(|a: std.sys.DirEntry, b: std.sys.DirEntry| -> std.Ordering { a.name.cmp(b.name) })
+    out
+}
+
+priv fn embed_bytes(f: std.embed.File, path: str) -> Vec<u8> fails { std.sys.IoError } {
+    try { std.embed.File.bytes(f)? } catch { std.Malformed { .. } => fail std.sys.io(.Invalid, path) }
+}
+
+/// The number of a virtual descriptor, or -1 for one of the system's.
+priv fn embed_fd_id(fd: std.os.Fd) -> i32 {
+    match fd.borrow().virtual_id() { .Some(id) => id.to_i32(), .None => -1 }
+}
+
+/// Whether `id` is the number of a descriptor this `Mount` handed out.
+priv fn embed_owns(t: EmbedTree, id: i32) -> bool {
+    id >= EMBED_FD_BASE && ((id - EMBED_FD_BASE) >> EMBED_FD_SHIFT) == t.level
+}
+
+priv fn embed_slot(id: i32) -> u64 { (id - EMBED_FD_BASE).to_u64() % EMBED_FD_SLOTS }
+
+priv fn embed_bad_fd() -> std.sys.IoError { std.sys.io_of(std.os.EBADF, "") }
+
+/// Only the ways of opening that neither create nor write are allowed on a file that cannot change.
+priv fn embed_reads(how: std.sys.OpenHow) -> bool {
+    how is .Read | .ReadNonBlock | .ReadNonBlockNoFollow
+}
+
+priv fn embed_open(
+    t: EmbedTree, files: Vec<std.embed.File>, fds: std.sync.Shared<std.sync.Mutex<EmbedFds>>,
+    name: str, path: str, how: std.sys.OpenHow,
+) -> std.os.Fd fails { std.sys.IoError } {
+    if !embed_reads(how) { fail std.sys.io_of(std.os.EROFS, path) }
+    let file = embed_index(t, name, path)?
+    let bytes: Option<Vec<u8>> = if files[file].coding is .Plain { .None } else { .Some(embed_bytes(files[file], path)?) }
+    let entry: Option<EmbedOpen> = .Some(EmbedOpen { file, bytes })
+    let slot = EMBED_FD_SLOTS
+    std.sync.Shared.with_mutex<EmbedFds, ()>(fds, |mut m: EmbedFds| {
+        let free = for i in 0..m.slots.len() { if m.slots[i] is .None { break i } } else { m.slots.len() }
+        if free < EMBED_FD_SLOTS {
+            if free == m.slots.len() { m.slots.push(.None); m.at.push(0) }
+            m.slots[free] = std.mem.replace(mut entry, .None)
+            m.at[free] = 0
+            slot = free
+        }
+    })
+    if slot == EMBED_FD_SLOTS { fail std.sys.io_of(std.os.EMFILE, path) }
+    std.os.Fd.virtual((EMBED_FD_BASE + (t.level << EMBED_FD_SHIFT) + slot.to_i32()).to_u32()) ?? fail embed_bad_fd()
+}
+
+/// Appends at most `max` bytes of the open file to `into`, from `at`, or from the read position and
+/// moving it when `at` is `None`.
+priv fn embed_read(
+    files: Vec<std.embed.File>, fds: std.sync.Shared<std.sync.Mutex<EmbedFds>>,
+    id: i32, at: Option<u64>, max: u64, mut into: std.bytes.Bytes,
+) -> u64 fails { std.sys.IoError } {
+    let slot = embed_slot(id)
+    let got: Option<u64> = .None
+    std.sync.Shared.with_mutex<EmbedFds, ()>(fds, |mut m: EmbedFds| {
+        if slot >= m.slots.len() { return }
+        let .Some(open) = m.slots.get_view(slot) else { return }
+        let .Some(f) = open else { return }
+        let from = at ?? m.at[slot]
+        let n = match f.bytes {
+            .Some(bytes) => embed_append(bytes.view_of(), from, max, mut into)
+            .None => embed_append(files[f.file].data, from, max, mut into)
+        }
+        if at is .None { m.at[slot] = from + n }
+        got = .Some(n)
+    })
+    got ?? fail embed_bad_fd()
+}
+
+priv fn embed_append(bytes: [u8], from: u64, max: u64, mut into: std.bytes.Bytes) -> u64 {
+    if from >= bytes.len { return 0 }
+    let n = std.num.min(max, bytes.len - from)
+    into.push_bytes(bytes[from..from + n])
+    n
+}
+
+/// The file open as number `id`.
+priv fn embed_open_file(fds: std.sync.Shared<std.sync.Mutex<EmbedFds>>, id: i32) -> u64 fails { std.sys.IoError } {
+    let slot = embed_slot(id)
+    let got: Option<u64> = .None
+    std.sync.Shared.with_mutex<EmbedFds, ()>(fds, |mut m: EmbedFds| {
+        if slot < m.slots.len() && m.slots[slot] is .Some(f) { got = .Some(f.file) }
+    })
+    got ?? fail embed_bad_fd()
+}
+
+priv fn embed_close(fds: std.sync.Shared<std.sync.Mutex<EmbedFds>>, id: i32) fails { std.sys.IoError } {
+    let _ = embed_open_file(fds, id)?
+    let slot = embed_slot(id)
+    std.sync.Shared.with_mutex<EmbedFds, ()>(fds, |mut m: EmbedFds| { m.slots[slot] = .None })
+}
+
+priv fn embed_no_write(t: EmbedTree, path: str) fails { std.sys.IoError } {
+    if embed_inside(t, path) is .Some(_) { fail std.sys.io_of(std.os.EROFS, path) }
+}
+
+priv fn embed_no_write_os(t: EmbedTree, path: std.path.OsPath) fails { std.sys.IoError } {
+    if embed_inside_os(t, path) is .Some(_) { fail std.sys.io_of(std.os.EROFS, path.display_safe()) }
+}
+
+/// Shows `files` as the read-only folder `root`; every path outside it goes to the layer below. Use
+/// an absolute `root` that is not on the disk, since it hides whatever is there. Writes below `root`
+/// fail as on a read-only file system, and a path that leaves `root` with `..` is not found.
+///
+/// Reading, listing, `stat`, `resolve` and reads of open files all work, so `http`'s static file
+/// server can serve `root`. A file stored as [[std.embed.Coding.Plain]] is read in place, and any
+/// other is decoded when it is opened. `Stat.modified` is the time the layer was provided: a server
+/// that compares times never takes a file of an older build for the current one.
+pub layer std.embed.Mount(root: str, files: Vec<std.embed.File>): std.sys.Fs needs { std.sys.Fs, std.sys.Clock } {
+    let t: EmbedTree = embed_tree(root, files)
+    let fds: std.sync.Shared<std.sync.Mutex<EmbedFds>> = embed_fds()
+
+    fn read(path: str) -> Vec<u8> fails { std.sys.IoError } {
+        let .Some(name) = embed_inside(t, path) else { return std.sys.Fs.read(path)? }
+        embed_bytes(files[embed_index(t, name, path)?], path)?
+    }
+    fn read_into(path: str, mut into: std.bytes.Bytes) fails { std.sys.IoError } {
+        let .Some(name) = embed_inside(t, path) else { std.sys.Fs.read_into(path, mut into)?; return }
+        into.push_bytes(embed_bytes(files[embed_index(t, name, path)?], path)?.view_of())
+    }
+    fn read_into_os(path: std.path.OsPath, mut into: std.bytes.Bytes) fails { std.sys.IoError } {
+        let .Some(name) = embed_inside_os(t, path) else { std.sys.Fs.read_into_os(path, mut into)?; return }
+        let shown = path.display_safe()
+        into.push_bytes(embed_bytes(files[embed_index(t, name, shown)?], shown)?.view_of())
+    }
+    fn read_text(path: str) -> str fails { std.sys.IoError, std.Malformed } {
+        let .Some(name) = embed_inside(t, path) else { return std.sys.Fs.read_text(path)? }
+        std.embed.File.text(files[embed_index(t, name, path)?])?
+    }
+    fn list(dir: str) -> Vec<std.sys.DirEntry> fails { std.sys.IoError } {
+        let .Some(name) = embed_inside(t, dir) else { return std.sys.Fs.list(dir)? }
+        embed_list(t, files, name, dir)?
+    }
+    fn list_lossless(dir: str) -> std.os.DirListing fails { std.sys.IoError } {
+        let .Some(name) = embed_inside(t, dir) else { return std.sys.Fs.list_lossless(dir)? }
+        std.os.DirListing { entries: embed_list(t, files, name, dir)?, invalid: Vec.new() }
+    }
+    fn stat(path: str) -> std.sys.Stat fails { std.sys.IoError } {
+        let .Some(name) = embed_inside(t, path) else { return std.sys.Fs.stat(path)? }
+        embed_stat(t, files, embed_node(t, name, path)?)
+    }
+    fn stat_os(path: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError } {
+        let .Some(name) = embed_inside_os(t, path) else { return std.sys.Fs.stat_os(path)? }
+        embed_stat(t, files, embed_node(t, name, path.display_safe())?)
+    }
+    fn stat_follow_os(path: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError } {
+        let .Some(name) = embed_inside_os(t, path) else { return std.sys.Fs.stat_follow_os(path)? }
+        embed_stat(t, files, embed_node(t, name, path.display_safe())?)
+    }
+    fn exists(path: str) -> bool fails { std.sys.IoError } {
+        let .Some(name) = embed_inside(t, path) else { return std.sys.Fs.exists(path)? }
+        embed_exists(t, name, path)
+    }
+    fn exists_os(path: std.path.OsPath) -> bool fails { std.sys.IoError } {
+        let .Some(name) = embed_inside_os(t, path) else { return std.sys.Fs.exists_os(path)? }
+        embed_exists(t, name, path.display_safe())
+    }
+    fn read_link(path: str) -> str fails { std.sys.IoError } {
+        if path == EMBED_LEVEL_PATH { return "${t.level}" }
+        let .Some(name) = embed_inside(t, path) else { return std.sys.Fs.read_link(path)? }
+        let _ = embed_node(t, name, path)?
+        fail std.sys.io(.Invalid, path)
+    }
+    fn resolve(path: str) -> str fails { std.sys.IoError } {
+        let .Some(name) = embed_inside(t, path) else { return std.sys.Fs.resolve(path)? }
+        try { let _ = embed_node(t, name, path)? } catch {
+            e => if !(e.kind is .NotFound) { fail e }
+        }
+        embed_full(t, name)
+    }
+    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } {
+        let .Some(name) = embed_inside(t, path) else { return std.sys.Fs.open(path, how)? }
+        embed_open(t, files, fds, name, path, how)?
+    }
+    fn open_mode_os(path: std.path.OsPath, how: std.sys.OpenHow, mode: u32) -> std.os.Fd fails { std.sys.IoError } {
+        let .Some(name) = embed_inside_os(t, path) else { return std.sys.Fs.open_mode_os(path, how, mode)? }
+        embed_open(t, files, fds, name, path.display_safe(), how)?
+    }
+    fn stat_fd(fd: std.os.Fd) -> std.sys.Stat fails { std.sys.IoError } {
+        if !embed_owns(t, embed_fd_id(fd)) { return std.sys.Fs.stat_fd(fd)? }
+        embed_stat(t, files, .File { index: embed_open_file(fds, embed_fd_id(fd))? })
+    }
+    fn size(fd: std.os.Fd) -> u64 fails { std.sys.IoError } {
+        if !embed_owns(t, embed_fd_id(fd)) { return std.sys.Fs.size(fd)? }
+        files[embed_open_file(fds, embed_fd_id(fd))?].size
+    }
+    fn read_some(fd: std.os.Fd, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        if !embed_owns(t, embed_fd_id(fd)) { return std.sys.Fs.read_some(fd, mut into)? }
+        embed_read(files, fds, embed_fd_id(fd), .None, std.sys.READ_SPARE, mut into)?
+    }
+    fn read_some_max(fd: std.os.Fd, mut into: std.bytes.Bytes, max_bytes: u64) -> u64 fails { std.sys.IoError } {
+        if !embed_owns(t, embed_fd_id(fd)) { return std.sys.Fs.read_some_max(fd, mut into, max_bytes)? }
+        embed_read(files, fds, embed_fd_id(fd), .None, std.num.min(max_bytes, std.sys.READ_SPARE), mut into)?
+    }
+    fn read_at(fd: std.os.Fd, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        if !embed_owns(t, embed_fd_id(fd)) { return std.sys.Fs.read_at(fd, at, len, mut into)? }
+        embed_read(files, fds, embed_fd_id(fd), .Some(at), len, mut into)?
+    }
+    fn mmap_ro_os(path: std.path.OsPath) -> std.ReadMap fails { std.sys.IoError } {
+        let .Some(name) = embed_inside_os(t, path) else { return std.sys.Fs.mmap_ro_os(path)? }
+        let shown = path.display_safe()
+        std.ReadMap.from_vec(embed_bytes(files[embed_index(t, name, shown)?], shown)?)
+    }
+    fn mmap_ro_fd(fd: std.os.Fd) -> std.ReadMap fails { std.sys.IoError } {
+        if !embed_owns(t, embed_fd_id(fd)) { return std.sys.Fs.mmap_ro_fd(fd)? }
+        std.ReadMap.from_vec(embed_bytes(files[embed_open_file(fds, embed_fd_id(fd))?], "")?)
+    }
+    fn native_fd(fd: std.os.Fd) -> Option<std.sys.NativeFileFd> {
+        if embed_owns(t, embed_fd_id(fd)) { .None } else { std.sys.Fs.native_fd(fd) }
+    }
+    fn close(move fd: std.os.Fd) fails { std.sys.IoError } {
+        let id = embed_fd_id(fd)
+        if !embed_owns(t, id) { std.sys.Fs.close(move fd)?; return }
+        let _ = std.os.into_raw(move fd)
+        embed_close(fds, id)?
+    }
+    fn copy_file_with(from: str, to: str, opts: std.sys.CopyOptions) -> u64 fails { std.sys.IoError } {
+        embed_no_write(t, to)?
+        let .Some(name) = embed_inside(t, from) else { return std.sys.Fs.copy_file_with(from, to, opts)? }
+        let bytes = embed_bytes(files[embed_index(t, name, from)?], from)?
+        if opts.overwrite is .Replace { std.sys.Fs.write_atomic(to, bytes.view_of())?; return bytes.len() }
+        let out = std.sys.Fs.open(to, .CreateNew)?
+        try { std.sys.Fs.write_all(out, bytes.view_of())? } catch { e => { std.sys.Fs.close_quiet(move out); fail e } }
+        std.sys.Fs.close(move out)?
+        bytes.len()
+    }
+    fn write(path: str, bytes: Vec<u8>) fails { std.sys.IoError } { embed_no_write(t, path)?; std.sys.Fs.write(path, bytes)? }
+    fn write_os(path: std.path.OsPath, bytes: Vec<u8>) fails { std.sys.IoError } { embed_no_write_os(t, path)?; std.sys.Fs.write_os(path, bytes)? }
+    fn remove(path: str) fails { std.sys.IoError } { embed_no_write(t, path)?; std.sys.Fs.remove(path)? }
+    fn remove_os(path: std.path.OsPath) fails { std.sys.IoError } { embed_no_write_os(t, path)?; std.sys.Fs.remove_os(path)? }
+    fn remove_tree(path: str) fails { std.sys.IoError } { embed_no_write(t, path)?; std.sys.Fs.remove_tree(path)? }
+    fn rename(from: str, to: str) fails { std.sys.IoError } {
+        embed_no_write(t, from)?; embed_no_write(t, to)?
+        std.sys.Fs.rename(from, to)?
+    }
+    fn rename_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
+        embed_no_write_os(t, from)?; embed_no_write_os(t, to)?
+        std.sys.Fs.rename_os(from, to)?
+    }
+    fn link_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
+        embed_no_write_os(t, from)?; embed_no_write_os(t, to)?
+        std.sys.Fs.link_os(from, to)?
+    }
+    fn exchange(from: str, to: str) fails { std.sys.IoError } {
+        embed_no_write(t, from)?; embed_no_write(t, to)?
+        std.sys.Fs.exchange(from, to)?
+    }
+    fn symlink(target: str, link: str) fails { std.sys.IoError } { embed_no_write(t, link)?; std.sys.Fs.symlink(target, link)? }
+    fn create_dir_mode(path: str, mode: u32) fails { std.sys.IoError } { embed_no_write(t, path)?; std.sys.Fs.create_dir_mode(path, mode)? }
+    fn create_dir_mode_os(path: std.path.OsPath, mode: u32) fails { std.sys.IoError } { embed_no_write_os(t, path)?; std.sys.Fs.create_dir_mode_os(path, mode)? }
+    fn make_dir_all(path: str) fails { std.sys.IoError } { embed_no_write(t, path)?; std.sys.Fs.make_dir_all(path)? }
+    fn set_times(path: str, atime: std.sys.FileTime, mtime: std.sys.FileTime) fails { std.sys.IoError } { embed_no_write(t, path)?; std.sys.Fs.set_times(path, atime, mtime)? }
+    fn set_times_nofollow(path: str, atime: std.sys.FileTime, mtime: std.sys.FileTime) fails { std.sys.IoError } { embed_no_write(t, path)?; std.sys.Fs.set_times_nofollow(path, atime, mtime)? }
+    ..
+}

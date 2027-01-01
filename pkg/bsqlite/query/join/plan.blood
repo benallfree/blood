@@ -202,6 +202,9 @@ priv fn estimate_inner_order(q: Query, t: TableRef, schema: Schema, env: Scope, 
     OrderEstimate { probes_zero, mat_rows, hash_rows, join_rows, worst_steps, first_rows: ests[first].est_rows }
 }
 
+/// The most join steps an order may take in the worst case and still replace the baseline order.
+priv const MAX_REORDER_STEPS: u64 = 25_000_000
+
 /// Picks an outer source before the first `CROSS JOIN` fence that strictly
 /// lowers estimated `(mat_rows, hash_rows)` relative to the baseline choice
 /// (`forced_first`, or `pick_inner_step` at `k = 0`) without raising either
@@ -242,7 +245,7 @@ priv fn choose_first_by_retention(
         if cand.mat_rows == cur.mat_rows && cand.hash_rows == cur.hash_rows { continue }
         // Without an early-stopping LIMIT, flipping a 2-way join to stream base
         // source 1 against an already-filtered source 0 visits the same pairs.
-        if !(full_two_way && s == 1) && (cand.join_rows > work_cap || cand.worst_steps > MAX_JOIN_STEPS) {
+        if !(full_two_way && s == 1) && (cand.join_rows > work_cap || cand.worst_steps > MAX_REORDER_STEPS) {
             continue
         }
         if best is .None || better_order_estimate(cand, best_est) {
@@ -484,7 +487,7 @@ priv struct CompiledJoin {
 }
 
 priv fn may_join_plan(q: Query, schema: Schema) -> bool {
-    if q.sources.len() < 2 || q.arms.len() > 0 || q.ctes.len() > 0 { return false }
+    if q.sources.len() < 2 || q.arms.len() > 0 || q.ctes.len() > 0 || last_right_join(q) is .Some { return false }
     if q.subqueries.len() > 0 || has_win_syntax(q) || q.value_rows.len() > 0 || q.sets.len() > 0 || q.outer is .Some { return false }
     for i in 0..q.sources.len() {
         if q.sources[i].sql.len > 0 || !(q.sources[i].tvf_kind is .None) || q.sources[i].hint is .Force { return false }
@@ -1238,6 +1241,7 @@ priv fn plan_and_run_once(
 }
 
 priv fn scan_relations(mut p: Pager, mut q: Query, t: TableRef, schema: Schema, mut env: Scope, ids: [u64], mut acc: Acc, mut out: Output) -> Plan needs { std.sys.Fs } fails { Error } {
+    if last_right_join(q) is .Some(last) { return scan_after_right_join(mut p, mut q, t, schema, mut env, ids, last, mut acc, mut out)? }
     let n: u64 = ids.len
     let starts: Vec<u64> = Vec.with_capacity(n)
     let widths: Vec<u64> = Vec.with_capacity(n)

@@ -3,23 +3,15 @@ namespace bsqlite
 // FTS5 virtual tables (SQLite FTS5 v4 shadow-table format, including V2
 // `contentless_delete=1` tombstones).
 //
-// Supported DDL:
-//   CREATE VIRTUAL TABLE [IF NOT EXISTS] [main.]name USING fts5(
-//       col1, col2, ...
-//       [, content='' | content='base_table']
-//       [, content_rowid='id_col']
-//       [, contentless_delete=0 | 1]
-//       [, tokenize='[porter] [unicode61 [remove_diacritics 0|1|2]]']
-//       [, columnsize=1]
-//       [, detail=full]
-//   )
+// The arguments of CREATE VIRTUAL TABLE are read in options.blood.
 //
 // Shadow tables follow SQLite's exact FTS5 v4 schema (`<t>_data`, `<t>_idx`,
-// `<t>_docsize`, `<t>_config`, plus `<t>_content` for default content-bearing
+// `<t>_docsize` unless columnsize=0, `<t>_config`, plus `<t>_content` for default content-bearing
 // tables), and all shadow-table edits flow through `change_cell` so
 // transactions, savepoints, rollback, and WAL stay atomic.
 
 priv const FTS_VERSION: i64 = 4
+priv const FTS_SECURE_VERSION: i64 = 5
 priv const FTS_DEFAULT_PGSZ: u64 = 4050
 priv const FTS_MIN_PGSZ: u64 = 32
 priv const FTS_MAX_PGSZ: u64 = 65_500
@@ -49,15 +41,16 @@ struct FtsTable {
     /// Binding shape for DML: declared columns `0..k`, hidden command column
     /// `k` (named `name`), and hidden `rank` column `k + 1`.
     shape: Table,
+    /// One per column: the index leaves out the columns marked UNINDEXED.
+    priv unindexed: Vec<bool> = [],
+    /// Lengths in characters of the prefixes that have an index of their own.
+    priv prefixes: Vec<u32> = [],
+    priv detail: FtsDetail = .Full,
+    /// False when the table has no `_docsize` table.
+    priv columnsize: bool = true,
 }
 
-@derive(Copy)
-priv struct FtsConstraint {
-    col_filter: Option<u32>,
-    query_idx: u64,
-    /// Multiplicity of identical AND-joined MATCH terms for BM25 scoring.
-    priv repeats: u64 = 1,
-}
+fn FtsTable.indexed(ft: FtsTable, col: u64) -> bool { col >= ft.unindexed.len() || !ft.unindexed[col] }
 
 /// Pre-reduced constant RHS for comparisons against an integer FTS5 `rowid`
 /// (no TEXT/BLOB bytes retained, so repeated huge bound parameters never copy).
@@ -76,36 +69,19 @@ priv enum FtsRowidPred {
     AlwaysFalse,
 }
 
-priv struct FtsSourcePlan {
-    source_idx: u64,
-    constraints: Vec<FtsConstraint>,
-    /// Shared deduplicated MATCH query bytes for this query (stored on `plans[0]`).
-    queries: Vec<Vec<u8>> = [],
-    /// Bytes charged to `Scope.retained` for `queries` (stored on `plans[0]`, refunded in `run_query`).
-    query_retained: u64 = 0,
-    need_cols: Vec<bool>,
-    rowid_preds: Vec<FtsRowidPred> = [],
-    /// Pushed single-source `(offset, limit, desc)` slice in `rowid` order;
-    /// when set, `q.offset` is cleared to `0` so skipped rows are not projected.
-    rowid_slice: Option<(u64, Option<u64>, bool)> = .None,
-    /// First-argument expression nodes of lowered `CoreFn.FtsBm25` calls targeting this source.
-    priv bm25_args: Vec<ExprId> = [],
-    /// First-argument expression nodes of unlowered `bm25(tbl COLLATE ...)` calls
-    /// bound to this source's `.Rowid` slot without allocating a stats column.
-    priv bm25_collated_args: Vec<ExprId> = [],
-}
-
 priv struct FtsShadows {
     data: TreeSpec,
     idx: TreeSpec,
-    docsize: TreeSpec,
+    /// None when the table was made with columnsize=0.
+    docsize: Option<TreeSpec>,
     config: TreeSpec,
     content: Option<TreeSpec> = .None,
     data_ti: u64,
     idx_ti: u64,
-    docsize_ti: u64,
+    docsize_ti: Option<u64>,
     config_ti: u64,
     content_ti: Option<u64> = .None,
+    priv detail: FtsDetail = .Full,
 }
 
 @derive(Copy)
@@ -113,6 +89,10 @@ priv struct FtsConfig {
     version: i64,
     pgsz: u64,
     has_version: bool,
+    /// Segments on one level that a `'merge'` command joins.
+    priv usermerge: u64 = 4,
+    /// Deletes are to leave nothing behind, which format version 5 stands for.
+    priv secure_delete: bool = false,
 }
 
 @derive(Copy)
@@ -145,11 +125,6 @@ priv struct FtsAvg {
     sums: Vec<u64>,
 }
 
-priv struct FtsPhrase {
-    tokens: Vec<Vec<u8>>,
-    prefix: bool,
-}
-
 /// One posting per distinct (term, rowid). The previous posting's end
 /// is this posting's start in the append-only position buffer. Both
 /// indices fit in u32: a batch plus one document is below 2^32 bytes.
@@ -171,6 +146,17 @@ priv struct FtsTokenHit {
     rowid: i64,
     /// Packed `(col << 32) | pos` when phrase/column filtering needs positions.
     positions: Vec<u64>,
+}
+
+/// The columns a lookup counts.
+@derive(Copy)
+priv enum FtsCols { Any, Only([u32]) }
+
+priv fn fts_has_col(c: FtsCols, col: u32) -> bool {
+    match c {
+        .Any => true,
+        .Only(list) => { for x in list { if x == col { return true } }; false }
+    }
 }
 
 @derive(Copy)
@@ -485,126 +471,7 @@ priv fn fts_push_utf8_trunc(mut out: Vec<u8>, cp: u32) {
     }
 }
 
-/// Tokenize UTF-8 bytes using SQLite `unicode61` (`remove_diacritics` 0/1/2)
-/// with optional `porter` stemming. Each emitted token is prefixed with `0x30`
-/// ('0') and truncated to 32,768 payload bytes before stemming.
-priv fn fts_tokenize_with(cfg: FtsTokenizer, bytes: [u8], mut out: Vec<Vec<u8>>, mut retained: u64) fails { Error } {
-    let cur: Vec<u8> = []
-    let i: u64 = 0
-    while fts_next_token(cfg, bytes, mut i, mut cur, mut retained)? {
-        out.push(move cur)
-        cur = []
-    }
-}
-
-// The indexer reuses one buffer across tokens; query tokens keep their own.
-priv fn fts_next_token(cfg: FtsTokenizer, bytes: [u8], mut i: u64, mut cur: Vec<u8>, mut retained: u64) -> bool fails { Error } {
-    let strip_marks = cfg.remove_diacritics != 0u8
-    cur.clear()
-    cur.push(FTS_TERM_PREFIX)
-    while i < bytes.len {
-        let b0 = bytes[i]
-        if b0 < 0x80u8 {
-            if (b0 >= 'a' && b0 <= 'z') || (b0 >= '0' && b0 <= '9') {
-                if cur.len() <= FTS_MAX_TOKEN_BYTES { cur.push(b0) }
-            } else if b0 >= 'A' && b0 <= 'Z' {
-                if cur.len() <= FTS_MAX_TOKEN_BYTES { cur.push(b0 + 32u8) }
-            } else if cur.len() > 1 {
-                i += 1
-                break
-            }
-            i += 1
-        } else {
-            let (cp, next) = fts_decode_utf8(bytes, i)
-            i = next
-            if fts_is_diacritic(cp) && (strip_marks || cur.len() == 1) { continue }
-            if fts_is_sep(cp) {
-                if cur.len() > 1 { break }
-            } else {
-                let folded = fts_fold_cp_mode(cp, cfg.remove_diacritics)
-                fts_push_utf8_trunc(mut cur, folded)
-            }
-        }
-    }
-    if cur.len() == 1 { return false }
-    if cfg.porter { fts_porter_stem(mut cur) }
-    charge(mut retained, 32 + cur.len())?
-    true
-}
-
-// ---- DDL parsing & shadow names -----------------------------------------------
-
-priv fn fts_parse_tokenizer(val: str, at: u64) -> FtsTokenizer fails { Error } {
-    let b: [u8] = val
-    let words: Vec<str> = []
-    let i: u64 = 0
-    while i < b.len {
-        while i < b.len && is_space(b[i]) { i += 1 }
-        if i >= b.len { break }
-        if b[i] == '\'' {
-            i += 1
-            let buf: Vec<u8> = []
-            let closed = false
-            while i < b.len {
-                if b[i] == '\'' {
-                    if i + 1 < b.len && b[i + 1] == '\'' {
-                        buf.push('\'')
-                        i += 2
-                    } else {
-                        i += 1
-                        closed = true
-                        break
-                    }
-                } else {
-                    if b[i] == 0u8 { fail Error.Unsupported }
-                    buf.push(b[i])
-                    i += 1
-                }
-            }
-            if !closed || (i < b.len && !is_space(b[i])) { fail Error.Sql { at } }
-            let .Ok(s) = try std.text.from_utf8_slice(buf.view_of()) else { fail Error.Unsupported }
-            words.push(move s)
-        } else if b[i] == '"' {
-            fail Error.Unsupported
-        } else {
-            let start = i
-            while i < b.len && !is_space(b[i]) {
-                let c = b[i]
-                let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-                    (c >= '0' && c <= '9') || c == '_'
-                if !ok { fail Error.Unsupported }
-                i += 1
-            }
-            let .Ok(s) = try std.text.from_utf8_slice(b[start..i]) else { fail Error.Unsupported }
-            words.push(move s)
-        }
-        if words.len() > 16 { fail Error.Unsupported }
-    }
-    if words.len() == 0 { fail Error.Sql { at } }
-    let wi: u64 = 0
-    let porter = false
-    if name_eq(words[wi], "porter") {
-        porter = true
-        wi += 1
-    }
-    if wi == words.len() {
-        return FtsTokenizer { porter, remove_diacritics: 1u8 }
-    }
-    if !name_eq(words[wi], "unicode61") { fail Error.Unsupported }
-    wi += 1
-    let rd: u8 = 1u8
-    while wi < words.len() {
-        if !name_eq(words[wi], "remove_diacritics") { fail Error.Unsupported }
-        if wi + 1 >= words.len() { fail Error.Sql { at } }
-        let arg = words[wi + 1]
-        if arg == "0" { rd = 0u8 }
-        else if arg == "1" { rd = 1u8 }
-        else if arg == "2" { rd = 2u8 }
-        else { fail Error.Sql { at } }
-        wi += 2
-    }
-    FtsTokenizer { porter, remove_diacritics: rd }
-}
+// ---- Shadow names -------------------------------------------------------------
 
 priv fn fts_build_shape(name: str, cols: [str]) -> Table {
     let specs: Vec<ColSpec> = Vec.with_capacity(cols.len + 2)
@@ -616,131 +483,6 @@ priv fn fts_build_shape(name: str, cols: [str]) -> Table {
     specs.push(result_column(name.clone(), .None, .Binary, cols.len))
     specs.push(result_column("rank", .None, .Binary, cols.len + 1))
     Table { name: name.clone(), root: 0, sql: "", cols: specs, rowid_alias: .None, without_rowid: false }
-}
-
-/// Parse and validate a `CREATE VIRTUAL TABLE ... USING fts5(...)` statement.
-/// Returns `(table, if_not_exists)`. Non-FTS5 modules and unsupported options
-/// fail `Unsupported`.
-priv fn fts_parse_ddl_if(sql: str) -> (FtsTable, bool) fails { Error } {
-    let b: [u8] = sql
-    if sql.len() == 0 { fail Error.Sql { at: 0 } }
-    if sql.len() > MAX_SQL_BYTES { fail Error.Unsupported }
-    let d = Ddl { b, at: 0 }
-    d.expect("CREATE")?
-    if !d.accept("VIRTUAL") { fail Error.Sql { at: d.peek().off } }
-    d.expect("TABLE")?
-    let optional = d.is_word("IF")
-    ddl_if_clause(mut d, true)?
-    let q = ddl_qualified(mut d)?
-    if q.schema is .Some(sc) {
-        if !name_eq(span_text(b, sc), "main") { fail Error.Unsupported }
-    }
-    let name = span_text(b, q.name)
-    if name.len == 0 || name_eq(name, "rank") { fail Error.Sql { at: q.name.off } }
-    ddl_reserved(name, q.name.off)?
-    d.expect("USING")?
-    let mod_tok = d.take()
-    if !tok_is(b, mod_tok, "fts5") { fail Error.Unsupported }
-    let open = d.peek()
-    if !tok_punct(b, open, '(') { fail Error.Unsupported }
-    let close = find_close_paren(b, open.off)
-    if close >= b.len || !tok_punct(b, lex_at(b, close), ')') { fail Error.Sql { at: open.off } }
-    ddl_finish(b, close + 1)?
-    let items = split_items(b, open.off + 1, close)
-    if items.len() == 0 { fail Error.Unsupported }
-    let cols: Vec<str> = []
-    let content = ""
-    let has_content = false
-    let content_rowid = "rowid"
-    let has_rowid = false
-    let has_tok = false
-    let tokenizer = FtsTokenizer {}
-    let has_cd = false
-    let contentless_delete = false
-    for item in items {
-        let id = Ddl { b, at: item.0 }
-        let t0 = id.take()
-        if t0.kind == TK_END || t0.kind == TK_BAD || tok_after(t0) > item.1 {
-            fail Error.Sql { at: item.0 }
-        }
-        if !(is_ident_token(t0) || t0.kind == TK_STR) { fail Error.Sql { at: t0.off } }
-        let t1 = id.peek()
-        if tok_after(t1) <= item.1 && tok_punct(b, t1, '=') {
-            if t0.kind != TK_IDENT { fail Error.Unsupported }
-            let key = span_text(b, t0)
-            let _ = id.take()
-            let vt = id.take()
-            if vt.kind == TK_END || vt.kind == TK_BAD || tok_after(vt) > item.1 {
-                fail Error.Sql { at: t1.off }
-            }
-            if !(is_ident_token(vt) || vt.kind == TK_STR || vt.kind == TK_NUM) {
-                fail Error.Unsupported
-            }
-            let extra = id.peek()
-            if extra.kind != TK_END && extra.off < item.1 { fail Error.Unsupported }
-            let val = span_text(b, vt)
-            if name_eq(key, "content") {
-                if has_content { fail Error.Sql { at: t0.off } }
-                content = move val
-                has_content = true
-            } else if name_eq(key, "content_rowid") {
-                if has_rowid { fail Error.Sql { at: t0.off } }
-                content_rowid = move val
-                has_rowid = true
-            } else if name_eq(key, "contentless_delete") {
-                if has_cd { fail Error.Sql { at: t0.off } }
-                if val == "1" { contentless_delete = true }
-                else if val == "0" { contentless_delete = false }
-                else { fail Error.Sql { at: vt.off } }
-                has_cd = true
-            } else if name_eq(key, "tokenize") {
-                if has_tok { fail Error.Sql { at: t0.off } }
-                tokenizer = fts_parse_tokenizer(val, vt.off)?
-                has_tok = true
-            } else if name_eq(key, "columnsize") {
-                if val != "1" { fail Error.Unsupported }
-            } else if name_eq(key, "detail") {
-                if !name_eq(val, "full") { fail Error.Unsupported }
-            } else {
-                fail Error.Unsupported
-            }
-        } else {
-            if t1.kind != TK_END && t1.off < item.1 { fail Error.Unsupported }
-            let col = span_text(b, t0)
-            if col.len == 0 || name_eq(col, name) || name_eq(col, "rank") || is_rowid_alias(col) {
-                fail Error.Sql { at: t0.off }
-            }
-            for prior in cols {
-                if name_eq(prior, col) { fail Error.Sql { at: t0.off } }
-            }
-            if cols.len() >= FTS_MAX_COLS { fail Error.Unsupported }
-            cols.push(move col)
-        }
-    }
-    if cols.len() == 0 { fail Error.Sql { at: open.off } }
-    if contentless_delete && (!has_content || content.len != 0) {
-        fail Error.Sql { at: open.off }
-    }
-    let mode: FtsContent = if !has_content {
-        .Normal
-    } else if content.len == 0 {
-        if contentless_delete { .ContentlessDelete } else { .Contentless }
-    } else {
-        .External(move content)
-    }
-    if has_rowid && !(mode is .External) &&
-        (content_rowid.len == 0 || (!name_eq(content_rowid, "id") && !is_rowid_alias(content_rowid))) {
-        fail Error.Unsupported
-    }
-    if content_rowid.len == 0 { content_rowid = "rowid" }
-    let canonical = ddl_canonical("CREATE VIRTUAL TABLE ", raw_text(b, q.name), b[tok_after(q.name)..(close + 1)])?
-    let shape = fts_build_shape(name, cols.view_of())
-    (FtsTable { name, cols, content: move mode, content_rowid, tokenizer, sql: canonical, shape }, optional)
-}
-
-priv fn fts_parse_ddl(sql: str) -> FtsTable fails { Error } {
-    let (ft, _) = fts_parse_ddl_if(sql)?
-    ft
 }
 
 priv fn fts_shadow_name(base: str, suffix: str) -> str {
@@ -755,76 +497,66 @@ priv fn fts_sq_quote(name: str) -> str {
     "'$esc'"
 }
 
-priv fn fts_shadow_count(ft: FtsTable) -> u32 {
-    if ft.content is .Normal { 5u32 } else { 4u32 }
+/// The endings of the table's shadow table names, in the order SQLite makes them.
+priv fn fts_shadow_suffixes(ft: FtsTable) -> Vec<str> {
+    let out: Vec<str> = ["_data", "_idx"]
+    if ft.content is .Normal { out.push("_content") }
+    if ft.columnsize { out.push("_docsize") }
+    out.push("_config")
+    out
 }
 
+priv fn fts_shadow_count(ft: FtsTable) -> u32 { fts_shadow_suffixes(ft).len().to_u32() }
+
 priv fn fts_shadow_sql(ft: FtsTable, which: u32) -> (str, str, u8) {
-    let base = ft.name
-    if which == 0u32 {
-        let n = fts_shadow_name(base, "_data")
-        let q = fts_sq_quote(n)
-        (n, "CREATE TABLE $q(id INTEGER PRIMARY KEY, block BLOB)", PAGE_LEAF_TABLE)
-    } else if which == 1u32 {
-        let n = fts_shadow_name(base, "_idx")
-        let q = fts_sq_quote(n)
-        (n, "CREATE TABLE $q(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID", PAGE_LEAF_INDEX)
-    } else if which == 2u32 && ft.content is .Normal {
-        let n = fts_shadow_name(base, "_content")
-        let q = fts_sq_quote(n)
-        let buf = std.bytes.Bytes.with_capacity(48 + q.len + ft.cols.len() * 6)
-        buf.push_str("CREATE TABLE ")
-        buf.push_str(q)
-        buf.push_str("(id INTEGER PRIMARY KEY")
-        let i: u64 = 0
-        while i < ft.cols.len() {
-            buf.push_str(", c")
-            buf.push_u64(i)
-            i += 1
-        }
-        buf.push_byte(')')
-        let sql = (try buf.to_str()).ok() ?? ""
-        (n, sql, PAGE_LEAF_TABLE)
-    } else if (which == 2u32 && !(ft.content is .Normal)) || (which == 3u32 && ft.content is .Normal) {
-        let n = fts_shadow_name(base, "_docsize")
-        let q = fts_sq_quote(n)
-        if ft.content is .ContentlessDelete {
-            (n, "CREATE TABLE $q(id INTEGER PRIMARY KEY, sz BLOB, origin INTEGER)", PAGE_LEAF_TABLE)
-        } else {
-            (n, "CREATE TABLE $q(id INTEGER PRIMARY KEY, sz BLOB)", PAGE_LEAF_TABLE)
-        }
-    } else {
-        let n = fts_shadow_name(base, "_config")
-        let q = fts_sq_quote(n)
-        (n, "CREATE TABLE $q(k PRIMARY KEY, v) WITHOUT ROWID", PAGE_LEAF_INDEX)
+    let suffix = fts_shadow_suffixes(ft)[which.to_u64()].clone()
+    let n = fts_shadow_name(ft.name, suffix)
+    let q = fts_sq_quote(n)
+    if suffix == "_data" { return (n, "CREATE TABLE $q(id INTEGER PRIMARY KEY, block BLOB)", PAGE_LEAF_TABLE) }
+    if suffix == "_idx" { return (n, "CREATE TABLE $q(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID", PAGE_LEAF_INDEX) }
+    if suffix == "_config" { return (n, "CREATE TABLE $q(k PRIMARY KEY, v) WITHOUT ROWID", PAGE_LEAF_INDEX) }
+    if suffix == "_docsize" {
+        let origin = if ft.content is .ContentlessDelete { ", origin INTEGER" } else { "" }
+        return (n, "CREATE TABLE $q(id INTEGER PRIMARY KEY, sz BLOB$origin)", PAGE_LEAF_TABLE)
     }
+    let buf = std.bytes.Bytes.with_capacity(48 + q.len + ft.cols.len() * 6)
+    buf.push_str("CREATE TABLE ")
+    buf.push_str(q)
+    buf.push_str("(id INTEGER PRIMARY KEY")
+    for i in 0..ft.cols.len() {
+        buf.push_str(", c")
+        buf.push_u64(i)
+    }
+    buf.push_byte(')')
+    let sql = (try buf.to_str()).ok() ?? ""
+    (n, sql, PAGE_LEAF_TABLE)
 }
 
 priv fn fts_is_shadow(s: Schema, name: str) -> bool {
     for ft in s.fts {
-        if name_eq(name, fts_shadow_name(ft.name, "_data")) ||
-            name_eq(name, fts_shadow_name(ft.name, "_idx")) ||
-            name_eq(name, fts_shadow_name(ft.name, "_docsize")) ||
-            name_eq(name, fts_shadow_name(ft.name, "_config")) ||
-            ((ft.content is .Normal) && name_eq(name, fts_shadow_name(ft.name, "_content"))) {
-            return true
+        for suffix in fts_shadow_suffixes(ft) {
+            if name_eq(name, fts_shadow_name(ft.name, suffix)) { return true }
         }
     }
     false
 }
 
+/// The number of the shadow table with this ending.
+priv fn fts_shadow_table(s: Schema, ft: FtsTable, suffix: str) -> u64 fails { Error } {
+    let .Some(i) = s.table_index(fts_shadow_name(ft.name, suffix)) else { fail Error.Corrupt }
+    i
+}
+
 priv fn fts_validate_shadows(s: Schema, ft: FtsTable) fails { Error } {
-    let .Some(di) = s.table_index(fts_shadow_name(ft.name, "_data")) else { fail Error.Corrupt }
-    let .Some(ii) = s.table_index(fts_shadow_name(ft.name, "_idx")) else { fail Error.Corrupt }
-    let .Some(si) = s.table_index(fts_shadow_name(ft.name, "_docsize")) else { fail Error.Corrupt }
-    let .Some(ci) = s.table_index(fts_shadow_name(ft.name, "_config")) else { fail Error.Corrupt }
-    let td = s.tables[di]
-    let ti = s.tables[ii]
-    let ts = s.tables[si]
-    let tc = s.tables[ci]
-    let want_ds_cols: u64 = if ft.content is .ContentlessDelete { 3 } else { 2 }
+    let td = s.tables[fts_shadow_table(s, ft, "_data")?]
+    let ti = s.tables[fts_shadow_table(s, ft, "_idx")?]
+    let tc = s.tables[fts_shadow_table(s, ft, "_config")?]
     if td.without_rowid || td.cols.len() != 2 || td.rowid_alias != .Some(0u32) || td.generated.len() != 0 { fail Error.Corrupt }
-    if ts.without_rowid || ts.cols.len() != want_ds_cols || ts.rowid_alias != .Some(0u32) || ts.generated.len() != 0 { fail Error.Corrupt }
+    if ft.columnsize {
+        let ts = s.tables[fts_shadow_table(s, ft, "_docsize")?]
+        let want_ds_cols: u64 = if ft.content is .ContentlessDelete { 3 } else { 2 }
+        if ts.without_rowid || ts.cols.len() != want_ds_cols || ts.rowid_alias != .Some(0u32) || ts.generated.len() != 0 { fail Error.Corrupt }
+    }
     if !ti.without_rowid || ti.cols.len() != 3 || ti.generated.len() != 0 { fail Error.Corrupt }
     let .Some(icl) = ti.cluster else { fail Error.Corrupt }
     if icl.terms.len() != 2 || icl.terms[0].column != 0u32 || icl.terms[1].column != 1u32 ||
@@ -835,8 +567,7 @@ priv fn fts_validate_shadows(s: Schema, ft: FtsTable) fails { Error } {
     if ccl.terms.len() != 1 || ccl.terms[0].column != 0u32 ||
         ccl.terms[0].desc || !(ccl.terms[0].coll is .Binary) { fail Error.Corrupt }
     if ft.content is .Normal {
-        let .Some(ni) = s.table_index(fts_shadow_name(ft.name, "_content")) else { fail Error.Corrupt }
-        let tn = s.tables[ni]
+        let tn = s.tables[fts_shadow_table(s, ft, "_content")?]
         if tn.without_rowid || tn.cols.len() != 1 + ft.cols.len() || tn.rowid_alias != .Some(0u32) || tn.generated.len() != 0 {
             fail Error.Corrupt
         }
@@ -870,60 +601,58 @@ priv fn fts_validate_write_catalog(cat: Catalog) fails { Error } {
     }
 }
 
-priv fn fts_shadow_indices(s: Schema, ft: FtsTable) -> (u64, u64, u64, u64) fails { Error } {
-    fts_validate_shadows(s, ft)?
-    let .Some(di) = s.table_index(fts_shadow_name(ft.name, "_data")) else { fail Error.Corrupt }
-    let .Some(ii) = s.table_index(fts_shadow_name(ft.name, "_idx")) else { fail Error.Corrupt }
-    let .Some(si) = s.table_index(fts_shadow_name(ft.name, "_docsize")) else { fail Error.Corrupt }
-    let .Some(ci) = s.table_index(fts_shadow_name(ft.name, "_config")) else { fail Error.Corrupt }
-    (di, ii, si, ci)
+priv fn fts_writer_tree(cat: Catalog, ti: u64) -> TreeSpec fails { Error } {
+    if ti >= cat.tables.len() { fail Error.Corrupt }
+    cat.trees[cat.tables[ti].primary.raw].clone()
 }
 
 priv fn fts_open_shadows_cat(cat: Catalog, ft: FtsTable) -> FtsShadows fails { Error } {
-    let (di, ii, si, ci) = fts_shadow_indices(cat.schema, ft)?
-    if di >= cat.tables.len() || ii >= cat.tables.len() || si >= cat.tables.len() || ci >= cat.tables.len() {
-        fail Error.Corrupt
+    fts_validate_shadows(cat.schema, ft)?
+    let data_ti = fts_shadow_table(cat.schema, ft, "_data")?
+    let idx_ti = fts_shadow_table(cat.schema, ft, "_idx")?
+    let config_ti = fts_shadow_table(cat.schema, ft, "_config")?
+    let sh = FtsShadows {
+        data: fts_writer_tree(cat, data_ti)?, idx: fts_writer_tree(cat, idx_ti)?, docsize: .None,
+        config: fts_writer_tree(cat, config_ti)?, data_ti, idx_ti, docsize_ti: .None, config_ti, detail: ft.detail,
     }
-    let content: Option<TreeSpec> = .None
-    let content_ti: Option<u64> = .None
+    if ft.columnsize {
+        let ti = fts_shadow_table(cat.schema, ft, "_docsize")?
+        sh.docsize = .Some(fts_writer_tree(cat, ti)?)
+        sh.docsize_ti = .Some(ti)
+    }
     if ft.content is .Normal {
-        let .Some(ni) = cat.schema.table_index(fts_shadow_name(ft.name, "_content")) else { fail Error.Corrupt }
-        if ni >= cat.tables.len() { fail Error.Corrupt }
-        content = .Some(cat.trees[cat.tables[ni].primary.raw].clone())
-        content_ti = .Some(ni)
+        let ti = fts_shadow_table(cat.schema, ft, "_content")?
+        sh.content = .Some(fts_writer_tree(cat, ti)?)
+        sh.content_ti = .Some(ti)
     }
-    FtsShadows {
-        data: cat.trees[cat.tables[di].primary.raw].clone(),
-        idx: cat.trees[cat.tables[ii].primary.raw].clone(),
-        docsize: cat.trees[cat.tables[si].primary.raw].clone(),
-        config: cat.trees[cat.tables[ci].primary.raw].clone(),
-        content,
-        data_ti: di, idx_ti: ii, docsize_ti: si, config_ti: ci, content_ti,
-    }
+    sh
+}
+
+priv fn fts_reader_tree(p: Pager, s: Schema, ti: u64, tree: u32) -> TreeSpec fails { Error } {
+    let t = s.tables[ti]
+    reader_primary(t, TableId { raw: ti.to_u32() }, TreeId { raw: tree }, catalog_root(p, t.root)?)?
 }
 
 priv fn fts_open_shadows_read(p: Pager, s: Schema, ft: FtsTable) -> FtsShadows fails { Error } {
-    let (di, ii, si, ci) = fts_shadow_indices(s, ft)?
-    let td = s.tables[di]
-    let ti = s.tables[ii]
-    let ts = s.tables[si]
-    let tc = s.tables[ci]
-    let d_spec = reader_primary(td, TableId { raw: di.to_u32() }, TreeId { raw: 1u32 }, catalog_root(p, td.root)?)?
-    let i_spec = reader_primary(ti, TableId { raw: ii.to_u32() }, TreeId { raw: 2u32 }, catalog_root(p, ti.root)?)?
-    let s_spec = reader_primary(ts, TableId { raw: si.to_u32() }, TreeId { raw: 3u32 }, catalog_root(p, ts.root)?)?
-    let c_spec = reader_primary(tc, TableId { raw: ci.to_u32() }, TreeId { raw: 4u32 }, catalog_root(p, tc.root)?)?
-    let content: Option<TreeSpec> = .None
-    let content_ti: Option<u64> = .None
+    fts_validate_shadows(s, ft)?
+    let data_ti = fts_shadow_table(s, ft, "_data")?
+    let idx_ti = fts_shadow_table(s, ft, "_idx")?
+    let config_ti = fts_shadow_table(s, ft, "_config")?
+    let sh = FtsShadows {
+        data: fts_reader_tree(p, s, data_ti, 1u32)?, idx: fts_reader_tree(p, s, idx_ti, 2u32)?, docsize: .None,
+        config: fts_reader_tree(p, s, config_ti, 4u32)?, data_ti, idx_ti, docsize_ti: .None, config_ti, detail: ft.detail,
+    }
+    if ft.columnsize {
+        let ti = fts_shadow_table(s, ft, "_docsize")?
+        sh.docsize = .Some(fts_reader_tree(p, s, ti, 3u32)?)
+        sh.docsize_ti = .Some(ti)
+    }
     if ft.content is .Normal {
-        let .Some(ni) = s.table_index(fts_shadow_name(ft.name, "_content")) else { fail Error.Corrupt }
-        let tn = s.tables[ni]
-        content = .Some(reader_primary(tn, TableId { raw: ni.to_u32() }, TreeId { raw: 5u32 }, catalog_root(p, tn.root)?)?)
-        content_ti = .Some(ni)
+        let ti = fts_shadow_table(s, ft, "_content")?
+        sh.content = .Some(fts_reader_tree(p, s, ti, 5u32)?)
+        sh.content_ti = .Some(ti)
     }
-    FtsShadows {
-        data: d_spec, idx: i_spec, docsize: s_spec, config: c_spec, content,
-        data_ti: di, idx_ti: ii, docsize_ti: si, config_ti: ci, content_ti,
-    }
+    sh
 }
 
 // ---- Low-level shadow B-tree helpers ------------------------------------------
@@ -975,13 +704,6 @@ priv fn fts_rowid_exists(mut p: Pager, spec: TreeSpec, rowid: i64, mut d: Decode
     place_rowid(mut p, spec, c, pos)? == rowid
 }
 
-priv fn fts_add_blob(mut p: Pager, spec: TreeSpec, rowid: i64, blob: [u8], mut tmp: TreeWork) needs { std.sys.Fs } fails { Error } {
-    let vals: Vec<OwnedVal> = [.Null, .Blob(own_bytes(blob))]
-    let rec = std.bytes.Bytes.new()
-    put_record(vals.view_of(), rowid, [], mut rec)?
-    change_cell(mut p, spec, .Add(.Rowid(rowid), rec.view_of()), mut tmp)?
-}
-
 priv fn fts_put_blob(mut p: Pager, spec: TreeSpec, rowid: i64, blob: [u8], mut tmp: TreeWork) needs { std.sys.Fs } fails { Error } {
     let vals: Vec<OwnedVal> = [.Null, .Blob(own_bytes(blob))]
     let rec = std.bytes.Bytes.new()
@@ -1005,13 +727,6 @@ priv fn fts_put_idx(mut p: Pager, spec: TreeSpec, segid: u64, term: [u8], pgno_e
     let rec = std.bytes.Bytes.new()
     put_record(vals.view_of(), 0, [], mut rec)?
     change_cell(mut p, spec, .Add(.Record(rec.view_of(), 2u32), rec.view_of()), mut tmp)?
-}
-
-priv fn fts_add_docsize_cd(mut p: Pager, spec: TreeSpec, rowid: i64, sz: [u8], origin: i64, mut tmp: TreeWork) needs { std.sys.Fs } fails { Error } {
-    let vals: Vec<OwnedVal> = [.Null, .Blob(own_bytes(sz)), .Int(origin)]
-    let rec = std.bytes.Bytes.new()
-    put_record(vals.view_of(), rowid, [], mut rec)?
-    change_cell(mut p, spec, .Add(.Rowid(rowid), rec.view_of()), mut tmp)?
 }
 
 priv fn fts_get_docsize_cd(mut p: Pager, spec: TreeSpec, rowid: i64, mut d: Decode) -> Option<(Vec<u8>, i64)> needs { std.sys.Fs } fails { Error } {
@@ -1108,19 +823,21 @@ priv fn fts_del_seg_data(mut p: Pager, sh: FtsShadows, seg: FtsSeg, mut tmp: Tre
     }
 }
 
-/// Write initial FTS5 v4 metadata rows into freshly created shadow tables.
-priv fn fts_init_rows(mut p: Pager, cat: Catalog, ft: FtsTable, mut tmp: TreeWork) needs { std.sys.Fs } fails { Error } {
-    let sh = fts_open_shadows_cat(cat, ft)?
+/// Write the averages and structure records of an empty index.
+priv fn fts_init_index(mut p: Pager, sh: FtsShadows, v2: bool, mut tmp: TreeWork) needs { std.sys.Fs } fails { Error } {
     fts_put_blob(mut p, sh.data, FTS_AVG_ROWID, b"", mut tmp)?
-    if ft.content is .ContentlessDelete {
+    if v2 {
         let empty_v2: [u8; 11] = [0u8, 0u8, 0u8, 0u8, 0xffu8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8]
         fts_put_blob(mut p, sh.data, FTS_STRUCT_ROWID, empty_v2, mut tmp)?
     } else {
         let empty_struct: [u8; 7] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
         fts_put_blob(mut p, sh.data, FTS_STRUCT_ROWID, empty_struct, mut tmp)?
     }
-    let cfg_vals: Vec<OwnedVal> = [ss_text("version"), .Int(FTS_VERSION)]
-    let rec = std.bytes.Bytes.new()
-    put_record(cfg_vals.view_of(), 0, [], mut rec)?
-    change_cell(mut p, sh.config, .Add(.Record(rec.view_of(), 1u32), rec.view_of()), mut tmp)?
+}
+
+/// Write initial FTS5 v4 metadata rows into freshly created shadow tables.
+priv fn fts_init_rows(mut p: Pager, cat: Catalog, ft: FtsTable, mut tmp: TreeWork) needs { std.sys.Fs } fails { Error } {
+    let sh = fts_open_shadows_cat(cat, ft)?
+    fts_init_index(mut p, sh, ft.content is .ContentlessDelete, mut tmp)?
+    fts_write_config(mut p, sh, "version", .Int(FTS_VERSION), mut tmp)?
 }

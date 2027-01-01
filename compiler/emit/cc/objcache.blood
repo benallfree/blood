@@ -92,7 +92,7 @@ priv fn emit_obj_target_abi_of(p: compiler.TargetProfile, env: compiler.ParsedEn
 
 priv fn emit_obj_target_abi(triple: str) -> Option<ObjTargetAbi> {
     if cc_target_resolved(triple) is .Some(pt) {
-        return .Some(emit_obj_target_abi_of(pt.profile(), pt.env()))
+        return .Some(emit_obj_target_abi_of(pt.profile(), pt.spec.env()))
     }
     if cc_emit_target_spec(triple) is .Some(spec) {
         return .Some(emit_obj_target_abi_of(spec.profile(), spec.env()))

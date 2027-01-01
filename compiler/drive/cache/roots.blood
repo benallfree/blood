@@ -1,7 +1,7 @@
 /// Soft-cap pruning and `blood cache prune` for the shared host cache roots under
-/// `blood.host.CacheEnv` (`BLOOD_CACHE_DIR`, then absolute `XDG_CACHE_HOME/blood` or
-/// `HOME/.cache/blood` on POSIX; `%LOCALAPPDATA%\blood\cache`, `%USERPROFILE%\.cache\blood`,
-/// or `%HOME%\.cache\blood` on Windows):
+/// `blood.host.CacheEnv` (`BLOOD_CACHE_DIR`, then absolute `XDG_CACHE_HOME/plasma` or
+/// `HOME/.cache/plasma` on POSIX; `%LOCALAPPDATA%\plasma\cache`, `%USERPROFILE%\.cache\plasma`,
+/// or `%HOME%\.cache\plasma` on Windows):
 /// - `objs`: `blood.emit.emit_host_obj_cache_dir()` (`<cache-root>/objs`, honoring
 ///   `BLOOD_OBJ_CACHE` and `"0"`/`"off"`/`"none"`). Manages `o<64hex>.o`,
 ///   `c<64hex>.{o,d,o.d,o.rcpt}`, and per-object PGO staleness notes `o<64hex>.pgo`, plus derived
@@ -1021,15 +1021,21 @@ priv fn join_cache_subdirs(flavor: std.path.PathFlavor, base: str, subdirs: [str
 /// Managed sub-roots derived beneath a validated `objs` root, shared by root collection and
 /// override-anchor matching.
 priv fn objs_child_roots(flavor: std.path.PathFlavor, objs: str) -> Vec<(str, HostCacheEntryKind)> {
-    let dev_prov = std.path.join_in(flavor, objs, blood.emit.DEV_PROVIDER_LEAF)
-    let dev_x64 = std.path.join_in(flavor, objs, blood.emit.DEV_X64_LEAF)
-    [
+    let roots: Vec<(str, HostCacheEntryKind)> = [
         (std.path.join_in(flavor, objs, blood.emit.OBJ_RECEIPT_LEAF), .ObjReceipts),
         (std.path.join_in(flavor, objs, HC_OBJS_THINLTO_DIR), .ThinLto),
-        (dev_prov.clone(), .DevProvider),
-        (std.path.join_in(flavor, dev_prov, blood.dev_arm64.PROVIDER_OBJECTS_LEAF), .DevProviderObjs),
-        (std.path.join_in(flavor, dev_x64, blood.emit.DEV_X64_PROVIDER_LEAF), .DevX64Provider),
     ]
+    for on in blood.emit.dev_image_targets() {
+        let .Some(images) = blood.emit.dev_images(on) else { continue }
+        let runtime = join_cache_subdirs(flavor, objs, images.runtime_folder.split("/"))
+        if images.resident {
+            roots.push((runtime, .DevX64Provider))
+        } else {
+            roots.push((runtime.clone(), .DevProvider))
+            roots.push((std.path.join_in(flavor, runtime, blood.dev_arm64.PROVIDER_OBJECTS_LEAF), .DevProviderObjs))
+        }
+    }
+    roots
 }
 
 /// Default rebuildable host cache roots beneath `base` besides `objs` and `k2-std`.

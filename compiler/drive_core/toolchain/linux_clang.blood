@@ -94,7 +94,7 @@ priv fn earlier_plain_clang(
     kind: LinkKind,
     sanitizer: compiler.Sanitizer,
 ) -> Option<str> needs { std.os.Libc } {
-    if target.is_wasm() { return .None }
+    if target.toolchain().own_linker is .Some { return .None }
     let min_major = min_clang_major_for(target)
     let versioned = "clang-$best_major"
     for dir in dirs {
@@ -125,9 +125,10 @@ priv fn earlier_plain_clang(
 /// earlier directory can shadow it with a different driver of the same name.
 priv fn linux_clang(path: str, target: Target, kind: LinkKind, sanitizer: compiler.Sanitizer) -> Option<str> needs { std.os.Libc } {
     let probe = sanitizer.requires_clang_link()
+    let preferred = target.toolchain().preferred_clang
     let min_major = min_clang_major_for(target)
     if !probe && !path.contains("rocm") && !path.contains("cuda") {
-        if target.is_wasm() && link_on_path_style(path, "clang-23", .Posix) is .Some(cc) { return .Some(cc) }
+        if preferred is .Some(want) && link_on_path_style(path, "clang-$want", .Posix) is .Some(cc) { return .Some(cc) }
         let .Some(versioned) = newest_versioned_clang(path) else { return .None }
         if clang_major(versioned) is .Some(best_major) {
             let dirs = split_path_list(path, .Posix)
@@ -149,7 +150,7 @@ priv fn linux_clang(path: str, target: Target, kind: LinkKind, sanitizer: compil
                 if entry.name != "clang" && (major < MIN_CLANG_MAJOR || entry.name != "clang-$major") { continue }
                 let cc = std.path.join(dir, entry.name)
                 // Match wasm-ld-23 before trying other versions in the same group.
-                if target.is_wasm() && major == 23 && host_tool_candidate_executable(cc, .Posix) { return .Some(cc) }
+                if preferred == .Some(major) && host_tool_candidate_executable(cc, .Posix) { return .Some(cc) }
                 candidates.push((major, cc))
             }
         }
@@ -185,7 +186,7 @@ priv fn linux_clang(path: str, target: Target, kind: LinkKind, sanitizer: compil
 /// Choose one driver for the compiler identity, object emission and the final link.
 /// Only automatic Linux sanitizer image links need a runtime probe.
 pub fn cc_program_for_link(target: Target, kind: LinkKind, sanitizer: compiler.Sanitizer) -> str needs { std.os.Libc } fails { Fault } {
-    if !std.os.linux() || !target.is_linux() || !link_is_image(kind) {
+    if !std.os.linux() || !target.toolchain().distribution_clang || !link_is_image(kind) {
         return cc_program_for(target)
     }
     let .Some(rt_stem) = sanitizer.clang_rt_stem() else { return cc_program_for(target) }

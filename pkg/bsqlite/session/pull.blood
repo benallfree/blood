@@ -280,7 +280,7 @@ priv fn start_read(mut s: Session, prog: Program, values: [OwnedVal], fragments:
         q.sql = live_sql(s.pager)
     }
     resolve_operands(mut q, values)?
-    let env = Scope { tables: [], retained: 0, statements: 0, params: values, pass: .Execute(fragments), hash_key: s.hash_key }
+    let env = Scope { tables: [], retained: s.pager.retained_base, statements: 0, params: values, pass: .Execute(fragments), hash_key: s.hash_key }
     let rel = relation()
     let sink = Output.memory()
     let result = run_query(mut s.pager, mut q, cat.schema, mut env, Run { destination: .Typed, pull: true }, mut rel, mut sink)?

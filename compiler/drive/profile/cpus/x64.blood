@@ -1,0 +1,167 @@
+/// What the profiler knows about x86-64.
+namespace blood.drive;
+
+pub fn prof_x64() -> ProfCpu {
+    ProfCpu {
+        name: "x86_64", format_names: ["x86-64", "x86_64"], macho_flag: "", l1i: prof_x64_l1i,
+        comment_marks: ["#", ";"], prefixes: ["bnd", "notrack"], max_insn_bytes: 15,
+        trap_insn: "ud2", load_note: " (x86-64 TSO: plain loads are acquire)", div_note: "; 1-op widening mul/imul",
+        count_insn: pstat_x64_count_insn, backward_branches: prof_x64_backward_branches, scan_code: prof_x64_scan_code,
+    }
+}
+
+priv fn prof_x64_l1i(is_apple: bool) -> (u64, str) { (32_768u64, "32 KiB (est)") }
+
+priv fn pstat_x64_count_insn(mut s: ProfScanAcc, insn: ProfInsn) {
+    pstat_x64_count_vectors(mut s, insn)
+    let mnem: view str = insn.mnem
+    let ops: view str = insn.ops
+    if pstat_x64_is_call(mnem) {
+        s.calls += 1u64
+        s.prev_kind = ProfInsnKind.Call
+        s.prev_counted_call = true
+        s.guard_window = 0u8
+        s.test_window = 0u8
+    } else if pstat_x64_is_jump(mnem) {
+        s.branches += 1u64
+        s.prev_kind = ProfInsnKind.Jump
+        if insn.after_test && (mnem == "je" || mnem == "jne" || mnem == "jz" || mnem == "jnz") {
+            s.guard_window = 3u8
+        }
+    } else if pstat_x64_is_test(mnem) {
+        s.test_window = 2u8
+    }
+    if !(s.prev_kind is .Other) { pstat_count_cf_target(mut s, pstat_target_sym(insn)) }
+    if mnem == "ud2" { s.trap_insns += 1u64 }
+    if mnem == "lock" || mnem == "mfence" || mnem == "lfence" {
+        s.acquire_lock += 1u64
+    } else if mnem.starts_with("xchg") {
+        let low_ops = blood.drive_core.ascii_lower(ops)
+        if low_ops.contains("(") || low_ops.contains("[") || low_ops.contains("ptr") {
+            s.acquire_lock += 1u64
+        }
+    }
+    if !s.prev_counted_tls && (pstat_has_x64_seg_prefix(ops) || pstat_is_tlv_operand(ops)) {
+        s.tls_ops += 1u64
+        s.prev_counted_tls = true
+    }
+    if pstat_x64_is_mul(mnem) && ops != "" && !pstat_has_top_level_comma(ops) { s.magic_divs += 1u64 }
+    if pstat_x64_is_div(mnem) { s.hw_divs += 1u64 }
+}
+
+/// Counts the vector registers and slow instructions of one instruction. Its operands have no comments,
+/// so `literal pool for: "..."` can't count. `otool` and `llvm-objdump --macho` write AT&T syntax and name
+/// an operand without an offset by the symbol at offset 0, so register names need their `%` there.
+priv fn pstat_x64_count_vectors(mut s: ProfScanAcc, insn: ProfInsn) {
+    let ops: view str = insn.ops
+    let (zmm, ymm, xmm) = if insn.kind is .Otool { ("%zmm", "%ymm", "%xmm") } else { ("zmm", "ymm", "xmm") }
+    if ops.contains(zmm) { s.zmm += 1; s.vec_b = 64 }
+    else if ops.contains(ymm) { s.avx2 += 1; if s.vec_b < 32 { s.vec_b = 32 } }
+    else if ops.contains(xmm) && s.vec_b < 16 { s.vec_b = 16 }
+    if ops.contains("{%k") || ops.contains(", %k") || insn.mnem.starts_with("k") || starts_with_k_mask_reg(ops, insn.kind) { s.km += 1 }
+    if insn.mnem == "vmovmskps" { s.vmsk += 1 }
+}
+
+/// True when trimmed `ops` starts with a complete AVX-512 opmask register (`%k0`..`%k7`, or
+/// unprefixed `k0`..`k7` for Intel-syntax `.Objdump` output).
+priv fn starts_with_k_mask_reg(ops: str, kind: ProfDisasmKind) -> bool {
+    let off: u64 = if ops.starts_with("%") { 1 } else if kind is .Objdump { 0 } else { return false }
+    if ops.len() < off + 2 { return false }
+    let k = ops.byte(off)
+    let d = ops.byte(off + 1)
+    if (k != 'k' && k != 'K') || d < '0' || d > '7' { return false }
+    if ops.len() == off + 2 { return true }
+    let next = ops.byte(off + 2)
+    next == ',' || next == '{' || pstat_is_ws(next)
+}
+
+priv fn pstat_has_x64_seg_prefix(ops: str) -> bool {
+    let low = blood.drive_core.ascii_lower(ops)
+    if low.contains("%fs:") || low.contains("%gs:") { return true }
+    for tag in ["fs:", "gs:"] {
+        let pos: u64 = 0u64
+        while pos + tag.len() <= low.len() {
+            let sub = low[pos..low.len()]
+            let .Some(rel) = (try std.text.find(sub, tag)).ok() else { break }
+            let at = pos + rel
+            if at == 0u64 { return true }
+            let prev = low.byte(at - 1u64)
+            if pstat_is_ws(prev) || prev == ',' || prev == '[' || prev == '*' || prev == '(' {
+                return true
+            }
+            pos = at + tag.len()
+        }
+    }
+    false
+}
+
+priv fn pstat_has_top_level_comma(ops: str) -> bool {
+    let depth: u64 = 0u64
+    for i in 0u64..ops.len() {
+        let b = ops.byte(i)
+        if b == '(' || b == '[' { depth += 1u64 }
+        else if (b == ')' || b == ']') && depth > 0u64 { depth -= 1u64 }
+        else if b == ',' && depth == 0u64 { return true }
+    }
+    false
+}
+
+priv fn pstat_x64_is_call(mnem: str) -> bool {
+    mnem == "call" || mnem == "callq" || mnem == "calll"
+}
+
+priv fn pstat_x64_is_jump(mnem: str) -> bool {
+    mnem == "jmp" || mnem == "jmpq" || mnem == "je" || mnem == "jne" || mnem == "jz" || mnem == "jnz"
+        || mnem == "ja" || mnem == "jae" || mnem == "jb" || mnem == "jbe"
+        || mnem == "jg" || mnem == "jge" || mnem == "jl" || mnem == "jle"
+        || mnem == "jo" || mnem == "jno" || mnem == "js" || mnem == "jns"
+        || mnem == "jp" || mnem == "jnp" || mnem == "jc" || mnem == "jnc"
+        || mnem == "jrcxz" || mnem == "jecxz"
+}
+
+priv fn pstat_x64_is_mul(mnem: str) -> bool {
+    mnem == "mul" || mnem == "mulb" || mnem == "mulw" || mnem == "mull" || mnem == "mulq"
+        || mnem == "imul" || mnem == "imulb" || mnem == "imulw" || mnem == "imull" || mnem == "imulq"
+}
+
+priv fn pstat_x64_is_div(mnem: str) -> bool {
+    mnem == "div" || mnem == "divb" || mnem == "divw" || mnem == "divl" || mnem == "divq"
+        || mnem == "idiv" || mnem == "idivb" || mnem == "idivw" || mnem == "idivl" || mnem == "idivq"
+}
+
+priv fn pstat_x64_is_test(mnem: str) -> bool {
+    mnem == "test" || mnem == "testb" || mnem == "testw" || mnem == "testl" || mnem == "testq"
+}
+
+/// The spans from a backward jump's target to its end.
+priv fn prof_x64_backward_branches(c: [u8]) -> Vec<(u64, u64)> {
+    let spans: Vec<(u64, u64)> = []
+    for i in 0..c.len() {
+        let b = c[i]
+        if ((b >= 0x70u8 && b <= 0x7Fu8) || b == 0xEBu8) && i + 2 <= c.len() && c[i + 1] >= 0x80u8 { let bk = 256u64 - c[i + 1].to_u64(); if i + 2 >= bk { spans.push((i + 2 - bk, i + 2)) } }
+        else if b == 0x0Fu8 && i + 6 <= c.len() && c[i + 1] >= 0x80u8 && c[i + 1] <= 0x8Fu8 { let r = prof_u32(c, i + 2); if r >= 0x80000000u64 { let bk = 0x100000000u64 - r; if i + 6 >= bk { spans.push((i + 6 - bk, i + 6)) } } }
+        else if b == 0xE9u8 && i + 5 <= c.len() { let r = prof_u32(c, i + 1); if r >= 0x80000000u64 { let bk = 0x100000000u64 - r; if i + 5 >= bk { spans.push((i + 5 - bk, i + 5)) } } }
+    }
+    spans
+}
+
+priv fn prof_x64_scan_code(c: [u8], spans: Vec<(u64, u64)>, stack_bytes: Option<u64>) -> ProfCodeCounts {
+    let vzu: u64 = 0
+    let gath: u64 = 0
+    let spills: u64 = 0
+    let sb: u64 = 0
+    let lim = if c.len() < 32 { c.len() } else { 32 }
+    let i: u64 = 0
+    if stack_bytes is .Some(n) {
+        sb = n
+        lim = 0
+    }
+    while i + 4 <= lim { if c[i] == 0x48u8 && c[i + 1] == 0x83u8 && c[i + 2] == 0xECu8 && c[i + 3] < 0x80u8 { sb += c[i + 3].to_u64(); i += 4 } else if i + 7 <= lim && c[i] == 0x48u8 && c[i + 1] == 0x81u8 && c[i + 2] == 0xECu8 { let v = prof_u32(c, i + 3); if v < 0x80000000u64 { sb += v }; i += 7 } else { i += 1 } }
+    i = 0; while i < c.len() {
+        if i + 3 <= c.len() && c[i] == 0xC5u8 && c[i + 1] == 0xF8u8 && c[i + 2] == 0x77u8 && prof_in_spans(spans, i) && (i + 3 >= c.len() || c[i + 3] != 0xC3u8) { vzu += 1; i += 3; continue }
+        if i + 4 <= c.len() && c[i] == 0xC4u8 && (c[i + 1] & 0x1Fu8) == 0x02u8 && (c[i + 2] & 0x03u8) == 0x01u8 && (c[i + 3] == 0x90u8 || c[i + 3] == 0x91u8) { gath += 1; i += 4; continue }
+        let op = c[i]; if prof_in_spans(spans, i) && (op == 0x89u8 || op == 0x8Bu8 || op == 0x10u8 || op == 0x11u8 || op == 0x28u8 || op == 0x29u8 || op == 0x6Fu8 || op == 0x7Fu8) && i + 2 < c.len() { let m = c[i + 1] & 0xC7u8; if (m == 0x44u8 || m == 0x84u8) && c[i + 2] == 0x24u8 { spills += 1; i += if m == 0x44u8 { 4 } else { 7 }; continue }; if (m == 0x45u8 && c[i + 2] >= 0x80u8) || (m == 0x85u8 && i + 6 <= c.len() && prof_u32(c, i + 2) >= 0x80000000u64) { spills += 1; i += if m == 0x45u8 { 3 } else { 6 }; continue } }
+        i += 1
+    }
+    ProfCodeCounts { stack_bytes: sb, spills, vzeroupper: vzu, gathers: gath }
+}

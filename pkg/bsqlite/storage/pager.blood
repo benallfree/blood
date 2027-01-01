@@ -163,7 +163,7 @@ pub enum SyncPolicy { Default, WalPending, AppleWal, Off, Normal, Full, Extra }
 @derive(Copy, Eq)
 pub enum Checkpoint { Passive, Full, Restart, Truncate }
 @derive(Copy)
-priv struct Settings { priv sync: SyncPolicy = .Default, priv threshold: u64 = 1000, priv fullfsync: bool = false, priv exclusive: bool = false, priv temp_store: u8 = 0 }
+priv struct Settings { priv sync: SyncPolicy = .Default, priv threshold: u64 = 1000, priv fullfsync: bool = false, priv exclusive: bool = false, priv temp_store: u8 = 0, priv journal_limit: i64 = -1 }
 
 priv struct PagerFd {
     priv fd: std.os.Fd,
@@ -288,6 +288,9 @@ pub struct Pager {
     pub real_clock: bool = false,
     /// When false, bypasses Fast* execution and prepare shortcuts in favor of canonical paths.
     pub fast_paths: bool = true,
+    /// Bytes every statement counts as already kept when it starts. Zero except in tests, which raise it to
+    /// reach `MAX_RETAINED` without holding that much memory.
+    priv retained_base: u64 = 0,
     /// Per-call wall-clock reading injected by an entry point when `real_clock` is active.
     priv real_now_ns: Option<i64> = .None,
     /// True when the active explicit transaction started as IMMEDIATE or EXCLUSIVE.
@@ -297,10 +300,17 @@ pub struct Pager {
     priv trusted_schema: bool = true,
     /// SipHash key inherited from the owning `Session` (or all-zero for bare pagers).
     priv hash_key: std.crypto.SipKey,
+    /// The file whose presence stops the running statement; see `c_bs_stop_path`.
+    priv stop_path: str = "",
+    priv ticks: u64 = 0,
     /// Optional primary ABI status override recorded right before failing (e.g. READONLY = -8).
     pub err_primary: i32 = 0,
     /// Optional SQLite extended error code recorded right before failing (e.g. UNIQUE = 2067).
     pub err_ext: i32 = 0,
+    /// Which part of the table rejected the row, recorded with `err_ext`.
+    priv err_site: ErrSite = .Whole,
+    /// SQLite's wording of the last failure, empty when the error has only its generic text.
+    priv err_text: str = "",
     /// PRAGMA busy_timeout in milliseconds (0..2^31-1).
     pub busy_timeout_ms: i64 = 0,
     /// The last published WAL index header this connection's snapshot follows.

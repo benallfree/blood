@@ -207,6 +207,11 @@ priv fn same_bound_col(t: TableRef, a: ExprKind, b: ExprKind) -> bool {
     }
 }
 
+/// Whether both read the column a RIGHT or FULL join's USING shares.
+priv fn same_shared_col(q: Query, a: ExprKind, b: ExprKind) -> bool {
+    shared_left(q, a) is .Some(x) && shared_left(q, b) is .Some(y) && x == y
+}
+
 /// Match unresolved compound ORDER BY name terms against one bound arm.
 /// Within each arm, bare names match an explicit AS alias (excluding synthetic
 /// single-row `VALUES` names, which SQLite lowers without aliases) before
@@ -255,7 +260,8 @@ priv fn match_compound_order(q: Query, schema: Schema, t: TableRef, wrapped_valu
         let matched: Option<u32> = .None
         if resolved is .Some(target) {
             for k in 0..q.cols.len() {
-                if same_bound_col(t, target, q.exprs[q.cols[k].expr.raw].kind) {
+                let shown = q.exprs[q.cols[k].expr.raw].kind
+                if same_bound_col(t, target, shown) || same_shared_col(q, target, shown) {
                     matched = .Some(k.to_u32())
                     break
                 }

@@ -59,7 +59,7 @@ pub enum NativeFrameGap {
 }
 
 @derive(Copy, Eq)
-pub enum NativeTargetGap { LinuxX64Only }
+pub enum NativeTargetGap { NoMachine }
 
 /// A refusal is for the entire function. Object writers never see partially lowered bodies.
 @derive(Eq)
@@ -253,17 +253,13 @@ pub fn NativeFrameGap.text(r: NativeFrameGap) -> str {
 
 pub fn NativeTargetGap.text(r: NativeTargetGap) -> str {
     match r {
-        .LinuxX64Only => "this lowerer emits Linux x86-64 SysV only"
+        .NoMachine => "only LLVM writes code for this CPU"
     }
 }
 
 /// One-line diagnostic rendering of a native lowering refusal for target `on`.
 pub fn NativeGap.text(g: NativeGap, on: LlvmTarget) -> str {
-    let prefix = match target_profile(on).arch {
-        .X86_64 => "x64"
-        .Aarch64 => "arm64"
-        .Wasm32 => "wasm32"
-    }
+    let prefix = target_cpu(on).arch.tools().name
     match g {
         .Layout(ty) => "$prefix: type $ty has no native layout"
         .Local(r) => "$prefix: operand $r out of range"

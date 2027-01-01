@@ -859,6 +859,12 @@ priv fn index_layout(
     let keys: Vec<IndexKey> = []
     for item in items {
         let .Some(key) = index_key(t, b, item, format >= 4) else {
+            if (try index_term(b, item, t)) is .Ok(term) && term.column is .None {
+                if index_expr_column(t, term.text) is .Some(ci) {
+                    keys.push(IndexKey { column: ci, coll: term.coll ?? t.cols[ci].coll, desc: format >= 4 && term.desc })
+                    continue
+                }
+            }
             return (IndexLayout { arity: items.len(), keys: [] }, pred)
         }
         keys.push(key)
@@ -1256,6 +1262,10 @@ priv fn load_schema_with(mut p: Pager, mut defs: Vec<CachedDef>, hash_key: std.c
         i += 1
     }
     for j in 0..s.indexes.len() {
+        if s.indexes[j].sql.len() != 0 && s.table_index(s.indexes[j].table) is .Some(ti) {
+            // An expression this reader can't evaluate leaves the index unused.
+            let _ = try add_index_columns(mut s.tables[ti], s.indexes[j].sql)
+        }
         let (layout, pred) = index_layout(s, s.indexes[j], header(p).schema_format, mut defs)
         s.indexes[j].layout = move layout
         s.indexes[j].predicate = move pred

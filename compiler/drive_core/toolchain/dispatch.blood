@@ -3,7 +3,7 @@
 /// Runs at the top of `blood.drive.main()` immediately after the internal worker and daemon fast paths,
 /// before opening any store. Resolves the desired `X.Y.Z` compiler version from
 /// `BLOOD_TOOLCHAIN` or the enclosing root `workspace.blood` (else standalone `package.blood`),
-/// locates `~/.blood/toolchains/v<ver>/blood` (or `%LOCALAPPDATA%/Blood/toolchains/v<ver>/bin/blood.exe`),
+/// locates `~/.plasma/toolchains/v<ver>/plasma` (or `%LOCALAPPDATA%/Plasma/toolchains/v<ver>/bin/plasma.exe`),
 /// sets `BLOOD_TOOLCHAIN_ACTIVE=1` (which descendant `blood` processes inherit so they stay on the
 /// dispatched toolchain and never recurse), unsets any inherited path-valued `BLOOD_STD_STORE`
 /// (preserving blank and `env_value_disabled` values `0`/`off`/`none`), and execs the target binary.
@@ -20,14 +20,14 @@
 /// non-blank `BLOOD_TOOLCHAIN_AUTO` value, `BLOOD_OFFLINE=1`, `--offline`, or `--frozen` always
 /// fails closed.
 ///
-/// `blood --version` and `blood -V` (in pre-verb position) still exec a complete local install of
+/// `plasma --version` and `plasma -V` (in pre-verb position) still exec a complete local install of
 /// the selected toolchain when present, never prompt or download, and run in place silently when
 /// a manifest pin is missing, incomplete, below `OLDEST_CHECKOUT_PIN`, or has no valid toolchain
-/// root directory. `blood rewrite --list` (with or without `--json`, which reads no workspace
-/// files) follows the same silent rule. `blood lsp` follows the same rule, printing a notice on
+/// root directory. `plasma rewrite --list` (with or without `--json`, which reads no workspace
+/// files) follows the same silent rule. `plasma lsp` follows the same rule, printing a notice on
 /// stderr instead of prompting or downloading so stdout stays clean. Invalid or duplicate manifest
 /// pins and missing explicit `BLOOD_TOOLCHAIN` overrides still fail closed for all three.
-/// `blood rewrite --to` runs in
+/// `plasma rewrite --to` runs in
 /// place on the invoked binary for manifest pins at or above `OLDEST_CHECKOUT_PIN` that are
 /// strictly older than the invoked binary (so upgrades do not exec an older pinned compiler);
 /// newer manifest pins, pins below `OLDEST_CHECKOUT_PIN`, and explicit `BLOOD_TOOLCHAIN`
@@ -44,9 +44,14 @@ pub const TOOLCHAIN_ACTIVE_ENV: str = "BLOOD_TOOLCHAIN_ACTIVE"
 pub const OLDEST_CHECKOUT_PIN: str = "0.0.30"
 
 /// Whether `version` is strictly older than `than`, or `.None` when either string is not valid
-/// semver.
+/// semver. A fork build (`X.Y.Z-plasma.N`) is newer than the release it contains.
 priv fn toolchain_version_is_older(version: str, than: str) -> Option<bool> {
-    (try { lock_later(lock_semver(than)?, lock_semver(version)?) }).ok()
+    let (release, _) = toolchain_version_split(version)
+    let (than_release, _) = toolchain_version_split(than)
+    let .Ok(mine) = (try lock_semver(release)) else { return .None }
+    let .Ok(other) = (try lock_semver(than_release)) else { return .None }
+    if release == than_release { return .Some(tc_ver_lt(version, than)) }
+    .Some(lock_later(other, mine))
 }
 
 /// Whether `version` is strictly older than `OLDEST_CHECKOUT_PIN`. Unparseable strings fail
@@ -89,13 +94,13 @@ priv enum ToolchainDispatchPlan {
 priv fn toolchain_root_dir_for(flavor: std.path.PathFlavor, raw: str) -> str {
     let .Some(clean) = blood.host.cache_override_dir(flavor, raw) else { return "" }
     let leaf = match flavor {
-        .Windows => "Blood"
-        .Posix => ".blood"
+        .Windows => "Plasma"
+        .Posix => ".plasma"
     }
     std.path.join_in(flavor, clean, leaf)
 }
 
-/// Root directory holding installed Blood toolchains (`~/.blood` on POSIX, `%LOCALAPPDATA%\Blood`
+/// Root directory holding installed Blood toolchains (`~/.plasma` on POSIX, `%LOCALAPPDATA%\Plasma`
 /// on Windows). Returns `""` when the platform home variable is unset, empty, or invalid.
 pub fn toolchain_root_dir() -> str needs { std.os.Libc } {
     if std.os.target() is .Windows {
@@ -113,9 +118,9 @@ priv fn toolchain_bin_path_for(style: PathStyle, root: str, ver: str) -> str {
     }
     let version_dir = tc_version_dir_for(style, clean, ver)
     if style is PathStyle.Windows {
-        join_root_rel_for(version_dir, "bin/blood.exe", style)
+        join_root_rel_for(version_dir, "bin/${toolchain_program(ver)}.exe", style)
     } else {
-        join_root_rel_for(version_dir, "blood", style)
+        join_root_rel_for(version_dir, toolchain_program(ver), style)
     }
 }
 
@@ -293,18 +298,18 @@ priv fn toolchain_display_path(path: str) -> str {
     path.clone()
 }
 
-/// Platform-appropriate `blood guide upgrading` command. When `needs_local` is true, scopes
+/// Platform-appropriate `plasma guide upgrading` command. When `needs_local` is true, scopes
 /// `BLOOD_TOOLCHAIN=local` to that single invocation (restoring any prior value in PowerShell) so
 /// dispatch bypasses missing or below-floor pins without leaking into later commands.
 priv fn toolchain_guide_cmd_for(os: std.os.Os, needs_local: bool) -> str {
-    if !needs_local { return "blood guide upgrading" }
+    if !needs_local { return "plasma guide upgrading" }
     if os is .Windows {
-        return "& { $$prev = $$env:$TOOLCHAIN_ENV; try { $$env:$TOOLCHAIN_ENV = 'local'; blood guide upgrading } finally { if ($$null -eq $$prev) { Remove-Item Env:$TOOLCHAIN_ENV -ErrorAction SilentlyContinue } else { $$env:$TOOLCHAIN_ENV = $$prev } } }"
+        return "& { $$prev = $$env:$TOOLCHAIN_ENV; try { $$env:$TOOLCHAIN_ENV = 'local'; plasma guide upgrading } finally { if ($$null -eq $$prev) { Remove-Item Env:$TOOLCHAIN_ENV -ErrorAction SilentlyContinue } else { $$env:$TOOLCHAIN_ENV = $$prev } } }"
     }
-    "$TOOLCHAIN_ENV=local blood guide upgrading"
+    "$TOOLCHAIN_ENV=local plasma guide upgrading"
 }
 
-/// Actionable `blood rewrite --to` command for upgrading `from_ver` to `target` on `os` (using
+/// Actionable `plasma rewrite --to` command for upgrading `from_ver` to `target` on `os` (using
 /// `<previous-version>` when `.None`), or `.None` on Windows, for non-`X.Y.Z` targets (such as dev
 /// prereleases), or when a known `from_ver` is not strictly older than `target`.
 priv fn toolchain_rewrite_cmd_for(
@@ -313,16 +318,19 @@ priv fn toolchain_rewrite_cmd_for(
     from_ver: Option<str>,
     needs_local: bool,
 ) -> Option<str> {
-    if os is .Windows || !pkg_toolchain_version_ok(target) { return .None }
+    // Migrations are named after the Blood release a fork build contains.
+    let (release, _) = toolchain_version_split(target)
+    if os is .Windows || !pkg_release_version_ok(release) { return .None }
     let from_arg = match from_ver {
         .Some(old) => {
-            if toolchain_version_is_older(old, target) != .Some(true) { return .None }
-            old.clone()
+            let (old_release, _) = toolchain_version_split(old)
+            if toolchain_version_is_older(old_release, release) != .Some(true) { return .None }
+            old_release
         }
         .None => "<previous-version>"
     }
     let prefix = if needs_local { "$TOOLCHAIN_ENV=local " } else { "" }
-    .Some("${prefix}blood rewrite --to $target --from $from_arg")
+    .Some("${prefix}plasma rewrite --to $release --from $from_arg")
 }
 
 /// Upgrade hint appended to missing-toolchain and below-floor pin errors on `os`.
@@ -364,7 +372,7 @@ priv fn toolchain_missing_message_for(
         .Prompt => "$TOOLCHAIN_AUTO_ENV=1 or $TOOLCHAIN_ENV=local"
         .Deny | .Auto => "$TOOLCHAIN_ENV=local"
     }
-    let head = "toolchain $version is not installed; run `blood toolchain install $version`"
+    let head = "toolchain $version is not installed; run `plasma toolchain install $version`"
     "$head (or set $override_hint)$upgrade"
 }
 
@@ -378,7 +386,7 @@ priv fn toolchain_missing_message(
     toolchain_missing_message_for(std.os.target(), version, policy, source, current_version)
 }
 
-/// Run-in-place notice for `blood lsp` when a manifest-pinned toolchain is not installed on `os`.
+/// Run-in-place notice for `plasma lsp` when a manifest-pinned toolchain is not installed on `os`.
 priv fn toolchain_lsp_missing_notice_for(
     os: std.os.Os,
     version: str,
@@ -389,7 +397,7 @@ priv fn toolchain_lsp_missing_notice_for(
         let cmd = tc_win_install_command(version)
         return "$head (install it with `$cmd`)"
     }
-    "$head (run `blood toolchain install $version` to install it)"
+    "$head (run `plasma toolchain install $version` to install it)"
 }
 
 @derive(Copy)
@@ -446,7 +454,9 @@ priv fn toolchain_plan_dispatch(
             .Err(message) => return .Fail { message }
         }
     }
-    if target == current_version {
+    // A checkout pinned to a Blood release runs on any fork build of that release.
+    let contained = source is .Manifest && target == toolchain_version_split(current_version).0
+    if target == current_version || contained {
         return .RunInPlace { notice: .None }
     }
     let request: ToolchainRequestKind = if tc_is_version_request(args) {
@@ -533,7 +543,7 @@ priv fn toolchain_run_exec(bin: str, args: Vec<str>, unset_std_store: bool) -> O
     let child_env = match (try toolchain_dispatch_env(move base, unset_std_store)) {
         Result.Ok(env) => env
         Result.Err(_) => {
-            let _ = try std.os.eprint("blood: failed to construct toolchain dispatch environment\n")
+            let _ = try std.os.eprint("plasma: failed to construct toolchain dispatch environment\n")
             return Option<u8>.Some(2u8)
         }
     }
@@ -550,7 +560,7 @@ priv fn toolchain_auto_install_notice(version: str, source: ToolchainPinSource) 
         .Env => "requested by $TOOLCHAIN_ENV"
         .Manifest { path } => "pinned by ${toolchain_display_path(path)}"
     }
-    "blood: toolchain $version $why; auto-installing (set $TOOLCHAIN_AUTO_ENV=0 or $TOOLCHAIN_ENV=local to skip)\n"
+    "plasma: toolchain $version $why; auto-installing (set $TOOLCHAIN_AUTO_ENV=0 or $TOOLCHAIN_ENV=local to skip)\n"
 }
 
 /// Format the stderr prompt asking whether to download and run `version`.
@@ -607,7 +617,7 @@ priv fn toolchain_confirm_install(prompt_text: str) -> bool needs { std.sys.Stdi
 }
 
 priv fn toolchain_fail(message: str) -> Option<u8> {
-    provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln("blood: $message") }
+    provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln("plasma: $message") }
     .Some(2)
 }
 
@@ -642,13 +652,13 @@ pub fn toolchain_maybe_dispatch(args: Vec<str>, install: ToolchainInstallMode = 
     match toolchain_plan_dispatch(mut disk, ".", args, env_tc, env_active, env_std, tc_root, blood.BLOOD_VERSION, policy) {
         .RunInPlace { notice } => {
             if notice is .Some(message) {
-                provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln("blood: $message") }
+                provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln("plasma: $message") }
             }
             .None
         }
         .Fail { message } => toolchain_fail(message)
         .Install { version, source, unset_std_store } => {
-            let repo = match toolchain_release_repo() {
+            let repo = match toolchain_release_repo(version) {
                 .Ok(slug) => slug
                 .Err(message) => return toolchain_fail(message)
             }
@@ -661,7 +671,7 @@ pub fn toolchain_maybe_dispatch(args: Vec<str>, install: ToolchainInstallMode = 
             if toolchain_host_platform() is .Err(message) {
                 return toolchain_fail(message)
             }
-            let repo = match toolchain_release_repo() {
+            let repo = match toolchain_release_repo(version) {
                 .Ok(slug) => slug
                 .Err(message) => return toolchain_fail(message)
             }

@@ -1,0 +1,38 @@
+# Tests that fail on plain Blood 0.0.26 (5e39bf1df33b) on arm64 Ubuntu 24.04 in Docker, run by Blood 0.0.26.
+# tools/fork-tests.sh uses this list on Linux and tools/fork-known-failures.tsv on a Mac.
+#
+# The tests need Clang 23 from apt.llvm.org, first in PATH and in BLOOD_CC, and bzip2, libopenblas-dev and
+# libsecp256k1-dev. Run them as an ordinary user. Most of the compiler/llvm tests here give Clang x86-64 options on
+# any Linux machine, so they can't pass on arm64.
+#
+#   fails     failed on plain Blood and on this fork
+#   refused   can't be built here. A name that ends in * stands for all tests that start with it
+#
+# test	result	where or why
+blas.cblas.Live matches Ref on sscal/dscal alpha 0.0 and 1.0 and snrm2/dnrm2 special values	fails	pkg/blas/cblas/cblas_tests.blood:412
+blood.drive.blood update --check exit 1 stays a stdout non-error answer and logs no update_failed fault	fails	compiler/drive/cli_tests.blood:2618
+blood.drive_core.host_tool: precedence for BLOOD_LLVM_BIN, cc sibling, PATH versions, non-exec skipping, and Linux perf	fails	compiler/drive_core/toolchain/host_tool_tests.blood:197
+blood.emit.ELF constructors sort by numeric priority in five digits, and a folded null ctor is skipped	fails	compiler/emit/libllvm_tests.blood:428
+blood.emit.ELF structors skips zeroinitializer, poison priority, and poison fn entries without crashing	fails	compiler/emit/libllvm_tests.blood:451
+blood.emit.a constructor lands in .init_array on ELF and __mod_init_func on Mach-O, and the linked program runs it	fails	compiler/emit/libllvm_tests.blood:384
+blood.resolve.flat chains preserve is-pattern scopes, block nesting, cycle bounds, and full check	fails	stack overflow in the type checker
+bls.*	refused	the library blst is not installed
+compiler.@export direct @repr(C) small/HFA/sret struct returns, mut struct out-params, deep nested bools, and bool-struct slices pass SysV x86-64 C11 round-trip and AAPCS64 clang-23 checks	fails	compiler/llvm
+compiler.@export lowers nested CLong/CSize structs by value, view, and mut under clang and refuses 32-bit target-int widths	fails	compiler/llvm
+compiler.ARM64 .any()/.all() movemask folds to shrn.8b nibble-mask per 16, 32 and 64 lanes and runs	fails	compiler/llvm
+compiler.B8.1: SysV64 refuses unaligned fields, records, and enums per §3.2.3 Rule 1, matching clang-23	fails	compiler/llvm
+compiler.P0 SIMD to_array/from_array direct vector copy uses per-side alignment and passes live x86-64 -O0 execution	fails	compiler/llvm
+compiler.StoreSlice and f64x4 LoadSlice emit element-aligned IR, pass clang-23 across targets, survive guard-page tails, and trap OOB	fails	compiler/llvm
+compiler.boolx4 movemask & u32x4.select compile cleanly on x86-64-v3, aarch64 NEON, generic, and wasm32, and execute all 16 masks	fails	compiler/llvm
+compiler.clang -O2 lowers the volatile wipe onto the caller's frame, not a dead local copy	fails	compiler/llvm
+compiler.clang-23 lowers width-64 Movemask across struct SROA without vpinsrb on x86 and via addp.16b + 1 fmov on arm64	fails	compiler/llvm
+compiler.clang-23 native SHA-256 dispatch matches FIPS 180-4 vectors for both SHA-NI and scalar fallback	fails	compiler/llvm
+compiler.demand-mapped per-thread sigaltstacks stay distinct, catch worker stack overflow, and compile for Linux/macOS/Windows under clang-23	fails	compiler/llvm
+compiler.f32x4/f32x8/f64x2/i32x4 LoadSlice emit element-aligned loads, read guard-page tails, and trap OOB	fails	compiler/llvm
+compiler.full @export emits C-ABI wrappers for handles, @repr(C) structs (reg & sret/byval), slices, mut bool/u32, and C enums, and passes live Clang C11 ABI round-trip and trap checks	fails	compiler/llvm
+compiler.live crash unwinder compiles Linux and macOS rt.ll and prints multi-frame FP traces across crash modes	fails	compiler/llvm
+compiler.u32x4/u32x8/u32x16 LoadSlice uses align 4, survives odd-index guard-page tail reads, and traps OOB	fails	compiler/llvm
+http.h3.*	refused	ngtcp2/ngtcp2_crypto.h is not installed
+kzg.*	refused	the library blst is not installed
+quic.*	refused	ngtcp2/ngtcp2_crypto.h is not installed
+ui.terminal.load_kitty_transfer SharedMem validates names, reads with offset/size, and unlinks	fails	an IoError with shared memory

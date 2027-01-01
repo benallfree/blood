@@ -1,0 +1,265 @@
+/// Threaded dispatch for interpreter loops.
+///
+/// `while true { let op = code[pc]; match op { .. } }` compiles to one indirect jump that every arm
+/// returns to, so the branch predictor sees one jump for all opcodes and every arm pays for the
+/// way back. [[plan_dispatch]] finds a loop whose head ends in a byte `Switch` with at least
+/// [[DISPATCH_MIN_CASES]] cases. Each way back to the head then gets a copy of the head's code that
+/// ends in its own `indirectbr` through one table of block offsets. Cloning the `switch` itself
+/// would give every copy its own jump table and make LLVM's time grow with arms times cases.
+///
+/// quickjs' main loop (187 arms, 202 copies), Blood 0.0.25 on an Apple M1 Max: 23% fewer cycles on
+/// five interpreter benchmarks. One `indirectbr` that all copies jump to saves 12%, because LLVM
+/// copies it into only some of its predecessors. Clang takes 2.7 s instead of 0.8 s for that file.
+namespace compiler
+
+/// The fewest cases of a `Switch` worth a copy of the loop head per arm.
+pub const DISPATCH_MIN_CASES: u64 = 64
+/// The fewest jumps back to the head.
+priv const DISPATCH_MIN_EDGES: u64 = 32
+/// The most jumps back to the head, for LLVM's time.
+priv const DISPATCH_MAX_EDGES: u64 = 512
+/// The most instructions in the head: each copy has all of them.
+priv const DISPATCH_MAX_HEAD: u64 = 48
+
+/// `head` is the index of the block that ends in the `Switch`; `leads[b]` says that block `b` does
+/// nothing but reach `head`, or is `head`. `from` holds the blocks whose jump gets a copy.
+priv struct DispatchPlan { active: bool = false, head: u64 = 0, leads: Vec<bool> = [], from: Vec<bool> = [] }
+
+/// The head's emitted code, for its copies, and the operand of its `Switch`. `table`, `base` and
+/// `dests` are the table's symbol, the block that its offsets count from and all its blocks.
+priv struct DispatchHead { text: str = "", discr: str = "", copies: u64 = 0, table: str = "", base: str = "", dests: str = "" }
+
+/// The block that `term` always continues at, when that is known: `yes` and `no` are the registers
+/// that hold a constant.
+priv fn dispatch_next(term: BirTerminator, yes: Vec<bool>, no: Vec<bool>) -> Option<u64> {
+    match term {
+        .Jump { target } => .Some(target.to_u64())
+        .Branch { cond, then_bb, else_bb, .. } => {
+            if yes[cond.to_u64()] { .Some(then_bb.to_u64()) } else if no[cond.to_u64()] { .Some(else_bb.to_u64()) } else { .None }
+        }
+        _ => .None
+    }
+}
+
+/// Whether `reg` holds `()`.
+priv fn reg_unit(m: BirModule, c: FnCtx, reg: u32) -> bool { m.types[c.f.reg_types[reg.to_u64()].to_u64()] is .Unit }
+
+/// Finds the dispatch loop of `c.f`. A register that is written in the head, or in a block that is
+/// jumped over, must not be read anywhere else: slots carry every value between blocks. An edge
+/// that `jt` rewrites stays as `jt` has it, and a head with such an edge is left alone.
+priv fn plan_dispatch(
+    m: BirModule, c: FnCtx, ops: Vec<BirOp>, lifetimes: Vec<LifetimeMark>,
+    block_lifetime_ends: Vec<BlockLifetimeEnd>, linkage: IrLinkage, jt: JumpThreadPlan, gate: JtGate,
+) -> DispatchPlan {
+    let none = DispatchPlan {}
+    if gate is .Off || linkage is .AvailableExternally || !target_cpu(c.target).jumps_to_addresses { return none }
+    let nb = c.f.blocks.len()
+    let nr = c.f.reg_types.len()
+    let head = nb
+    let total: u64 = 0
+    for b in 0u64..nb {
+        if c.f.blocks[b].id.to_u64() != b { return none }
+        total += c.f.blocks[b].insts.len()
+        if c.f.blocks[b].term is .Switch { discr_ty: .U8, cases, .. } && cases.len() >= DISPATCH_MIN_CASES {
+            if head != nb { return none }
+            head = b
+        }
+    }
+    if head == nb || total != ops.len() || c.ownership.blocks.len() != nb { return none }
+    if c.f.blocks[head].insts.len() > DISPATCH_MAX_HEAD { return none }
+
+    // `def_in` has the block that defines each register and `local` says that only that block reads it.
+    let def_in: Vec<u64> = Vec.filled(nr, nb)
+    let local: Vec<bool> = Vec.filled(nr, true)
+    let quiet: Vec<bool> = Vec.filled(nb, true)
+    for end in block_lifetime_ends { if end.block < nb { quiet[end.block] = false } }
+    let yes: Vec<bool> = Vec.filled(nr, false)
+    let no: Vec<bool> = Vec.filled(nr, false)
+    let loc = LocalOperands { defs: Vec.new(), reads: Vec.new(), slots: Vec.new(), writes: Vec.new(), places: Vec.new() }
+    let at: u64 = 0
+    let mark: u64 = 0
+    for b in 0u64..nb {
+        for inst in c.f.blocks[b].insts {
+            loc.defs.clear(); loc.reads.clear(); loc.slots.clear(); loc.writes.clear()
+            BirIds.push_locals(ops[at], mut loc)
+            if ops[at] is .Const { dst, value: .Bool { value } } { if value { yes[dst.to_u64()] = true } else { no[dst.to_u64()] = true } }
+            // Moving a unit value emits no code.
+            let unit = match ops[at] {
+                .Const { dst, .. } | .Copy { dst, .. } | .TakeSlot { dst, .. } => reg_unit(m, c, dst)
+                .LoadPlace { dst, place } => place.projections.len() == 0 && reg_unit(m, c, dst)
+                .StorePlace { src, place } => place.projections.len() == 0 && reg_unit(m, c, src)
+                _ => false
+            }
+            if inst.ownership is .Some(own) {
+                BirIds.push_locals(own, mut loc)
+                if !unit || !(own is .Read { .. } | .Take { .. } | .Copy { .. } | .CopyReg { .. } | .Fill { .. }) { quiet[b] = false }
+            }
+            if !unit && !(ops[at] is .Const { .. } | .Copy { .. }) { quiet[b] = false }
+            for r in loc.defs {
+                let ri = r.to_u64()
+                if ri >= nr { return none }
+                if def_in[ri] != nb && def_in[ri] != b { local[ri] = false }
+                def_in[ri] = b
+            }
+            while mark < lifetimes.len() && lifetimes[mark].inst <= at { quiet[b] = false; mark += 1 }
+            at += 1
+        }
+    }
+    at = 0
+    for b in 0u64..nb {
+        for j in 0u64..c.f.blocks[b].insts.len() {
+            loc.defs.clear(); loc.reads.clear(); loc.slots.clear(); loc.writes.clear()
+            BirIds.push_locals(ops[at], mut loc)
+            if c.f.blocks[b].insts[j].ownership is .Some(own) { BirIds.push_locals(own, mut loc) }
+            for r in loc.reads { if r.to_u64() < nr && def_in[r.to_u64()] != b { local[r.to_u64()] = false } }
+            at += 1
+        }
+        loc.defs.clear(); loc.reads.clear(); loc.slots.clear(); loc.writes.clear()
+        BirIds.push_locals(c.f.blocks[b].term, mut loc)
+        for r in loc.reads { if r.to_u64() < nr && def_in[r.to_u64()] != b { local[r.to_u64()] = false } }
+        // A register that dies on the way into a block is dropped there.
+        for r in c.ownership.blocks[b].dead_on_entry { if r.to_u64() < nr && def_in[r.to_u64()] != b { local[r.to_u64()] = false } }
+    }
+    for ri in 0u64..nr {
+        let b = def_in[ri]
+        if b >= nb { continue }
+        let plain = m.types[c.f.reg_types[ri].to_u64()] is .Unit | .Bool | .Scalar { .. }
+        if !local[ri] || !plain { quiet[b] = false }
+        if b == head && !local[ri] { return none }
+    }
+    let leads: Vec<bool> = Vec.filled(nb, false)
+    leads[head] = true
+    let grew = true
+    while grew {
+        grew = false
+        for b in 0u64..nb {
+            if leads[b] || !quiet[b] || c.ownership.blocks[b].dead_on_entry.len() != 0 { continue }
+            if dispatch_next(c.f.blocks[b].term, yes, no) is .Some(t) && t < nb && leads[t] { leads[b] = true; grew = true }
+        }
+    }
+    // A way back by a `Jump` gets its copy in the block that jumps, and one by a `Branch` or `Switch`
+    // in the block that it goes to.
+    let from: Vec<bool> = Vec.filled(nb, false)
+    for b in 0u64..nb {
+        if jt.active && jt.edge_start[b] < jt.edge_end[b] {
+            if leads[b] { return none }
+            continue
+        }
+        if leads[b] && b != head { continue }
+        match c.f.blocks[b].term {
+            .Jump { target } => if leads[target.to_u64()] { from[b] = true }
+            .Branch { then_bb, else_bb, .. } => {
+                if leads[then_bb.to_u64()] { from[then_bb.to_u64()] = true }
+                if leads[else_bb.to_u64()] { from[else_bb.to_u64()] = true }
+            }
+            .Switch { cases, default_bb, .. } => {
+                for k in cases { if leads[k.block.to_u64()] { from[k.block.to_u64()] = true } }
+                if leads[default_bb.to_u64()] { from[default_bb.to_u64()] = true }
+            }
+            _ => ()
+        }
+    }
+    let edges: u64 = 0
+    for b in 0u64..nb {
+        if !(c.f.blocks[b].term is .Jump { .. }) { from[b] = false }
+        if from[b] { edges += 1 }
+    }
+    if edges < DISPATCH_MIN_EDGES || edges > DISPATCH_MAX_EDGES { return none }
+    DispatchPlan { active: true, head, leads: move leads, from: move from }
+}
+
+/// Whether `c` can be part of a local name in the text the emitter writes.
+priv fn dispatch_name_byte(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '$'
+}
+
+/// The end of the name that starts at `i`.
+priv fn dispatch_name_end(s: str, i: u64) -> u64 {
+    let j = i
+    while j < s.len() && dispatch_name_byte(s.byte(j)) { j += 1 }
+    j
+}
+
+/// The names that the head defines, values and labels, without `%`.
+priv fn dispatch_defs(text: str) -> Set<str> {
+    let defs = Set.new<str>()
+    let i: u64 = 0
+    while i < text.len() {
+        let at = if text[i..text.len()].starts_with("  %") { i + 3 } else { i }
+        let e = dispatch_name_end(text, at)
+        let rest = text[e..text.len()]
+        if e > at && (if at == i { rest.starts_with(":\n") } else { rest.starts_with(" = ") }) { let _ = defs.insert(text[at..e].clone()) }
+        i = (text[i..text.len()].find("\n") ?? text.len() - i) + i + 1
+    }
+    defs
+}
+
+/// Appends the head's code with `suffix` on every name of `defs`.
+priv fn push_dispatch_copy(mut out: str, text: str, defs: Set<str>, suffix: str) {
+    let i: u64 = 0
+    let from: u64 = 0
+    while i < text.len() {
+        let line = i == 0 || text.byte(i - 1) == '\n'
+        if text.byte(i) != '%' && !(line && dispatch_name_byte(text.byte(i))) { i += 1; continue }
+        let at = if text.byte(i) == '%' { i + 1 } else { i }
+        let e = dispatch_name_end(text, at)
+        if e > at && defs.contains(text[at..e]) && (at != i || (e < text.len() && text.byte(e) == ':')) {
+            out.push(text[from..e]); out.push(suffix)
+            from = e
+        }
+        i = if e > i { e } else { i + 1 }
+    }
+    out.push(text[from..text.len()])
+}
+
+/// Goes to the block of opcode `op`. `suffix` keeps the names of each jump apart.
+priv fn push_dispatch_jump(mut out: str, fe: FnEmitter, h: DispatchHead, op: str, suffix: str) {
+    inst_push(mut out, fe, "  %dsp_i$suffix = zext i8 $op to i64")
+    inst_push(mut out, fe, "  %dsp_p$suffix = getelementptr inbounds [256 x i32], ptr ${h.table}, i64 0, i64 %dsp_i$suffix")
+    inst_push(mut out, fe, "  %dsp_o$suffix = load i32, ptr %dsp_p$suffix, align 4")
+    inst_push(mut out, fe, "  %dsp_w$suffix = sext i32 %dsp_o$suffix to i64")
+    inst_push(mut out, fe, "  %dsp_t$suffix = getelementptr i8, ${h.base}, i64 %dsp_w$suffix")
+    inst_push(mut out, fe, "  indirectbr ptr %dsp_t$suffix, [${h.dests}]")
+}
+
+/// Takes the head's code, `text`, and ends the head with a jump through a new table for `term`.
+priv fn dispatch_head(
+    mut out: str, mut fe: FnEmitter, ptr_width: PtrWidth, term: BirTerminator, fn_sym: str,
+    move text: str,
+) -> DispatchHead {
+    let .Switch { discr, cases, default_bb, .. } = term else { return DispatchHead {} }
+    let to: Vec<u32> = Vec.filled(256, default_bb)
+    for c in cases { to[c.case & 255] = c.block }
+    let base: str = "ptr blockaddress($fn_sym, %bb_${to[0]})"
+    let table: str = "@.dispatch_${fn_sym[1..fn_sym.len()]}"
+    let row: str = "$table = private unnamed_addr constant [256 x i32] ["
+    let seen = Set.new<u32>()
+    let dests: str = ""
+    for i in 0u64..256u64 {
+        if i != 0 { row.push(", ") }
+        let at: str = "ptr blockaddress($fn_sym, %bb_${to[i]})"
+        // A 32-bit linker has no relocation for an offset computed in 64 bits.
+        row.push(match ptr_width {
+            .B64 => "i32 trunc (i64 sub (i64 ptrtoint ($at to i64), i64 ptrtoint ($base to i64)) to i32)"
+            .B32 => "i32 sub (i32 ptrtoint ($at to i32), i32 ptrtoint ($base to i32))"
+        })
+        if seen.insert(to[i]) { if i != 0 { dests.push(", ") }; dests.push("label %bb_${to[i]}") }
+    }
+    row.push("], align 4\n")
+    fe.traps.sites.push(global_row(table, move row, true))
+    let h = DispatchHead { text: move text, discr: fe.frame.regs[discr.to_u64()].clone(), copies: 0, table: move table, base: move base, dests: move dests }
+    push_dispatch_jump(mut out, fe, h, h.discr, "")
+    h
+}
+
+/// The copies of the head.
+priv fn push_dispatch_copies(mut out: str, fe: FnEmitter, h: DispatchHead) {
+    let defs = dispatch_defs(h.text)
+    let named = h.discr.starts_with("%") && defs.contains(h.discr[1..h.discr.len()])
+    for k in 0u64..h.copies {
+        let suffix: str = ".d$k"
+        out.push("dsp_$k:\n")
+        push_dispatch_copy(mut out, h.text, defs, suffix)
+        push_dispatch_jump(mut out, fe, h, "${h.discr}${if named { suffix } else { "" }}", suffix)
+    }
+}

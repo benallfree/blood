@@ -1,0 +1,255 @@
+/// The parts that every system with ELF images shares: clang with `ld.lld`, or the system's `ld`.
+namespace blood.drive_core;
+
+/// The toolchain for ELF images. Linux and Android each change it to their own.
+pub fn elf_toolchain() -> Toolchain {
+    Toolchain {
+        platform_args: elf_platform_args, kind_args: elf_kind_args, alias_args: elf_alias_args,
+        lto: LtoLinker {
+            reads_bitcode: found_lld, cdylib_default: true, level: driver_lto_level,
+            cache_dir: elf_lto_cache_dir, cache_policy: elf_lto_cache_policy, jobs: elf_lto_jobs,
+            cpu: driver_lto_cpu, features: driver_lto_features, shared_cache: true,
+            ..no_lto_linker()
+        },
+        symbol_order: .Some(SymbolOrder { reads: elf_reads_symbol_order, args: elf_symbol_order_args }),
+        split_cold_args: elf_split_cold_args, shared_sanitizer: true, keeps_relocations: true,
+        prepare: elf_prepare, script: elf_script,
+        pic_flag: true, hides_c_symbols: true, line_tables: true, profiles_asm: true,
+        ..plain_toolchain(.Elf)
+    }
+}
+
+/// GNU `ld` can't read LLVM bitcode.
+priv fn found_lld(lld: LinkLld) -> bool { !(lld is .Absent) }
+
+/// Clang passes `-O<n>` on to `ld.lld` and to Apple's `ld`.
+priv fn driver_lto_level(digit: str) -> Vec<str> { ["-O$digit"] }
+priv fn driver_lto_cpu(cpu: str) -> Vec<str> { ["-Wl,-mllvm,-mcpu=$cpu"] }
+/// `-Xlinker` keeps the commas of a feature list, which `-Wl,` would split.
+priv fn driver_lto_features(features: str) -> Vec<str> { ["-Xlinker", "-mllvm", "-Xlinker", "-mattr=$features"] }
+
+priv fn elf_lto_cache_dir(dir: str) -> Vec<str> { ["-Xlinker", "--thinlto-cache-dir=$dir"] }
+priv fn elf_lto_cache_policy(policy: str) -> Vec<str> { ["-Xlinker", "--thinlto-cache-policy=$policy"] }
+priv fn elf_lto_jobs(jobs: u64) -> Vec<str> { ["-Xlinker", "--thinlto-jobs=$jobs"] }
+
+/// GNU `ld` and mold don't take the file.
+priv fn elf_reads_symbol_order(lld: LinkLld, ld_flags: Vec<str>) -> bool {
+    !(lld is .Absent) && !(ld_flags_linker_non_lld(ld_flags) is .Some(true))
+}
+priv fn elf_symbol_order_args(path: str) -> Vec<str> {
+    ["-Xlinker", "--symbol-ordering-file=$path", "-Xlinker", "--no-warn-symbol-ordering"]
+}
+
+/// See [[link_pgo_layout_args_for]] for why these are the only layout flags.
+priv fn elf_split_cold_args(arch: compiler.TargetArch) -> Vec<str> {
+    if arch.tools().splits_functions { ["-Wl,-mllvm,-split-machine-functions"] } else { [] }
+}
+
+/// The files that GNU `ld` and `ld.lld` look for when they get `-l` with `name`.
+pub fn elf_library_files(name: str) -> Vec<str> {
+    if name.starts_with(":") { return if name.len() > 1 { [name[1..name.len()].clone()] } else { [] } }
+    ["lib$name${compiler.ELF_FILES.library_ext}", "lib$name.a"]
+}
+
+priv fn elf_alias_args(old: str, new: str) -> Vec<str> { ["-Wl,--defsym=${new}=${old}"] }
+
+priv fn elf_platform_args(on: PlatformLink) -> Vec<str> { push_elf_platform_args(on, ["-lm"], []) }
+
+/// Full RELRO on every profile, `--gc-sections` and the system's `base_libraries`. `page_args` goes
+/// into linked images.
+pub fn push_elf_platform_args(on: PlatformLink, base_libraries: Vec<str>, page_args: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    match on.lld {
+        .Versioned { ver } => { out.push("-fuse-ld=lld-$ver"); out.push("-Wl,--no-dependent-libraries") }
+        .Lld => { out.push("-fuse-ld=lld"); out.push("-Wl,--no-dependent-libraries") }
+        .At { path } => { out.push("--ld-path=$path"); out.push("-Wl,--no-dependent-libraries") }
+        .Absent => ()
+    }
+    if !link_keeps_unreached(on.kind) { out.push("-Wl,--gc-sections") }
+    out.push(if on.debug_symbols { "-Wl,--build-id=sha1" } else { "-Wl,--build-id=none" })
+    // Resolve the PLT before the loader seals the GOT. Direct ld.lld unwraps this
+    // same flag for both PIE and shared images, regardless of clang's defaults.
+    if link_is_image(on.kind) {
+        out.push("-Wl,-z,relro,-z,now")
+        for a in page_args { out.push(a.clone()) }
+    }
+    // Scope as-needed to our implicit base libraries. Package libraries may run
+    // constructors without exporting any referenced symbol, and the caller owns their policy.
+    out.push("-Wl,--push-state")
+    out.push("-Wl,--as-needed")
+    for l in base_libraries { out.push(l.clone()) }
+    out.push("-Wl,--pop-state")
+    let flavor: LinkFlavor = if on.lld is .Absent { .Elf } else { .ElfIcf }
+    let keep = on.keep_syms || !link_release_strips(on.kind)
+    for a in link_flags_target(on.target, on.purpose, flavor) {
+        if !(keep && a == "-Wl,-s") { out.push(a.clone()) }
+    }
+    out
+}
+
+/// GNU `ld` fails on `--undefined-version`, so only `ld.lld` gets it.
+priv fn elf_kind_args(plan: LinkPlan, tmp: str, script: str, lld: LinkLld) -> Vec<str> {
+    push_elf_kind_args(plan, script, !(lld is .Absent), [])
+}
+
+/// `undefined_version` lets a version script name symbols the image lacks. `library_args` names a
+/// standalone shared library.
+pub fn push_elf_kind_args(plan: LinkPlan, script: str, undefined_version: bool, library_args: Vec<str>) -> Vec<str> {
+    match plan.kind {
+        .Executable | .StaticLib => []
+        .HostExport => ["-Wl,--export-dynamic"]
+        .Dylib => ["-shared"]
+        .CDylib => {
+            let out: Vec<str> = ["-shared", "-Wl,--no-undefined", "-Wl,--exclude-libs,ALL"]
+            if undefined_version { out.push("-Wl,--undefined-version") }
+            for a in library_args { out.push(a.clone()) }
+            out.push("-Xlinker")
+            out.push("--version-script=$script")
+            out
+        }
+    }
+}
+
+priv fn elf_script(plan: LinkPlan, inputs: LinkInputs) -> Option<str> {
+    if !(plan.kind is .CDylib) { return .None }
+    .Some(cdylib_elf_version_script_prefixed(plan.export_symbols, plan.rt_prefix, plan.target))
+}
+
+priv fn elf_prepare(start: LinkStart) -> Result<PreparedLink, LinkStop> { elf_prepare_with(start, [], true) }
+
+/// Settles an ELF link that starts with `first_args`. `direct` says whether the host's `ld.lld`
+/// recipe has the C library this link needs.
+pub fn elf_prepare_with(start: LinkStart, first_args: Vec<str>, direct: bool) -> Result<PreparedLink, LinkStop> {
+    provide { std.os.Libc } {
+        try { .Ok(elf_prepare_link(start, first_args, direct)?) } catch {
+            std.os.Errno { code } => .Err(.Io { code })
+            fault => .Err(.Fault { fault })
+        }
+    }
+}
+
+priv fn elf_prepare_link(start: LinkStart, first_args: Vec<str>, direct: bool) -> PreparedLink needs { std.os.Libc } fails { std.os.Errno, LinkFault } {
+    let plan = start.plan
+    let inputs = start.inputs
+    let target = plan.target
+    let cc_prog = start.program
+    let is_clang = link_cc_is_clang(cc_prog)
+    // Reuse caller-probed `probed_target` / `probed_lld` / `probed_tlsdesc` (from `link_package`
+    // across a shared ThinLTO `flock` or fallback) so a re-probe cannot diverge. Non-runtime links
+    // stay on canonical `target.triple()` without spawning `-dumpmachine`.
+    let ElfLinkChoice { target_triple: driver_triple, lld, lld_tlsdesc } = link_resolve_elf_choice(
+        plan, inputs.ld_flags, start.raw_cc, cc_prog, physical_host_target(),
+    )
+    elf_refuse_unreadable_bitcode(start, lld)?
+    let linked_objs = plan.objects.clone()
+    if elf_rosetta_data_anchor_needed(target, plan.kind) {
+        let anchor_path = "${start.scratch_tmp}.rosetta.o"
+        let anchor_bytes = elf_rosetta_data_anchor_bytes()
+        write_file_bytes(anchor_path, anchor_bytes.view_of())?
+        linked_objs.push(anchor_path)
+    }
+    let linked = LinkPlan {
+        objects: linked_objs,
+        knobs: LinkKnobs { lld_tlsdesc, ..plan.knobs.clone() },
+        ..plan.clone()
+    }
+    // A vendor triple or clang's own runtime needs the compiler to find its libraries.
+    let own_triple = driver_triple == target.triple()
+    let may_direct = direct && is_clang && own_triple && !ld_flags_have_linker_override(inputs.ld_flags)
+        && !link_needs_clang_rt(linked.kind, linked.purpose, linked.knobs)
+    let want_mold = may_direct && direct_ld_enabled() && link_can_use_direct_ld(target, cc_prog, lld) && elf_mold_eligible(
+        elf_mold_mode(), std.os.linux(), target == physical_host_target(), target, linked.kind, linked.purpose, linked.knobs,
+        env_text("BLOOD_LD"), inputs.ld_flags.view_of(),
+    )
+    let has_caller_objs = plan.objects.len() > 0 || (!(plan.kind is .Dylib) && inputs.native_objs.len() > 0)
+    let mold_candidate_objs: Vec<str> = if want_mold && has_caller_objs { elf_direct_dedup_objects(linked, inputs) } else { [] }
+    let mold_prog: Option<str> = if want_mold && mold_candidate_objs.len() >= 1 && elf_direct_can_inline(mold_candidate_objs.view_of()) {
+        elf_mold_path()
+    } else { .None }
+    let base_need_deplibs = link_needs_elf_deplibs(target, lld, cc_prog, inputs.ld_flags)
+    let disk = system_disk()
+    let (eff_inputs, mold_inputs) = link_inputs_resolve_elf_pair(plan, inputs, mut disk, base_need_deplibs, mold_prog is .Some(_))?
+    let mold: Option<(str, LinkInputs)> = match mold_prog {
+        .Some(program) => match move mold_inputs {
+            .Some(mold_only) => .Some((program, mold_only))
+            .None => .None
+        }
+        .None => .None
+    }
+    PreparedLink {
+        plan: linked, inputs: eff_inputs, program: cc_prog.clone(), lld,
+        driver_triple: if is_clang && !own_triple { .Some(driver_triple) } else { .None },
+        first_args: first_args.clone(), direct: may_direct, mold,
+        omit_target_flag: !is_clang && target == host_target(),
+    }
+}
+
+/// Refuses a release link whose objects are LLVM bitcode when the linker it ended up with can't read
+/// them, although the compile found one that can.
+priv fn elf_refuse_unreadable_bitcode(start: LinkStart, lld: LinkLld) needs { std.os.Libc } fails { LinkFault } {
+    let plan = start.plan
+    if !(lld is .Absent) || !link_cc_is_clang(start.program) || !(plan.purpose is .Release) || plan.knobs.lto is .Off { return }
+    let named_linker = ld_flags_linker_non_lld(start.inputs.ld_flags) is .Some(true)
+    let has_flags = start.inputs.ld_flags.len() > 0
+    if !named_linker && !has_flags && plan.knobs.probed_lld is .None { return }
+    let compile_lld = link_elf_lld(ElfLldRequest {
+        target: plan.target, cc_path: start.program.clone(), raw_cc: .Some(start.raw_cc.clone()),
+    })
+    if compile_lld is .Absent { return }
+    let detail = if named_linker {
+        "GNU ld cannot link them. Drop the -fuse-ld/--ld-path override"
+    } else if has_flags {
+        "no compatible ld.lld matches these ld_flags. Adjust ld_flags"
+    } else {
+        "no compatible ld.lld is available for this link"
+    }
+    let stderr = "Release objects are LTO bitcode: $detail, or set BLOOD_NO_LTO=1 and rebuild."
+    fail LinkFault.Cc { at: "link ${plan.out_path}", exit: 1, stderr }
+}
+
+pub fn elf_direct_command(link: PreparedLink, paths: DirectLinkPaths) -> Option<(std.sys.Command, bool)> {
+    provide { std.os.Libc } {
+        let plan = link.plan
+        if !direct_ld_enabled() || !link_can_use_direct_ld(plan.target, paths.cc_prog, link.lld) { return .None }
+        let .Some(tc) = discover_elf_lld_toolchain_cached(toolchain_cache_dir(), paths.cc_prog, plan.target, link.lld, link_is_shared(plan.kind)) else { return .None }
+        let lld_prog = tc.lld.clone()
+        if link.mold is .Some((program, inputs)) {
+            if elf_direct_mold_argv(tc, plan, inputs, paths.link_out, link.lld, paths.ver_path) is .Some(argv) {
+                return .Some((link_cc_command(program, argv, false), true))
+            }
+        }
+        match elf_direct_lld_argv_with_inline(tc, plan, link.inputs, paths.rsp, paths.link_out, link.lld, paths.ver_path) {
+            .Some((argv, inlined)) => .Some((link_cc_command(lld_prog, argv, false), inlined))
+            .None => .None
+        }
+    }
+}
+
+/// Static libraries, which `llvm-ar` or GNU `ar` writes.
+pub fn elf_archive_writer() -> ArchiveWriter {
+    ArchiveWriter {
+        limit: elf_archive_limit, refuse: elf_archive_refuse, write: elf_archive_write,
+        objects_command: elf_archive_objects_command,
+    }
+}
+
+priv fn elf_archive_limit(target: Target) -> Option<str> { .None }
+priv fn elf_archive_refuse(plan: LinkPlan) -> Option<str> { .None }
+
+priv fn elf_archive_write(plan: LinkPlan, inputs: LinkInputs, bundled: Vec<str>, cc_path: str, scratch: LinkScratch, started_ns: u64) -> Result<LinkReceipt, LinkStop> {
+    provide { std.os.Libc } {
+        try { .Ok(link_elf_static_archive(plan, inputs, bundled.view_of(), cc_path, scratch, started_ns)?) } catch {
+            std.os.Errno { code } => .Err(.Io { code })
+            fault => .Err(.Fault { fault })
+        }
+    }
+}
+
+priv fn elf_archive_objects_command(cc_path: str, rsp: str, out: str) -> std.sys.Command {
+    let ar = provide { std.os.Libc } {
+        find_host_tool_for_cc("llvm-ar", .Llvm, cc_path) ?? (find_host_tool("ar", .Plain) ?? "ar")
+    }
+    let cmd = std.sys.command(ar)
+    for a in ["rcsD", out.clone(), "@$rsp"] { std.sys.arg(mut cmd, a) }
+    cmd
+}

@@ -182,7 +182,7 @@ priv fn prepare_change(mut p: Pager, cat: Catalog, sql: [u8], first: Token, ret:
         .Insert(i) => {
             if i.input is .Select(src) {
                 let input = describe_read(mut p, cat.schema, src, slots.uses, mut fragments)?
-                if input.len() != i.targets.len() { fail Error.Usage }
+                if input.len() != i.targets.len() { fail Error.Sql { at: 0 } }
             }
             if i.returning is .Some { returning_columns(i.returning, target_meta(cat, views, i.target)?) }
             else { [] }

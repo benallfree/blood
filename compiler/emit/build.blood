@@ -68,7 +68,7 @@ pub fn native_io_fault(item: str, why: str, code: blood.Code) -> blood.drive_cor
 /// Project a resolved manifest `LinkSpec` into the emitter's `NativeLinkSpec`.
 pub fn native_link_from_spec(move l: blood.drive_core.LinkSpec) -> NativeLinkSpec {
     NativeLinkSpec {
-        inputs: blood.drive_core.LinkInputs { libs: l.libs, lib_dirs: l.lib_dirs, frameworks: l.frameworks, ld_flags: l.ld_flags, win_res: l.win_res }
+        inputs: blood.drive_core.LinkInputs { libs: l.libs, lib_dirs: l.lib_dirs, frameworks: l.frameworks, ld_flags: l.ld_flags, win_res: l.win_res, chip: l.chip }
         c_sources: l.c_sources
         include_dirs: l.include_dirs
         c_flags: l.c_flags
@@ -246,7 +246,7 @@ pub struct ConductBuildOptions {
     rt_prefix: str = ""
     /// An explicit direct-backend choice for this build. K2 selected tests set their own
     /// Auto resolution here; every legacy caller leaves it unset and reads the environment.
-    dev_backend: Option<DevBackend> = Option<DevBackend>.None
+    dev_generator: Option<DevGenerator> = Option<DevGenerator>.None
     /// Refuse LLVM fallback on direct dev builds (mirrors `BLOOD_DEV_STRICT=1` / `--no-fallback`).
     strict: bool = false
     /// Active sanitizer for IR/C compilation, linking, and cache isolation.
@@ -303,7 +303,7 @@ pub fn build_comp_dir(root: str) -> str needs { std.os.Libc } {
 /// of which this emitter writes, so both keep their located trap sites and symbol names only.
 pub fn build_line_tables_target(target: str) -> bool {
     match (try blood.drive_core.Target.parse_or_host(target)).ok() {
-        Option.Some(t) => t.is_elf() || t.is_apple()
+        Option.Some(t) => t.toolchain().line_tables
         Option.None => false
     }
 }
@@ -315,7 +315,7 @@ pub fn build_line_tables_target(target: str) -> bool {
 /// `dsymutil`/`atos` preserve `std` line tables.
 pub fn sealed_std_comp_dir(target: str) -> str {
     match (try blood.drive_core.Target.parse_or_host(target)).ok() {
-        .Some(t) if t.is_apple() => "."
+        .Some(t) => t.toolchain().std_comp_dir.clone()
         _ => ""
     }
 }

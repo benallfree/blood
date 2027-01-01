@@ -214,7 +214,7 @@ priv fn outer_qual_matches(outer: OuterScope, qualifier: str) -> bool {
 }
 
 priv fn in_scope_str(q: Query, source: u32, qualifier: Option<str>, require_main: bool) -> bool {
-    if require_main && (source.to_u64() >= q.sources.len() || !q.sources[source].is_main_table) { return false }
+    if require_main && (source.to_u64() >= q.sources.len() || (!q.sources[source].is_main_table && q.sources[source].tvf_kind is .None)) { return false }
     let .Some(qual) = qualifier else { return true }
     if source.to_u64() >= q.sources.len() { return false }
     qualifier_matches(q.sources[source], qual)
@@ -248,7 +248,7 @@ priv fn resolve_column_mode(q: Query, t: TableRef, name: str, qualifier: Option<
         if c.visibility is .Merged | .MergedHidden && (qualifier is .None || found is .Some) { continue }
         if !name_eq(c.name, name) { continue }
         if found is .Some { fail Error.Ambiguous }
-        found = .Some(ExprKind.Col(i.to_u32()))
+        found = .Some(if qualifier is .None { either_side(q, i.to_u32()) ?? ExprKind.Col(i.to_u32()) } else { ExprKind.Col(i.to_u32()) })
     }
     if found is .Some { return found }
     if magic {
@@ -379,6 +379,11 @@ priv fn expand_stars(mut q: Query, t: TableRef) -> Vec<(u32, u32)> fails { Error
             let target: u32 = if remap.len() > 0 { remap[i] } else { i.to_u32() }
             if target == std.u32.MAX { fail Error.Ambiguous }
             if target != i.to_u32() && c.name != t.cols[target].name { labels.push((expanded.len().to_u32(), i.to_u32())) }
+            if qualifier is .None && either_side(q, target) is .Some(shared) {
+                let own: ExprId = push_node(mut q, shared)
+                expanded.push(ProjCol { expr: own, alias: .None, label: c.name.clone(), is_star: false })
+                continue
+            }
             let e: ExprId = push_node(mut q, ExprKind.Col(target))
             // bind_query fills every bare column's label from the table column below.
             expanded.push(ProjCol { expr: e, alias: .None, label: "", is_star: false })
@@ -1189,11 +1194,14 @@ priv fn bind_query(mut q: Query, t: TableRef) fails { Error } {
         }
     }
     bind_names(mut q, t)?
-    fts_reject_unlowered(q)?
     bind_defaults(mut q, t)?
     for i in 0..q.exprs.len() {
         let node: ExprNode = q.exprs[i]
-        let f: ExprFacts = expression_facts(q, t, node)?
+        // The value a RIGHT or FULL join shares has its left column's type. Its
+        // operands come after the names that read it, so they have no facts yet.
+        let shared: Option<u32> = if q.either.len() == 0 { .None } else { shared_left(q, node.kind) }
+        let f: ExprFacts = expression_facts(q, t, if shared is .Some(ci) { ExprNode { kind: ExprKind.Col(ci), collate: node.collate } } else { node })?
+        if shared is .Some { f.need = t.cols.len() }
         if (node.hint & EXPR_HINT_SCALAR_SUB) != 0 && node.kind is .Lit(v) && v is .Null && f.aff is .None {
             if find_sub_by_target(q, expr_id(i)) is .Some(si) {
                 let sub = q.subqueries[si]

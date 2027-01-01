@@ -2,7 +2,7 @@
 namespace bsqlite;
 
 priv fn require_writer(mut s: Session) fails { Error } {
-    if !writer_access(s.pager.lease.access) {
+    if !writer_access(s.pager.lease.access) || s.rules.query_only {
         s.pager.err_primary = ABI_READONLY
         fail Error.Transaction
     }
@@ -163,6 +163,8 @@ priv fn control(mut s: Session, move op: Control, header: bool, mut out: Output)
             fresh_catalog(mut s)?
             s.facts = empty_evidence_for(s.trusted)
         }
+        .VacuumInto(.File(path)) => vacuum_into(mut s, path)?
+        .VacuumInto(.Bound) => fail Error.Usage
         .Reindex(name) => reindex_control(mut s, name)?
     }
 }
@@ -513,6 +515,31 @@ priv fn pragma_control(mut s: Session, op: PragmaOp, labels: bool, mut out: Outp
             pragma_output(op, [.Int(if on { 1 } else { 0 })], labels, mut out)?
         }
         .RecursiveTriggers => pragma_output(op, [.Int(if s.rules.recursive { 1 } else { 0 })], labels, mut out)?,
+        .QueryOnly => pragma_output(op, [.Int(if s.rules.query_only { 1 } else { 0 })], labels, mut out)?,
+        .SetQueryOnly(on) => s.rules.query_only = on,
+        .Reported(_, value) => pragma_output(op, [.Int(value)], labels, mut out)?,
+        .DataVersion => pragma_output(op, [.Int(s.data_version)], labels, mut out)?,
+        // Like SQLite, a database that has pages keeps its encoding and its auto-vacuum mode.
+        .SetEncoding(name) => {
+            let kind = text_encoding(name)
+            if kind is .None { set_err_text(mut s.pager, "unsupported encoding: $name"); fail Error.Unsupported }
+            if kind is .Some(.Utf16) && ss_pages(s.pager) == 0 {
+                set_err_text(mut s.pager, "a new database can only use UTF-8")
+                fail Error.Unsupported
+            }
+        }
+        .SetAutoVacuum(on) => {
+            if on && ss_pages(s.pager) == 0 {
+                set_err_text(mut s.pager, "auto_vacuum is not supported")
+                fail Error.Unsupported
+            }
+        }
+        .SetCaseSensitiveLike(on) => {
+            if on {
+                set_err_text(mut s.pager, "case_sensitive_like is not supported")
+                fail Error.Unsupported
+            }
+        }
         .SetRecursiveTriggers(on) => {
             if on != s.rules.recursive {
                 tick_semantics(mut s)?
@@ -555,7 +582,8 @@ priv fn pragma_control(mut s: Session, op: PragmaOp, labels: bool, mut out: Outp
             pragma_output(op, [.Int(if s.pager.fast_paths { 1 } else { 0 })], labels, mut out)?
         }
         .TableInfo(_) | .TableXInfo(_) | .IndexList(_) | .IndexInfo(_) | .IndexXInfo(_) |
-            .DatabaseList | .IntegrityCheck => introspection_report(mut s, op, labels, mut out)?,
+            .DatabaseList | .TableList | .IntegrityCheck | .QuickCheck |
+            .FunctionList | .ModuleList | .PragmaList | .CompileOptions => introspection_report(mut s, op, labels, mut out)?,
         .SetUserVersion(_) | .SetApplicationId(_) => {
             require_writer(mut s)?
             let boundary = open_write_boundary(mut s)?
@@ -1038,7 +1066,7 @@ priv fn ss_create_target(name: str, same_kind: Option<u64>, other_kind: Option<u
 priv fn ss_check_exprs(t: Table, checks: [str], mut retained: u64) -> Vec<Query> fails { Error } {
     let bound: Vec<Query> = []
     for text in checks {
-        let q = parse_schema_expr(text)?
+        let q = parse_schema_expr(schema_words(text, t.cols.view_of()))?
         if !is_plain_schema_query(q) { fail Error.Sql { at: 0 } }
         bind_stored_expr(mut q, t)?
         charge(mut retained, 1024 + ss_query_bytes(q) + 128 * q.exprs.len())?
@@ -1143,6 +1171,8 @@ priv enum SchemaEdit {
     NoChange,
     CreateTable { def: WriteDef, untrusted_check: bool },
     CreateIndex(DbIndex),
+    /// CREATE TABLE … AS: the table's own statement, and the INSERT that fills it.
+    CreateFilled(str, str),
     CreateFts(FtsTable),
     Delta(SchemaDelta),
     Drop(Vec<str>, Vec<TreeId>),

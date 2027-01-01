@@ -1,0 +1,27 @@
+/// Toggles pin P0.13 of an nRF52840 forever: LED1 on Nordic's PCA10056 development kit. The chip
+/// starts here from its reset vector, with no operating system and no heap.
+namespace blink
+
+priv const LED: u32 = 1 << 13
+
+/// Turns between toggles. The chip runs at 64 MHz, so this is a fraction of a second.
+priv const DELAY_TURNS: u32 = 4_000_000
+
+pub fn main() {
+    provide { std.Unsafe } {
+        let port = nrf52840.gpio.P0
+        // In these three registers a 1 bit acts on that pin and a 0 bit leaves its pin alone.
+        port.dirset().write(LED)
+        while true {
+            port.outset().write(LED)
+            wait(DELAY_TURNS)
+            port.outclr().write(LED)
+            wait(DELAY_TURNS)
+        }
+    }
+}
+
+/// Burns time. `black_box` keeps the optimizer from deleting the loop.
+priv fn wait(turns: u32) {
+    for i in 0..turns { let _ = i.black_box() }
+}

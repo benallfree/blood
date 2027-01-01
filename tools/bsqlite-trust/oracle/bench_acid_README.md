@@ -17,8 +17,8 @@ writing `target/oracle/VERSIONS.txt`):
 blood-dev bsqlite-trust fetch-oracle
 ```
 
-Run the interop and crash oracle (Linux checks the pinned release from
-`sqlite.pin`; macOS expects `/usr/bin/sqlite3`):
+Run the interop and crash oracle. `sqlite3` must be the release pinned in
+`sqlite.pin`, on macOS too:
 
 ```sh
 sh tools/bsqlite-trust/oracle/acid.sh /path/to/bsqlite target/oracle/sqlite3

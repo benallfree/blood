@@ -9,6 +9,7 @@ priv fn map_bs_error(e: bsqlite.Error) -> sql.Error {
         .Io => .Connection,
         .BrokenPipe => .Connection,
         .Busy => .Busy,
+        .Interrupted => .Timeout,
         .Constraint => .Constraint,
         .Sql { at } => .Syntax { at },
         // bsqlite.Error.NotFound covers schema/name resolution, not zero-row results.

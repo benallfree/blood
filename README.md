@@ -1,3 +1,94 @@
+# Plasma
+
+Plasma is a fork of [Blood](https://github.com/anomalyco/blood), maintained by
+[Ben Allfree](https://github.com/benallfree). It takes each Blood release and adds the changes listed here. The language
+is still Blood: the files, packages and `BLOOD_` settings keep their names, and only the command is called `plasma`.
+Everything below the line is Blood's own README, and its install commands install Blood without these changes. Plasma is
+not affiliated with or endorsed by the Blood project.
+
+`main` is [Blood 0.0.30](https://github.com/anomalyco/blood/releases/tag/v0.0.30) and the changes below.
+
+## Changes we made to Blood
+
+[This diff](https://github.com/bloodhq/plasma/compare/c28f09053cb2fdabfd3bd6ee6aa8222ad3614309...diff/all)
+shows Blood 0.0.30 plus all our changes and nothing else. The diffs leave out the tests, which are on `main`.
+
+### SQLite
+
+[`pkg/bsqlite`](pkg/bsqlite/) is Blood's SQLite engine, written in Blood. These changes make it run more of SQLite's
+SQL. Each one builds on the one above it, and its diff shows only that step.
+
+| Change | What it does | Diff |
+|---|---|---|
+| Subqueries | Runs subqueries in `WHERE` that depend on the outer row, `pragma_table_info` in `FROM`, and joins on `json_each`. | [diff](https://github.com/bloodhq/plasma/compare/c28f09053cb2fdabfd3bd6ee6aa8222ad3614309...diff/bsqlite-subqueries) |
+| Error messages, expression indexes, `VACUUM INTO` | Gives SQLite's own error messages, indexes expressions, copies a database with `VACUUM INTO`, and reads a quoted word that names no column as text. | [diff](https://github.com/bloodhq/plasma/compare/diff/bsqlite-subqueries...diff/bsqlite-errors) |
+| Recursive `WITH` | Runs recursive common table expressions. | [diff](https://github.com/bloodhq/plasma/compare/diff/bsqlite-errors...diff/bsqlite-recursive) |
+| Joins, aggregates, `UPDATE FROM` | Adds `RIGHT`, `FULL` and `NATURAL` joins, ordered and JSON aggregates, `UPDATE FROM`, `CREATE TABLE AS`, more pragmas, and stopping a long query. | [diff](https://github.com/bloodhq/plasma/compare/diff/bsqlite-recursive...diff/bsqlite-joins) |
+| Triggers and renames | Runs full trigger bodies and `RAISE`, and updates triggers and views when `ALTER TABLE` renames something. | [diff](https://github.com/bloodhq/plasma/compare/diff/bsqlite-joins...diff/bsqlite-triggers) |
+| Subqueries and aliases in writes | Allows subqueries in `INSERT VALUES` and `DO UPDATE`, aliases in `DELETE`, and `UPDATE FROM` in triggers. | [diff](https://github.com/bloodhq/plasma/compare/diff/bsqlite-triggers...diff/bsqlite-writes) |
+| Full-text search | Accepts FTS5's table options, query syntax, auxiliary functions and commands. | [diff](https://github.com/bloodhq/plasma/compare/diff/bsqlite-writes...diff/bsqlite-fts5) |
+| Limits and driver errors | Counts more of a statement's memory toward its limit, nests expressions 1,000 deep, opens a WAL database whose main file is read-only, and reports an interrupted statement as `Timeout` in [`pkg/sql/sqlite`](pkg/sql/sqlite/). | [diff](https://github.com/bloodhq/plasma/compare/diff/bsqlite-fts5...diff/bsqlite-limits) |
+| Crash check | Compares recovery after a killed write with SQLite 3.55.0, on macOS and Linux arm64. | [diff](https://github.com/bloodhq/plasma/compare/diff/bsqlite-limits...diff/bsqlite-crash-check) |
+
+### Compiler and standard library
+
+| Change | What it does | Diff |
+|---|---|---|
+| File embedding | `@embed` puts a file or a folder in the program at compile time, optionally compressed. [`std.embed.Mount`](std/embed_fs.blood) shows those files to code that reads through `std.sys.Fs`. | [diff](https://github.com/bloodhq/plasma/compare/c28f09053cb2fdabfd3bd6ee6aa8222ad3614309...diff/embed) |
+| Interpreter loops | Gives each case of a large interpreter loop its own jump to the next opcode. On an Apple M1 Max with Blood 0.0.25, six QuickJS benchmarks took 24% fewer CPU cycles. | [diff](https://github.com/bloodhq/plasma/compare/diff/embed...diff/dispatch) |
+| Targets and nRF52 | Each build target supplies its own CPU, operating system, code generator and linker settings, and a [package can describe a Cortex-M4 chip or a board](docs/microcontrollers.md). Builds firmware for seven Nordic nRF52 chips. It has run on a RAK4631 (nRF52840). | [diff](https://github.com/bloodhq/plasma/compare/diff/dispatch...diff/targets) |
+
+### Plasma's own command and releases
+
+| Change | What it does | Diff |
+|---|---|---|
+| Name, installers and release build | Names the command `plasma`, gives it its own version, cache and toolchain folder, and builds and installs its releases. | [diff](https://github.com/bloodhq/plasma/compare/diff/targets...diff/plasma) |
+
+## Install
+
+On a Mac with Apple silicon (macOS 15 or later) or on x86-64 or arm64 Linux, with [Homebrew](https://brew.sh):
+
+```sh
+brew install bloodhq/tap/plasma
+```
+
+On Windows 10 or 11 (x86-64), with [Scoop](https://scoop.sh):
+
+```powershell
+scoop bucket add bloodhq https://github.com/bloodhq/scoop-bucket
+scoop install plasma
+```
+
+On Windows without Scoop, in PowerShell:
+
+```powershell
+Invoke-WebRequest https://raw.githubusercontent.com/bloodhq/plasma/main/tools/install/install.ps1 -OutFile install.ps1
+powershell -ExecutionPolicy Bypass -File install.ps1
+```
+
+Building programs needs Clang 16 or later, and for arm64 Macs and arm64 Linux it needs Clang 18 or Apple Clang 17. On
+Windows it also needs `lld-link`, the MSVC C++ build tools and the Windows SDK.
+
+Plasma installs next to Blood without replacing it. It has its own command, toolchain folder (`~/.plasma`) and cache
+(`~/.cache/plasma`); on Windows both folders are in `%LOCALAPPDATA%\Plasma`. Where Blood's documentation or a compiler
+message says to run `blood`, run `plasma`. `plasma --version` prints a version such as `0.0.30-plasma.1`, and
+`plasma pkg add` fetches Blood's own packages from this repository at the same tag. A project whose `toolchain` is
+`0.0.30` runs on it unchanged. It refuses a project pinned to an older release.
+
+## How it follows Blood
+
+- `main` is always Blood's latest tagged release plus our changes. It never takes code from Blood's `dev` branch.
+- When Blood publishes a release, we merge its tag into `main` once the tests pass on it.
+- A change starts from `main` on a short-lived branch and is merged back into `main`.
+- We don't rebase or force-push `main`, so a commit you depend on stays there.
+- The `diff/` branches are only for reading. We rebuild them with [`tools/fork-diffs.sh`](tools/fork-diffs.sh)
+  and force-push them after each change and each Blood release. The script checks that together they equal the diff of
+  everything.
+- A release has a tag such as `v0.0.30-plasma.1`: the Blood release, then our own number.
+  [`releases/plasma`](releases/plasma/README.md) has the release steps.
+
+---
+
 <div align="center">
 
 <img src="docs/assets/blood.svg" alt="Blood" width="320">

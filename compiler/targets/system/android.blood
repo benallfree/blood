@@ -1,0 +1,7 @@
+/// Android: Linux's kernel with Bionic as the C library.
+namespace compiler;
+
+pub const SYSTEM_ANDROID: TargetSystem = TargetSystem {
+    os: .Android, env: .Android, nonlazy_c_calls: false, nfds_bits: 32,
+    link_os: .Android, ..SYSTEM_LINUX_GNU
+}

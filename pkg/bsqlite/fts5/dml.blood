@@ -1,0 +1,677 @@
+/// Writes to FTS5 tables: INSERT, UPDATE and DELETE of rows. The special commands are in commands.blood.
+namespace bsqlite
+
+priv fn fts_val_text_bytes(v: OwnedVal) -> Vec<u8> {
+    match v {
+        .Null => [],
+        .Text(b) => b.clone(),
+        .Blob(b) => b.clone(),
+        .Int(n) => {
+            let buf = std.bytes.Bytes.with_capacity(24)
+            buf.push_i64(n)
+            buf.into_vec()
+        }
+        .Real(r) => {
+            let buf = std.bytes.Bytes.with_capacity(32)
+            fmt_real(r, mut buf)
+            buf.into_vec()
+        }
+    }
+}
+
+/// Fails with SQLite's own words for the problem.
+priv fn fts_refuse(mut p: Pager, move text: str) -> Error {
+    set_err_text(mut p, move text)
+    Error.Sql { at: 0 }
+}
+
+priv const EXT_CORRUPT_VTAB: i32 = 267
+
+/// Fails the way SQLite does when a table's parts don't fit together.
+priv fn fts_damaged(mut p: Pager) -> Error {
+    set_err_text(mut p, "database disk image is malformed")
+    p.err_ext = EXT_CORRUPT_VTAB
+    Error.Corrupt
+}
+
+priv fn fts_cmp_doc_tok(a: FtsDocTok, b: FtsDocTok) -> std.Ordering {
+    match a.term.cmp(b.term) {
+        .Equal => match a.col.cmp(b.col) {
+            .Equal => a.pos.cmp(b.pos),
+            ord => ord,
+        },
+        ord => ord,
+    }
+}
+
+priv fn fts_term_id(mut terms: FtsTerms, term: [u8], mut bytes: u64) -> u32 {
+    let id = match terms.ids.index_of_slice_opt(term) {
+        .Some(i) => i,
+        .None => {
+            bytes += 12 + term.len
+            terms.ids.put(own_bytes(term), 0u8)
+        }
+    }
+    id.to_u32()
+}
+
+/// How many bytes the first `chars` characters take, or None when the text is shorter.
+priv fn fts_chars_end(text: [u8], chars: u32) -> Option<u64> {
+    let at: u64 = 0
+    for _ in 0..chars.to_u64() {
+        if at >= text.len { return .None }
+        at += 1
+        if text[at - 1] >= 0xc0u8 { while at < text.len && (text[at] & 0xc0u8) == 0x80u8 { at += 1 } }
+    }
+    .Some(at)
+}
+
+/// Adds the tokens of one column to `occs` and answers how many there are.
+priv fn fts_index_column(ft: FtsTable, raw: [u8], col: u32, mut terms: FtsTerms, mut occs: Vec<FtsDocTok>, mut retained: u64, mut bytes: u64) -> u64 fails { Error } {
+    let tok: Vec<u8> = []
+    let at: u64 = 0
+    let pos: u32 = 0
+    let short: Vec<u8> = []
+    while fts_next_token(ft.tokenizer, raw, mut at, mut tok, mut retained)? {
+        charge(mut retained, 40)?
+        occs.push(FtsDocTok { term: fts_term_id(mut terms, tok.view_of(), mut bytes), col, pos })
+        // The prefix indexes hold the first characters under a first byte of their own.
+        for i in 0..ft.prefixes.len() {
+            let .Some(end) = fts_chars_end(tok.view_of()[1..tok.len()], ft.prefixes[i]) else { continue }
+            charge(mut retained, 40)?
+            short.clear()
+            short.push(FTS_TERM_PREFIX + 1u8 + i.to_u8())
+            short.push_bytes(tok.view_of()[1..(end + 1)])
+            occs.push(FtsDocTok { term: fts_term_id(mut terms, short.view_of(), mut bytes), col, pos })
+        }
+        pos += 1
+    }
+    pos.to_u64()
+}
+
+/// Turns a row into postings. `lens` gets each column's number of tokens; the answer is about how
+/// many bytes the postings take.
+priv fn fts_build_doc_terms(ft: FtsTable, rowid: i64, vals: [OwnedVal], mut terms: FtsTerms, mut lens: Vec<u64>) -> u64 fails { Error } {
+    let occs: Vec<FtsDocTok> = []
+    let retained: u64 = 0
+    // Even a tokenless document changes the averages and must be flushed.
+    let bytes: u64 = 1
+    for ci in 0..ft.cols.len() {
+        if ci >= vals.len || !ft.indexed(ci) { lens.push(0); continue }
+        let n = match vals[ci] {
+            .Text(raw) | .Blob(raw) => fts_index_column(ft, raw.view_of(), ci.to_u32(), mut terms, mut occs, mut retained, mut bytes)?,
+            .Null => 0,
+            _ => fts_index_column(ft, fts_val_text_bytes(vals[ci]), ci.to_u32(), mut terms, mut occs, mut retained, mut bytes)?,
+        }
+        lens.push(n)
+    }
+    occs.sort_unstable_by(fts_cmp_doc_tok)
+    let i: u64 = 0
+    while i < occs.len() {
+        let term = occs[i].term
+        let start = terms.positions.len()
+        let col: u32 = 0
+        let pos: u32 = 0
+        let fresh = true
+        while i < occs.len() && occs[i].term == term {
+            let hit = occs[i]
+            i += 1
+            if terms.delete || (ft.detail is .None) { continue }
+            if ft.detail is .Columns {
+                if fresh || hit.col != col { put_varint(mut terms.positions, (hit.col - col).to_u64() + 2u64) }
+                col = hit.col
+                fresh = false
+                continue
+            }
+            if hit.col != col {
+                col = hit.col
+                terms.positions.push_byte(1u8)
+                put_varint(mut terms.positions, col.to_u64())
+                pos = 0
+            }
+            put_varint(mut terms.positions, (hit.pos - pos).to_u64() + 2u64)
+            pos = hit.pos
+        }
+        let len = terms.positions.len() - start
+        charge(mut retained, 64 + terms.ids.keys_view()[term.to_u64()].len() + len)?
+        terms.posts.push(FtsPosting { term, rowid, end: terms.positions.len().to_u32() })
+        bytes += 4 + len
+    }
+    bytes
+}
+
+priv fn fts_new_terms(p: Pager, delete: bool) -> FtsTerms {
+    FtsTerms { ids: std.SecureMap.with_key<Vec<u8>, u8>(p.hash_key), delete }
+}
+
+priv fn fts_next_rowid(mut p: Pager, sh: FtsShadows) -> i64 needs { std.sys.Fs } fails { Error } {
+    let spec = if sh.content is .Some(cs) { cs } else {
+        // Without a table to count in there is no next rowid.
+        let .Some(ds) = sh.docsize else { fail Error.Mismatch }
+        ds
+    }
+    let c = open_cursor(p, spec, .Current, .Desc)
+    match first(mut p, spec, mut c)? {
+        .None => 1i64,
+        .Some(pos) => {
+            let last = place_rowid(mut p, spec, c, pos)?
+            if last == std.i64.MAX { fail Error.Full }
+            last + 1i64
+        }
+    }
+}
+
+priv fn fts_advance_facts(cat: Catalog, sh: FtsShadows, before_rev: Epoch, after_rev: Epoch, mut facts: Evidence) {
+    let written: Vec<u64> = [sh.data_ti, sh.idx_ti, sh.config_ti]
+    if sh.content_ti is .Some(ti) { written.push(ti) }
+    if sh.docsize_ti is .Some(ti) { written.push(ti) }
+    for ti in written { if cat.tables[ti].secondaries.len() != 0 { return } }
+    mu_advance(mut facts, cat.epoch, before_rev, after_rev)
+}
+
+/// Adds a row to the index and to the tables beside it. Answers its rowid and about how many bytes
+/// its postings take. The postings are in `terms`; the caller writes them and `avg`.
+priv fn fts_insert_row(
+    mut p: Pager, ft: FtsTable, sh: FtsShadows, row: WriteRow, automatic: bool,
+    mut avg: FtsAvg, mut terms: FtsTerms, mut tmp: TreeWork,
+) -> (i64, u64) needs { std.sys.Fs } fails { Error } {
+    let ncols = ft.cols.len()
+    let id = if automatic { fts_next_rowid(mut p, sh)? } else { row.id }
+    if sh.content is .Some(cs) { fts_add_content_row(mut p, cs, id, row.vals.view_of(), ncols, mut tmp)? }
+    fts_index_row(mut p, ft, sh, id, row.vals.view_of(), mut avg, mut terms, mut tmp)?
+}
+
+/// As `fts_insert_row`, for a row that is already in the content table.
+priv fn fts_index_row(
+    mut p: Pager, ft: FtsTable, sh: FtsShadows, id: i64, vals: [OwnedVal],
+    mut avg: FtsAvg, mut terms: FtsTerms, mut tmp: TreeWork,
+) -> (i64, u64) needs { std.sys.Fs } fails { Error } {
+    let lens: Vec<u64> = Vec.with_capacity(ft.cols.len())
+    let bytes = fts_build_doc_terms(ft, id, vals, mut terms, mut lens)?
+    if avg.n_row >= std.i64.MAX.to_u64() { fail Error.Full }
+    avg.n_row += 1
+    for ci in 0..lens.len() {
+        if avg.sums[ci] > std.u64.MAX - lens[ci] { fail Error.Corrupt }
+        avg.sums[ci] += lens[ci]
+    }
+    let .Some(ds) = sh.docsize else { return (id, bytes) }
+    let sizes = std.bytes.Bytes.new()
+    for l in lens { put_varint(mut sizes, l) }
+    let rec_vals: Vec<OwnedVal> = [.Null, .Blob(own_bytes(sizes.view_of()))]
+    if ft.content is .ContentlessDelete {
+        let st = fts_read_struct(mut p, sh, mut tmp.decode)?
+        if !st.is_v2 || st.origin_cntr == 0 { fail Error.Corrupt }
+        if st.origin_cntr > std.i64.MAX.to_u64() { fail Error.Full }
+        rec_vals.push(.Int(st.origin_cntr.to_i64()))
+    }
+    let rec = std.bytes.Bytes.new()
+    put_record(rec_vals.view_of(), id, [], mut rec)?
+    // Tables without content of their own take a rowid again and only replace its sizes.
+    if fts_rowid_exists(mut p, ds, id, mut tmp.decode)? {
+        change_cell(mut p, ds, .Replace(.Rowid(id), rec.view_of()), mut tmp)?
+    } else {
+        change_cell(mut p, ds, .Add(.Rowid(id), rec.view_of()), mut tmp)?
+    }
+    (id, bytes)
+}
+
+/// Takes a deleted row's tokens out of the averages.
+priv fn fts_drop_from_avg(mut p: Pager, mut avg: FtsAvg, lens: [u64]) fails { Error } {
+    if avg.n_row < 1 { fail fts_damaged(mut p) }
+    for ci in 0..lens.len {
+        if avg.sums[ci] < lens[ci] { fail fts_damaged(mut p) }
+        avg.sums[ci] -= lens[ci]
+    }
+    avg.n_row -= 1
+}
+
+/// Removes a row from the index and the tables beside it. The caller writes `terms`, which gets
+/// the postings that say so, and `avg`. Answers about how many bytes those postings take, or
+/// `.None` when there was no such row.
+priv fn fts_remove_row(
+    mut p: Pager, cat: Catalog, ft: FtsTable, sh: FtsShadows, cfg: FtsConfig, id: i64,
+    mut avg: FtsAvg, mut terms: FtsTerms, mut tmp: TreeWork,
+) -> Option<u64> needs { std.sys.Fs } fails { Error } {
+    if ft.content is .ContentlessDelete {
+        let .Some(ds) = sh.docsize else { fail Error.Corrupt }
+        let .Some((sizes, origin)) = fts_get_docsize_cd(mut p, ds, id, mut tmp.decode)? else { return .None }
+        if origin < 0i64 { fail Error.Corrupt }
+        if origin != 0i64 {
+            let lens = fts_decode_sizes(sizes.view_of(), ft.cols.len())?
+            fts_drop_from_avg(mut p, mut avg, lens.view_of())?
+            fts_contentless_delete_origin(mut p, sh, cfg, origin.to_u64(), id, mut tmp)?
+        }
+        fts_del_rowid(mut p, ds, id, mut tmp)?
+        return .Some(0)
+    }
+    let vals: Option<Vec<OwnedVal>> = if sh.content is .Some(cs) {
+        fts_get_content_row(mut p, cs, id, ft.cols.len(), mut tmp.decode)?
+    } else { fts_external_row(mut p, cat.schema, ft, id)? }
+    let bytes: Option<u64> = .None
+    if vals is .Some(row) {
+        let lens: Vec<u64> = []
+        let built = fts_build_doc_terms(ft, id, row.view_of(), mut terms, mut lens)?
+        fts_drop_from_avg(mut p, mut avg, lens.view_of())?
+        bytes = .Some(built)
+    }
+    if sh.docsize is .Some(ds) { fts_del_rowid(mut p, ds, id, mut tmp)? }
+    if sh.content is .Some(cs) { fts_del_rowid(mut p, cs, id, mut tmp)? }
+    bytes
+}
+
+/// The sizes of a row's columns from its `_docsize` record.
+priv fn fts_decode_sizes(raw: [u8], ncols: u64) -> Vec<u64> fails { Error } {
+    let out: Vec<u64> = Vec.with_capacity(ncols)
+    let at: u64 = 0
+    for _ in 0..ncols {
+        if at >= raw.len { fail Error.Corrupt }
+        let (n, next) = varint(raw, at)?
+        out.push(n)
+        at = next
+    }
+    if at != raw.len { fail Error.Corrupt }
+    out
+}
+
+@derive(Copy, Eq)
+priv enum FtsClash { Free, Taken, Skip }
+
+/// Whether `id` is free to use. With REPLACE the row that has it is removed.
+priv fn fts_make_room(
+    mut p: Pager, cat: Catalog, ft: FtsTable, sh: FtsShadows, cfg: FtsConfig, id: i64, policy: Option<ConflictPolicy>,
+    mut avg: FtsAvg, mut terms: FtsTerms, mut tmp: TreeWork,
+) -> FtsClash needs { std.sys.Fs } fails { Error } {
+    if policy == .Some(.Replace) && (ft.content is .Normal | .ContentlessDelete) {
+        let _ = fts_remove_row(mut p, cat, ft, sh, cfg, id, mut avg, mut terms, mut tmp)?
+        return .Free
+    }
+    let .Some(cs) = sh.content else { return .Free }
+    if !fts_rowid_exists(mut p, cs, id, mut tmp.decode)? { return .Free }
+    if policy == .Some(.Ignore) { .Skip } else { .Taken }
+}
+
+/// The outcome of a write to an FTS5 table.
+@derive(Copy)
+priv enum FtsWrite {
+    /// The rowid that was written, or 0 for a command.
+    Done(i64),
+    /// There was nothing to change, or OR IGNORE left the row out.
+    Nothing,
+    /// Another row has the rowid.
+    Clash,
+}
+
+/// Lazily open shadow specs, config, and averages for the active pending batch.
+priv fn fts_ensure_batch(
+    mut p: Pager, cat: Catalog, fi: u64, ft: FtsTable, kind: FtsBatchKind,
+    mut pending: FtsPending, mut tmp: TreeWork,
+) needs { std.sys.Fs } fails { Error } {
+    if pending.prior.setup is .Some {
+        if pending.prior.slot != fi || pending.prior.terms.delete != (kind is .Delete) {
+            fail .Corrupt
+        }
+        return
+    }
+    let sh = fts_open_shadows_cat(cat, ft)?
+    let cfg = fts_read_config(mut p, sh, mut tmp.decode)?
+    let avg = fts_read_avg(mut p, sh, ft.cols.len(), mut tmp.decode)?
+    pending.prior.slot = fi
+    pending.prior.avg = move avg
+    pending.prior.setup = .Some(Box.new(FtsSetup { sh, cfg }))
+    pending.prior.terms.ids = std.SecureMap.with_key<Vec<u8>, u8>(p.hash_key)
+    pending.prior.terms.delete = kind is .Delete
+}
+
+/// Whether a table without content of its own already has the rowid. One batch can't hold it twice.
+priv fn fts_indexed_before(mut p: Pager, pending: FtsPending, id: i64, mut tmp: TreeWork) -> bool needs { std.sys.Fs } fails { Error } {
+    if pending.prior.bytes == 0 { return false }
+    let .Some(ctx_box) = pending.prior.setup else { fail .Corrupt }
+    let ctx = ctx_box.view()
+    if ctx.sh.content is .Some { return false }
+    let .Some(ds) = ctx.sh.docsize else { return false }
+    fts_rowid_exists(mut p, ds, id, mut tmp.decode)?
+}
+
+/// Runs one INSERT: of a row, or of a command when the hidden column named after the table has a value.
+priv fn fts_apply_insert(
+    mut p: Pager, cat: Catalog, fi: u64, mut pending: FtsPending, row: WriteRow, automatic: bool,
+    policy: Option<ConflictPolicy>, mut facts: Evidence, mut tmp: TreeWork,
+) -> FtsWrite needs { std.sys.Fs } fails { Error } {
+    let ft = cat.schema.fts[fi]
+    let ncols = ft.cols.len()
+    let is_row = ncols >= row.vals.len() || (row.vals[ncols] is .Null)
+    if pending.batch is .Active && is_row {
+        fts_ensure_batch(mut p, cat, fi, ft, .Insert, mut pending, mut tmp)?
+        if !automatic && fts_indexed_before(mut p, pending, row.id, mut tmp)? {
+            fts_spill(mut p, cat, mut pending, mut facts, mut tmp)?
+            fts_ensure_batch(mut p, cat, fi, ft, .Insert, mut pending, mut tmp)?
+        }
+        let .Some(ctx_box) = pending.prior.setup else { fail .Corrupt }
+        let ctx = ctx_box.view()
+        if !automatic && ctx.sh.content is .Some(cs) && fts_rowid_exists(mut p, cs, row.id, mut tmp.decode)? { return .Clash }
+        let before = p.mutation
+        let (id, bytes) = fts_insert_row(mut p, ft, ctx.sh, row, automatic, mut pending.prior.avg, mut pending.prior.terms, mut tmp)?
+        fts_advance_facts(cat, ctx.sh, before, p.mutation, mut facts)
+        pending.prior.bytes += bytes
+        if pending.prior.bytes >= FTS_BATCH_BYTES {
+            fts_spill(mut p, cat, mut pending, mut facts, mut tmp)?
+        }
+        return .Done(id)
+    }
+    let sh = fts_open_shadows_cat(cat, ft)?
+    let cfg = fts_read_config(mut p, sh, mut tmp.decode)?
+    let before = p.mutation
+    if !is_row {
+        fts_run_command(mut p, cat, ft, sh, cfg, row, automatic, mut tmp)?
+        fts_advance_facts(cat, sh, before, p.mutation, mut facts)
+        return .Done(0i64)
+    }
+    let avg = fts_read_avg(mut p, sh, ncols, mut tmp.decode)?
+    let gone = fts_new_terms(p, true)
+    if !automatic {
+        match fts_make_room(mut p, cat, ft, sh, cfg, row.id, policy, mut avg, mut gone, mut tmp)? {
+            .Free => (),
+            .Taken => return .Clash,
+            .Skip => return .Nothing,
+        }
+    }
+    let terms = fts_new_terms(p, false)
+    let (id, _) = fts_insert_row(mut p, ft, sh, row, automatic, mut avg, mut terms, mut tmp)?
+    fts_finish_row(mut p, sh, cfg, avg, gone, terms, mut tmp)?
+    fts_advance_facts(cat, sh, before, p.mutation, mut facts)
+    .Done(id)
+}
+
+/// Writes the averages and the postings, those of removed rows first so that the new ones win.
+priv fn fts_finish_row(mut p: Pager, sh: FtsShadows, cfg: FtsConfig, avg: FtsAvg, gone: FtsTerms, terms: FtsTerms, mut tmp: TreeWork) needs { std.sys.Fs } fails { Error } {
+    fts_write_avg(mut p, sh, avg, mut tmp)?
+    fts_append_terms(mut p, sh, cfg, gone, mut tmp)?
+    fts_append_terms(mut p, sh, cfg, terms, mut tmp)?
+    // secure-delete is to leave no trace of what was removed. Merging everything does that.
+    if cfg.secure_delete && gone.posts.len() != 0 { fts_merge_all(mut p, sh, cfg, mut tmp)? }
+}
+
+/// Removes the row with rowid `id`.
+priv fn fts_apply_delete(
+    mut p: Pager, cat: Catalog, fi: u64, mut pending: FtsPending, id: i64,
+    mut facts: Evidence, mut tmp: TreeWork,
+) -> bool needs { std.sys.Fs } fails { Error } {
+    let ft = cat.schema.fts[fi]
+    if ft.content is .Contentless { fail fts_refuse(mut p, "cannot DELETE from contentless fts5 table: ${ft.name}") }
+    if pending.batch is .Active && ft.content is .Normal {
+        fts_ensure_batch(mut p, cat, fi, ft, .Delete, mut pending, mut tmp)?
+        let .Some(ctx_box) = pending.prior.setup else { fail .Corrupt }
+        let ctx = ctx_box.view()
+        let before = p.mutation
+        let gone = fts_remove_row(
+            mut p, cat, ft, ctx.sh, ctx.cfg, id, mut pending.prior.avg, mut pending.prior.terms, mut tmp,
+        )?
+        fts_advance_facts(cat, ctx.sh, before, p.mutation, mut facts)
+        let .Some(bytes) = gone else {
+            if pending.prior.bytes == 0 { pending.prior = FtsBatch {} }
+            return false
+        }
+        pending.prior.bytes += bytes
+        if pending.prior.bytes >= FTS_BATCH_BYTES {
+            fts_spill(mut p, cat, mut pending, mut facts, mut tmp)?
+        }
+        return true
+    }
+    let sh = fts_open_shadows_cat(cat, ft)?
+    let cfg = fts_read_config(mut p, sh, mut tmp.decode)?
+    let before = p.mutation
+    let avg = fts_read_avg(mut p, sh, ft.cols.len(), mut tmp.decode)?
+    let gone = fts_new_terms(p, true)
+    let found = fts_remove_row(mut p, cat, ft, sh, cfg, id, mut avg, mut gone, mut tmp)?
+    fts_finish_row(mut p, sh, cfg, avg, gone, fts_new_terms(p, false), mut tmp)?
+    fts_advance_facts(cat, sh, before, p.mutation, mut facts)
+    found is .Some || (ft.content is .External)
+}
+
+/// Fails when an UPDATE that sets `targets` isn't possible on this kind of table. Answers false when
+/// it has nothing to do.
+priv fn fts_check_update(mut p: Pager, ft: FtsTable, targets: [Target]) -> bool fails { Error } {
+    if ft.content is .Normal | .External { return true }
+    let set: u64 = 0
+    let indexed: u64 = 0
+    let moved = false
+    for t in targets { if t is .Rowid { moved = true } }
+    for ci in 0..ft.cols.len() {
+        if !ft.indexed(ci) { continue }
+        indexed += 1
+        for t in targets { if t is .Column(c) && c.raw.to_u64() == ci { set += 1; break } }
+    }
+    if ft.content is .Contentless { fail fts_refuse(mut p, "cannot UPDATE contentless fts5 table: ${ft.name}") }
+    if set == 0 && !moved { return false }
+    if set != indexed { fail fts_refuse(mut p, "cannot UPDATE a subset of columns on fts5 contentless-delete table: ${ft.name}") }
+    true
+}
+
+/// Replaces the row `old_id` with `row`. Values for the hidden columns are ignored.
+priv fn fts_apply_update(
+    mut p: Pager, cat: Catalog, ft: FtsTable, old_id: i64, row: WriteRow, policy: Option<ConflictPolicy>,
+    mut facts: Evidence, mut tmp: TreeWork,
+) -> FtsWrite needs { std.sys.Fs } fails { Error } {
+    let sh = fts_open_shadows_cat(cat, ft)?
+    let cfg = fts_read_config(mut p, sh, mut tmp.decode)?
+    if sh.content is .Some(cs) && !fts_rowid_exists(mut p, cs, old_id, mut tmp.decode)? { return .Nothing }
+    let before = p.mutation
+    let avg = fts_read_avg(mut p, sh, ft.cols.len(), mut tmp.decode)?
+    let gone = fts_new_terms(p, true)
+    if row.id != old_id {
+        match fts_make_room(mut p, cat, ft, sh, cfg, row.id, policy, mut avg, mut gone, mut tmp)? {
+            .Free => (),
+            .Taken => return .Clash,
+            .Skip => return .Nothing,
+        }
+    }
+    let _ = fts_remove_row(mut p, cat, ft, sh, cfg, old_id, mut avg, mut gone, mut tmp)?
+    let terms = fts_new_terms(p, false)
+    let _ = fts_insert_row(mut p, ft, sh, row, false, mut avg, mut terms, mut tmp)?
+    fts_finish_row(mut p, sh, cfg, avg, gone, terms, mut tmp)?
+    fts_advance_facts(cat, sh, before, p.mutation, mut facts)
+    .Done(row.id)
+}
+
+// ---- Rows of an external content table ------------------------------------------
+
+/// A plan that reads every column.
+priv fn fts_whole_plan(ft: FtsTable) -> FtsSourcePlan {
+    FtsSourcePlan { source_idx: 0, need_cols: Vec.filled(ft.cols.len(), true) }
+}
+
+/// The columns of the rows `ids` of a table with content. A row that isn't there has only NULLs and
+/// is in `fts_missing`.
+priv fn fts_rows_by_id(mut p: Pager, s: Schema, ft: FtsTable, ids: [i64]) -> Relation needs { std.sys.Fs } fails { Error } {
+    let rel = fts_describe_rel(ft)
+    fts_fill_content_rows(mut p, s, ft, fts_whole_plan(ft), own_ids(ids), 0, mut rel)?
+    rel
+}
+
+priv fn fts_external_row(mut p: Pager, s: Schema, ft: FtsTable, id: i64) -> Option<Vec<OwnedVal>> needs { std.sys.Fs } fails { Error } {
+    let rel = fts_rows_by_id(mut p, s, ft, [id])?
+    if rel.rows.len() != 1 || rel.fts_missing.len() != 0 { return .None }
+    let vals: Vec<OwnedVal> = Vec.with_capacity(ft.cols.len())
+    for ci in 0..ft.cols.len() { vals.push(rel.rows[0].vals[ci + 1].clone()) }
+    .Some(move vals)
+}
+
+// ---- Rows an UPDATE or DELETE picks -----------------------------------------------
+
+/// Turns `t MATCH x`, `t = x` and `column MATCH x` into calls the binder leaves alone. Their first
+/// argument becomes the column's number, or -1 for the table.
+priv fn fts_mark_matches(mut q: Query, ft: FtsTable) {
+    for i in 0..q.exprs.len() {
+        let pair: Option<(ExprId, ExprId, bool)> = match q.exprs[i].kind {
+            .Call(c) => if c.func is .Core(.FtsMatch) && c.count == 2u32 { .Some((q.args[c.first], q.args[c.first.to_u64() + 1], true)) } else { .None },
+            .Bin(b) => if b.op == CMP_EQ {
+                if fts_marked_column(q, ft, b.lhs) == .Some(-1i64) { .Some((b.lhs, b.rhs, false)) }
+                else if fts_marked_column(q, ft, b.rhs) == .Some(-1i64) { .Some((b.rhs, b.lhs, false)) }
+                else { .None }
+            } else { .None },
+            _ => .None,
+        }
+        let .Some((side, text, _)) = pair else { continue }
+        let .Some(col) = fts_marked_column(q, ft, side) else { continue }
+        let first = q.args.len().to_u32()
+        q.args.push(side)
+        q.args.push(text)
+        q.exprs[side.raw].kind = .Lit(.Int(col))
+        q.exprs[side.raw].qualifier = .None
+        q.exprs[side.raw].in_main = false
+        q.exprs[i].kind = .Call(Call { func: .Core(.FtsRows), first, count: 2u32 })
+    }
+}
+
+/// The column that `e` names as the left side of a MATCH: -1 for the table itself.
+priv fn fts_marked_column(q: Query, ft: FtsTable, e: ExprId) -> Option<i64> {
+    let .Name(span) = q.exprs[e.raw].kind else { return .None }
+    if q.exprs[e.raw].qualifier is .Some(qs) && !name_eq(span_str(q.lits.view_of(), qs), ft.name) { return .None }
+    let name = span_str(q.lits.view_of(), span)
+    if name_eq(name, ft.name) { return .Some(-1i64) }
+    for ci in 0..ft.cols.len() { if name_eq(name, ft.cols[ci]) { return .Some(ci.to_i64()) } }
+    .None
+}
+
+/// Evaluates the MATCH terms joined by AND in `e` and replaces them with true. `found` gets the query.
+priv fn fts_take_matches(mut p: Pager, ft: FtsTable, mut q: Query, e: ExprId, mut found: Option<FtsExpr>, mut retained: u64) fails { Error } {
+    let node = q.exprs[e.raw]
+    if node.kind is .And(a, b) {
+        fts_take_matches(mut p, ft, mut q, a, mut found, mut retained)?
+        fts_take_matches(mut p, ft, mut q, b, mut found, mut retained)?
+        return
+    }
+    let .Call(c) = node.kind else { return }
+    if !(c.func is .Core(.FtsRows)) { return }
+    let .Lit(.Int(col)) = q.exprs[q.args[c.first].raw].kind else { fail Error.Corrupt }
+    let empty = TableRef { cols: [], rowid_alias: .None, root: 0 }
+    let none: [Val] = []
+    let row = RowView { table: empty, payload: b"", types: [], offsets: [], values: none, aggs: none, rowid: 0, sql: live_sql(p) }
+    let tmp = std.bytes.Bytes.new()
+    let v = eval_expr(q, row, q.args[c.first.to_u64() + 1], mut tmp)?
+    let text = fts_val_text_bytes(owned_of(v, row.buf(q, tmp)))
+    fts_add_match(mut p, ft, text.view_of(), if col < 0 { .None } else { .Some(col.to_u32()) }, mut found, mut retained)?
+    q.exprs[e.raw].kind = .Truth(true)
+}
+
+priv fn fts_has_marks(q: Query) -> bool {
+    for node in q.exprs { if node.kind is .Call(c) && c.func is .Core(.FtsRows) { return true } }
+    false
+}
+
+priv fn fts_spool_id(mut p: Pager, rid: i64, mut rows: Spool, mut tmp: std.bytes.Bytes) needs { std.sys.Fs } fails { Error } {
+    let key: [OwnedVal; 1] = [.Int(rid)]
+    tmp.clear()
+    buffer_record(key, mut tmp)?
+    spool_row(mut p.work, mut rows, tmp.view_of())?
+}
+
+/// Writes the rowids of the rows `filter` picks to `rows`.
+priv fn virtual_targets(mut p: Pager, cat: Catalog, id: ObjectRef, filter: Query, mut rows: Spool) needs { std.sys.Fs } fails { Error } {
+    let ft = cat.schema.fts[fts_slot(cat, id)?]
+    reject_indexed_between(writable_ref(ft.shape), filter)?
+    let sh = fts_open_shadows_cat(cat, ft)?
+    let d = decode_new()
+    let _ = fts_read_config(mut p, sh, mut d)?
+    let query: Option<FtsExpr> = .None
+    let retained: u64 = 0
+    if filter.filter is .Some(fe) && fts_has_marks(filter) {
+        let q = filter.clone()
+        fts_take_matches(mut p, ft, mut q, fe, mut query, mut retained)?
+        if fts_has_marks(q) { fail fts_refuse(mut p, "unable to use function MATCH in the requested context") }
+        return fts_pick_targets(mut p, cat, ft, sh, q, query, retained, mut rows)?
+    }
+    fts_pick_targets(mut p, cat, ft, sh, filter, query, retained, mut rows)?
+}
+
+/// As `virtual_targets`, once the MATCH terms of the filter are in `query`.
+priv fn fts_pick_targets(
+    mut p: Pager, cat: Catalog, ft: FtsTable, sh: FtsShadows, filter: Query, query: Option<FtsExpr>, retained: u64, mut rows: Spool,
+) needs { std.sys.Fs } fails { Error } {
+    let d = decode_new()
+    let tmp = std.bytes.Bytes.new()
+    if query is .Some(x) {
+        // The rows below have no `rank`.
+        for node in filter.exprs { if node.kind is .Col(ci) && ci.to_u64() == ft.cols.len() + 1 { fail Error.Unsupported } }
+        let ids = fts_eval_expr(mut p, ft, sh, x, retained, [], .None, false)?.ids
+        let at: u64 = 0
+        while at < ids.len() {
+            // Read in pieces, so that a query with many rows doesn't hold all of them.
+            let end = std.num.min(at + 256, ids.len())
+            let rel = if fts_has_text(ft) { fts_rows_by_id(mut p, cat.schema, ft, ids.view_of()[at..end])? } else {
+                let bare = fts_describe_rel(ft)
+                fts_push_null_rows(mut bare, ids.view_of()[at..end], ft, 0)?
+                bare
+            }
+            fts_pick_rows(mut p, ft, filter, move rel, mut rows, mut tmp)?
+            at = end
+        }
+        return
+    }
+    if virtual_point_rowid(filter) is .Some(opt_rid) && !(ft.content is .External) {
+        let .Some(spec) = fts_row_tree(sh) else { fail fts_no_scan(mut p, ft) }
+        if opt_rid is .Some(rid) && fts_rowid_exists(mut p, spec, rid, mut d)? { fts_spool_id(mut p, rid, mut rows, mut tmp)? }
+        return
+    }
+    if ft.content is .External {
+        let rel = fts_describe_rel(ft)
+        fts_scan_external(mut p, cat.schema, ft, true, 0, mut rel)?
+        return fts_pick_rows(mut p, ft, filter, move rel, mut rows, mut tmp)?
+    }
+    let .Some(spec) = fts_row_tree(sh) else { fail fts_no_scan(mut p, ft) }
+    let decoded: Vec<OwnedVal> = []
+    let c = open_cursor(p, spec, .Current, .Asc)
+    let at = first(mut p, spec, mut c)?
+    while at is .Some(pos) {
+        let rid = place_rowid(mut p, spec, c, pos)?
+        let row = fts_filter_row(ft, rid)
+        if ft.content is .Normal {
+            let data = payload_at(mut p, spec, c, pos)?
+            fts_decode_content_payload(mut p, data, ft.cols.len(), mut d, mut decoded)?
+            for ci in 0..ft.cols.len() { row.vals[ci] = decoded[ci + 1].clone() }
+        }
+        if mu_matches(filter, ft.shape, row, mut tmp, live_sql(p))? { fts_spool_id(mut p, rid, mut rows, mut tmp)? }
+        at = advance(mut p, spec, mut c, mut d)?
+    }
+}
+
+/// A row for the filter of an UPDATE or DELETE. The hidden column named after the table is never NULL.
+priv fn fts_filter_row(ft: FtsTable, rid: i64) -> WriteRow {
+    let row = WriteRow { id: rid, vals: Vec.filled(ft.shape.cols.len(), OwnedVal.Null) }
+    row.vals[ft.cols.len()] = .Int(1i64)
+    row
+}
+
+/// Writes the rowids of the rows of `rel` that `filter` picks to `rows`.
+priv fn fts_pick_rows(mut p: Pager, ft: FtsTable, filter: Query, move rel: Relation, mut rows: Spool, mut tmp: std.bytes.Bytes) needs { std.sys.Fs } fails { Error } {
+    for got in move rel.rows {
+        let .Int(rid) = got.vals[0] else { fail Error.Corrupt }
+        let row = fts_filter_row(ft, rid)
+        for ci in 0..ft.cols.len() { row.vals[ci] = got.vals[ci + 1].clone() }
+        if mu_matches(filter, ft.shape, row, mut tmp, live_sql(p))? { fts_spool_id(mut p, rid, mut rows, mut tmp)? }
+    }
+}
+
+priv fn fts_has_text(ft: FtsTable) -> bool { ft.content is .Normal | .External }
+
+/// The table with one row for each row of the FTS5 table, unless it's an external one.
+priv fn fts_row_tree(sh: FtsShadows) -> Option<TreeSpec> {
+    if sh.content is .Some(cs) { .Some(cs.clone()) } else { sh.docsize.clone() }
+}
+
+priv fn fts_no_scan(mut p: Pager, ft: FtsTable) -> Error { fts_refuse(mut p, "${ft.name}: table does not support scanning") }
+
+/// The whole row with rowid `rid`, or None when the table's own content doesn't have it.
+priv fn virtual_load_row(mut p: Pager, cat: Catalog, id: ObjectRef, rid: i64, mut d: Decode) -> Option<WriteRow> needs { std.sys.Fs } fails { Error } {
+    let ft = cat.schema.fts[fts_slot(cat, id)?]
+    let sh = fts_open_shadows_cat(cat, ft)?
+    let vals: Vec<OwnedVal> = []
+    if sh.content is .Some(cs) {
+        let .Some(got) = fts_get_content_row(mut p, cs, rid, ft.cols.len(), mut d)? else { return .None }
+        vals = move got
+    } else if ft.content is .External {
+        if fts_external_row(mut p, cat.schema, ft, rid)? is .Some(got) { vals = got }
+    }
+    while vals.len() < ft.shape.cols.len() { vals.push(OwnedVal.Null) }
+    .Some(WriteRow { id: rid, vals })
+}

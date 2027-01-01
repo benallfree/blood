@@ -6,8 +6,13 @@ priv struct TriggerStep {
     priv verb: TriggerVerb, priv target: Option<ChangeTarget>, priv mode: Option<ConflictPolicy>, priv targets: Vec<Target>,
     priv mentioned: Vec<str>, priv arena: Query, priv reads: Vec<RegisterRead>, priv fragments: Vec<ReadFragment>,
     priv action: Option<RaiseSpec>, priv width: u64,
+    /// An UPDATE or DELETE that the ordinary planner bound, and an INSERT's ON CONFLICT clauses.
+    priv change: Option<Mutation> = .None, priv upsert: Option<UpsertPlan> = .None,
+    priv raises: Vec<RaiseSite> = [], priv sql: str = "",
+    /// Bound by `compile_scoped_step`: its subqueries read NEW and OLD by name, so each firing answers them.
+    priv scoped: bool = false,
 }
-priv struct TriggerUnit { priv line: ObjectRef, priv condition: Option<BoundTerms>, priv steps: Vec<TriggerStep>, priv uses_untrusted: bool }
+priv struct TriggerUnit { priv line: ObjectRef, priv condition: Option<BoundTerms>, priv when: Option<TriggerStep>, priv steps: Vec<TriggerStep>, priv uses_untrusted: bool }
 priv struct TriggerCache {
     priv units: Vec<TriggerUnit> = [],
     priv views: Vec<ViewSource> = [],
@@ -92,7 +97,6 @@ priv fn trigger_registers(mut q: Query, owner: Table, verb: RowVerb, local: Opti
 priv fn trigger_check_subqueries(subs: [Subquery], depth: u64) fails { Error } {
     let statements: u64 = 0
     for sub in subs {
-        if sub.row_count >= 2 || sub.row_pair != 0 { fail Error.Unsupported }
         check_read_tree(sub.sql, .None, .Stored, depth, mut statements)?
     }
 }
@@ -600,7 +604,41 @@ priv fn trigger_fields(table: Table, fields: [str], verb: TriggerVerb, visible_c
 }
 
 priv fn compile_trigger_step(mut p: Pager, cat: Catalog, rule: TriggerRule, mut cache: TriggerCache,
-                        sql: str) -> TriggerStep needs { std.sys.Fs } fails { Error } {
+                        text: str) -> TriggerStep needs { std.sys.Fs } fails { Error } {
+    // UPDATE FROM and row-value SET are put in the form an UPDATE outside a trigger gets.
+    let sql = change_form(text, cache.hash_key)? ?? text
+    if !hides_row_names(sql) {
+        if raises_past_subquery(sql) {
+            // This form answers only the subqueries of the CASE arm it takes.
+            if (try compile_scoped_step(mut p, cat, rule, mut cache, sql)) is .Ok(step) { return step }
+            p.err_text = ""
+        }
+        let head = command_head(sql)?
+        if head.table.len() != 0 { ensure_view(mut p, cat, head.table, mut cache)? }
+        return compile_command(mut p, cat, rule, mut cache, sql)?
+    }
+    compile_scoped_step(mut p, cat, rule, mut cache, sql)?
+}
+
+/// Whether a command is `SELECT CASE WHEN ... THEN RAISE(...) ... END` with subqueries and no FROM.
+priv fn raises_past_subquery(sql: str) -> bool {
+    let toks = words_of(sql)
+    if toks.len() < 2 || !tok_is(sql, toks[1], "CASE") { return false }
+    let raises = false
+    let reads = false
+    let depth = 0u64
+    for i in 1..toks.len() {
+        if tok_punct(sql, toks[i], '(') { depth += 1 } else if tok_punct(sql, toks[i], ')') && depth != 0 { depth -= 1 }
+        if depth == 0 && tok_is(sql, toks[i], "RAISE") { raises = true }
+        if tok_is(sql, toks[i], "SELECT") { reads = true }
+        if depth == 0 && tok_is(sql, toks[i], "FROM") { return false }
+    }
+    raises && reads
+}
+
+/// Binds a command that has a source called new or old. Each scope decides what those names mean.
+priv fn compile_scoped_step(mut p: Pager, cat: Catalog, rule: TriggerRule, mut cache: TriggerCache,
+                            sql: str) -> TriggerStep needs { std.sys.Fs } fails { Error } {
     let syntax = trigger_syntax(sql, .Direct)?
     let verb = syntax.verb
     if syntax.table.len != 0 { ensure_view(mut p, cat, syntax.table, mut cache)? }
@@ -615,7 +653,7 @@ priv fn compile_trigger_step(mut p: Pager, cat: Catalog, rule: TriggerRule, mut 
     let width = 0u64
     if verb == .Insert || verb == .Update || verb == .Delete {
         let dest = resolve_target(cat, syntax.table)?
-        if dest is .Virtual(vid) && verb == .Update { fts_require_updatable(cat, vid)? }
+        if dest is .Virtual(vid) && verb != .Insert { fts_mark_matches(mut q, cat.schema.fts[fts_slot(cat, vid)?]) }
         let t = target_meta(cat, cache.views.view_of(), dest)?
         let vis = if dest is .Virtual(vid) { cat.schema.fts[fts_slot(cat, vid)?].cols.len() } else { t.cols.len() }
         targets = trigger_fields(t, syntax.fields.view_of(), verb, vis)?
@@ -660,12 +698,25 @@ priv fn compile_trigger_step(mut p: Pager, cat: Catalog, rule: TriggerRule, mut 
         bind_trigger_terms(mut p, cat, owner, rule.verb, mut q)?
     }
     TriggerStep { verb, target, mode: syntax.mode, targets, mentioned: move syntax.fields,
-        arena: q, reads, fragments, width, action: move syntax.action }
+        arena: q, reads, fragments, width, action: move syntax.action, scoped: true }
 }
 
 priv fn bind_trigger(mut p: Pager, cat: Catalog, rule: TriggerRule, mut cache: TriggerCache) needs { std.sys.Fs } fails { Error } {
     let owner = target_meta(cat, cache.views.view_of(), event_target(cat, rule.target)?)?
-    let condition = bind_trigger_guard(mut p, cat, rule, owner)?
+    let guard_text = "SELECT ${rule.guard}"
+    let reads_more = rule.guard.len != 0 && guard_reads_more(rule.guard) && !hides_row_names(guard_text)
+    let condition: Option<BoundTerms> = if reads_more { .None } else { bind_trigger_guard(mut p, cat, rule, owner)? }
+    let when: Option<TriggerStep> = .None
+    if reads_more {
+        match (try compile_when(mut p, cat, rule, mut cache)) {
+            .Ok(step) => when = .Some(move step),
+            .Err(e) => {
+                let said = move p.err_text
+                p.err_text = ""
+                condition = match (try bind_trigger_guard(mut p, cat, rule, owner)) { .Ok(c) => move c, .Err(_) => { p.err_text = move said; fail e } }
+            }
+        }
+    }
     let steps: Vec<TriggerStep> = []
     let bytes = 0u64
     charge(mut bytes, 4096 + rule.definition.len * 4)?
@@ -673,6 +724,8 @@ priv fn bind_trigger(mut p: Pager, cat: Catalog, rule: TriggerRule, mut cache: T
     for sql in rule.body {
         let step = compile_trigger_step(mut p, cat, rule, mut cache, sql)?
         charge(mut bytes, 4096 + ss_query_bytes(step.arena) + step.arena.exprs.len() * 256)?
+        if step.change is .Some(m) { charge(mut bytes, ss_query_bytes(m.query) + m.query.exprs.len() * 256)? }
+        if step.upsert is .Some(plan) { charge(mut bytes, upsert_bytes(plan))? }
         for frag in step.fragments {
             charge(mut bytes, 2048 + frag.sql.len * 3 + ss_query_bytes(frag.query) + frag.query.exprs.len() * 192)?
         }
@@ -688,14 +741,27 @@ priv fn bind_trigger(mut p: Pager, cat: Catalog, rule: TriggerRule, mut cache: T
     }
     idx_map.insert(ukey, uidx)
     cache.unit_idx = .Some(move idx_map)
-    let uses_untrusted = condition is .Some(c) && query_has_untrusted(c.arena)
-    for step in steps {
-        if query_has_untrusted(step.arena) { uses_untrusted = true }
-        for frag in step.fragments {
-            if query_has_untrusted(frag.query) { uses_untrusted = true }
-        }
+    let uses_untrusted = (condition is .Some(c) && query_has_untrusted(c.arena)) || (when is .Some(w) && step_untrusted(w))
+    for step in steps { if step_untrusted(step) { uses_untrusted = true } }
+    cache.units.push(TriggerUnit { line: rule.line, condition, when, steps, uses_untrusted })
+}
+
+priv fn step_untrusted(step: TriggerStep) -> bool {
+    if query_has_untrusted(step.arena) { return true }
+    if step.change is .Some(m) && query_has_untrusted(m.query) { return true }
+    if step.upsert is .Some(plan) {
+        for arm in plan.arms { if arm.effect is .Assign(_, terms, _) && query_has_untrusted(terms.arena) { return true } }
     }
-    cache.units.push(TriggerUnit { line: rule.line, condition, steps, uses_untrusted })
+    for frag in step.fragments { if query_has_untrusted(frag.query) { return true } }
+    false
+}
+
+/// Whether a WHEN has a subquery or a RAISE, so it can't be one bound expression.
+priv fn guard_reads_more(guard: str) -> bool {
+    for t in words_of(guard) {
+        if tok_is(guard, t, "SELECT") || tok_is(guard, t, "RAISE") || tok_is(guard, t, "VALUES") { return true }
+    }
+    false
 }
 
 priv fn trigger_unit(cache: TriggerCache, id: ObjectRef) -> view TriggerUnit from { cache } fails { Error } {
@@ -853,6 +919,13 @@ priv fn expand_trigger(mut p: Pager, cat: Catalog, rule: TriggerRule, mode: Opti
         let policy = trigger_mode(verb, mode, step.mode)
         if state.foreign_keys && t is .Table(ti) { validate_event(cat, ti, verb, step.targets.view_of(), true)? }
         visit_trigger(mut visits, t, verb, policy, step.mentioned.view_of(), step.targets.view_of(), false)?
+        if step.upsert is .Some(plan) {
+            for arm in plan.arms {
+                if arm.effect is .Assign(fields, _, _) {
+                    visit_trigger(mut visits, t, .Update, .Some(.Abort), arm.mentioned.view_of(), fields.view_of(), false)?
+                }
+            }
+        }
     }
 }
 
@@ -883,7 +956,7 @@ priv fn visit_programs(mut p: Pager, cat: Catalog, mut state: RuleState,
             }
         }
         if visit.target is .View {
-            if !matched { fail Error.Sql { at: 0 } }
+            if !matched { fail_view_write(mut p, view_source(state.cache.views.view_of(), target)?.shape.name)? }
             if !p.trusted_schema {
                 for vs in state.cache.views {
                     if vs.line == target {
@@ -909,12 +982,8 @@ priv fn visit_programs(mut p: Pager, cat: Catalog, mut state: RuleState,
 priv fn prepare_triggers(mut p: Pager, cat: Catalog, mut state: RuleState, prog: Program) needs { std.sys.Fs } fails { Error } {
     let .Some(objects) = cat.objects else { return }
     if objects.triggers.len() == 0 && p.trusted_schema {
-        let view_write = match prog.body {
-            .Select => false,
-            .Insert(i) => i.target is .View,
-            .Update(m) | .Delete(m) => m.target is .View,
-        }
-        if view_write { fail Error.Sql { at: 0 } }
+        let target: Option<ChangeTarget> = match prog.body { .Select => .None, .Insert(i) => .Some(i.target), .Update(m) | .Delete(m) => .Some(m.target) }
+        if target is .Some(.View(id)) { fail_view_write(mut p, view_source(state.cache.views.view_of(), id)?.shape.name)? }
         return
     }
     let visits = TriggerVisits {}

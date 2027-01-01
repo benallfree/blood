@@ -1,0 +1,197 @@
+/// Apple's systems. The app platforms, each device and simulator, share everything but their name with
+/// macOS.
+namespace compiler;
+
+priv const DARWIN_O_CREAT: i32 = 512
+priv const DARWIN_O_EXCL: i32 = 2048
+priv const DARWIN_O_CLOEXEC: i32 = 16777216
+/// Darwin's flags for creating a file that must not exist, without `O_NOFOLLOW`, whose value depends
+/// on the CPU.
+pub const DARWIN_CREATE_NEW: i32 = std.os.O_WRONLY | DARWIN_O_CREAT | DARWIN_O_EXCL | DARWIN_O_CLOEXEC
+
+pub const SYSTEM_MACOS: TargetSystem = TargetSystem {
+    os: .MacOs, env: .Darwin, obj_format: .MachO, weak_strategy: .MachOWeak,
+    blame_section: .MachOText, nonlazy_c_calls: false,
+    has_host_process: true, refuses_calls_after_trap: false, objc_runtime: true, unwind_tables: false,
+    posix_c_library: true, aligned_free: false, environ_from_main: false,
+    mmap_arenas: false,
+    starts_at_start: false, compact_traps: false, long_is_pointer_wide: true, nfds_bits: 32, off_bits: 64,
+    dso_local_data: true, small_memory: false,
+    tls_by_accessor: true, initial_exec_tls: true, export_mark: .None, runs_test_batches: true,
+    std_os: .MacOs, freestanding: false, apple_sdk: .Some(.MacOsx), macho_platform: 1, runs_on_mac: true,
+    link_os: .MacOs, links_reached_c_only: false, prunes_dead_branches: false,
+}
+pub const SYSTEM_IOS: TargetSystem = TargetSystem { os: .Ios, link_os: .Ios, apple_sdk: .Some(.IphoneOs), macho_platform: 2, runs_on_mac: false, ..SYSTEM_MACOS }
+pub const SYSTEM_IOS_SIMULATOR: TargetSystem = TargetSystem { os: .IosSimulator, link_os: .Ios, apple_sdk: .Some(.IphoneSimulator), macho_platform: 7, runs_on_mac: true, ..SYSTEM_MACOS }
+pub const SYSTEM_MAC_CATALYST: TargetSystem = TargetSystem { os: .MacCatalyst, link_os: .MacCatalyst, apple_sdk: .Some(.MacCatalyst), macho_platform: 6, runs_on_mac: true, ..SYSTEM_MACOS }
+pub const SYSTEM_TVOS: TargetSystem = TargetSystem { os: .Tvos, link_os: .Tvos, apple_sdk: .Some(.AppleTvOs), macho_platform: 3, runs_on_mac: false, ..SYSTEM_MACOS }
+pub const SYSTEM_TVOS_SIMULATOR: TargetSystem = TargetSystem { os: .TvosSimulator, link_os: .Tvos, apple_sdk: .Some(.AppleTvSimulator), macho_platform: 8, runs_on_mac: true, ..SYSTEM_MACOS }
+pub const SYSTEM_VISIONOS: TargetSystem = TargetSystem { os: .VisionOs, link_os: .VisionOs, apple_sdk: .Some(.Xros), macho_platform: 11, runs_on_mac: false, ..SYSTEM_MACOS }
+pub const SYSTEM_VISIONOS_SIMULATOR: TargetSystem = TargetSystem { os: .VisionOsSimulator, link_os: .VisionOs, apple_sdk: .Some(.XrSimulator), macho_platform: 12, runs_on_mac: true, ..SYSTEM_MACOS }
+pub const SYSTEM_WATCHOS: TargetSystem = TargetSystem { os: .WatchOs, link_os: .WatchOs, apple_sdk: .Some(.WatchOs), macho_platform: 4, runs_on_mac: false, ..SYSTEM_MACOS }
+pub const SYSTEM_WATCHOS_SIMULATOR: TargetSystem = TargetSystem { os: .WatchOsSimulator, link_os: .WatchOs, apple_sdk: .Some(.WatchSimulator), macho_platform: 9, runs_on_mac: true, ..SYSTEM_MACOS }
+
+priv const DECL_OS_SYNC_WAKE_ALL_LINE: str = base_c_decl_line("os_sync_wake_by_address_all", PtrWidth.B64)
+
+priv fn apple_futex_wake_all(mut out: str) {
+    out.push(DECL_OS_SYNC_WAKE_ALL_LINE)
+    out.push("\ndefine internal void @__blood_futex_wake_all(i64 %a) cold noinline #0 {\n")
+    out.push("entry:\n  %p = inttoptr i64 %a to ptr\n")
+    out.push("  %r = call i32 @os_sync_wake_by_address_all(ptr %p, i64 4, i32 0)\n")
+    out.push("  ret void\n}\n\n")
+}
+
+/// Darwin's own symbols (XNU/libSystem and Objective-C runtime). The emitter stubs each of
+/// these on non-Darwin targets so a declaration reached only behind a Darwin target guard links.
+pub fn is_darwin_only(symbol: str) -> bool {
+    symbol == "kqueue" || symbol == "kevent64" || symbol == "__getdirentries64" || symbol == "_NSGetExecutablePath" || symbol == "_NSGetEnviron" || symbol == "clock_gettime_nsec_np" || symbol == "mach_msg" || symbol == "pthread_main_np" || symbol == "issetugid"
+        || is_objc_msg_send_symbol(symbol)
+        || symbol == "objc_autoreleasePoolPush" || symbol == "objc_autoreleasePoolPop" || symbol == "objc_getClass" || symbol == "objc_retain" || symbol == "objc_release"
+        || symbol == "objc_allocateClassPair" || symbol == "objc_registerClassPair" || symbol == "objc_disposeClassPair" || symbol == "objc_getProtocol"
+        || symbol == "sel_registerName" || symbol == "sel_getName"
+        || symbol == "class_addMethod" || symbol == "class_addProtocol" || symbol == "class_getInstanceMethod" || symbol == "class_getClassMethod" || symbol == "class_conformsToProtocol" || symbol == "class_respondsToSelector" || symbol == "class_getName" || symbol == "class_copyProtocolList"
+        || symbol == "class_addIvar" || symbol == "class_getInstanceVariable" || symbol == "class_getInstanceSize" || symbol == "object_getClass" || symbol == "ivar_getOffset"
+        || symbol == "protocol_copyMethodDescriptionList" || symbol == "protocol_getName"
+        || symbol == "_Block_copy" || symbol == "_Block_release"
+        || symbol == "_NSConcreteStackBlock"
+        || symbol == "objc_exception_throw" || is_objc_try_symbol(symbol)
+}
+
+/// libSystem's x86-64 half has `stat` functions for 32-bit inodes under the plain names. arm64 has
+/// only the 64-bit ones, unsuffixed.
+priv fn macos_x64_c_symbol_alias(symbol: str) -> Option<str> {
+    match symbol {
+        "stat" => .Some("stat$$INODE64")
+        "lstat" => .Some("lstat$$INODE64")
+        "fstat" => .Some("fstat$$INODE64")
+        "fstatat" => .Some("fstatat$$INODE64")
+        _ => .None
+    }
+}
+
+priv fn apple_errno_function() -> str { "__error" }
+
+priv fn apple_runtime_c_functions(mut out: str, mut decls: Vec<EmitRow>, target: LlvmTarget) {
+    push_posix_runtime_c_functions(mut decls, target)
+    push_c_decls(mut decls, ["_NSGetEnviron", "mmap"], target)
+    decls.push(external_global_row("@__dso_handle", "@__dso_handle = external hidden constant i8"))
+}
+
+/// A library can't reach `environ` itself, so libSystem has a function for it.
+priv fn apple_environ_cell(mut out: str, mut arms: str) -> str {
+    arms.push("  %env_cell = call ptr @_NSGetEnviron()\n")
+    "%env_cell"
+}
+
+priv fn apple_park(mut out: str, mut fe: FnEmitter, on: ParkCall) {
+    let n = fresh_tmp(mut fe)
+    match on.op {
+        .Wait => {
+            push_c_decls(mut fe.traps.sites, ["os_sync_wait_on_address"], on.target)
+            emit_ir1(mut out, fe, "  %pkp_~n = inttoptr i64 ~0 to ptr\n", n, on.addr)
+            emit_ir1(mut out, fe, "  %pke_~n = zext i32 ~0 to i64\n", n, on.expected)
+            emit_ir0(mut out, fe, "  %pkr_~n = call i32 @os_sync_wait_on_address(ptr %pkp_~n, i64 %pke_~n, i64 4, i32 0)\n", n)
+        }
+        .WakeOne => {
+            push_c_decls(mut fe.traps.sites, ["os_sync_wake_by_address_any"], on.target)
+            emit_ir1(mut out, fe, "  %pkp_~n = inttoptr i64 ~0 to ptr\n", n, on.addr)
+            emit_ir0(mut out, fe, "  %pkr_~n = call i32 @os_sync_wake_by_address_any(ptr %pkp_~n, i64 4, i32 0)\n", n)
+        }
+        .WakeAll => {
+            push_c_decls(mut fe.traps.sites, ["os_sync_wake_by_address_all"], on.target)
+            emit_ir1(mut out, fe, "  %pkp_~n = inttoptr i64 ~0 to ptr\n", n, on.addr)
+            emit_ir0(mut out, fe, "  %pkr_~n = call i32 @os_sync_wake_by_address_all(ptr %pkp_~n, i64 4, i32 0)\n", n)
+        }
+    }
+}
+
+/// There is no key to share here, only a thread-local mark that this thread already registered.
+priv fn apple_thread_exit_globals(mut out: str, link: str, target: LlvmTarget) {
+    out.push("@__blood_arena_attached = internal thread_local global i8 0, align 1\n")
+    ensure_rt_decl(mut out, "@_tlv_atexit", "declare void @_tlv_atexit(ptr, ptr) nounwind")
+    ensure_rt_decl(mut out, "@pthread_main_np", "declare i32 @pthread_main_np() nounwind")
+}
+
+/// Darwin frees an image's thread-locals from a `pthread` key of its own, created before ours, so a
+/// key destructor here would find a fresh zeroed block. `_tlv_atexit`, which C++ `thread_local`
+/// destructors use, runs first. It appends on every call, so `@__blood_arena_attached` keeps it to
+/// one registration. It also runs inside `exit()`, before `atexit` handlers that may still call in,
+/// so the main thread, whose memory the process gives back anyway, is marked but never registered.
+priv fn apple_thread_exit_attach(mut out: str, link: str) {
+    out.push("define ${link}void @__blood_arena_thread_attach() noinline #0 {\nentry:\n  %ap = call ptr @llvm.threadlocal.address.p0(ptr @__blood_arena_attached)\n  %a = load i8, ptr %ap, align 1\n  %has = icmp ne i8 %a, 0\n  br i1 %has, label %done, label %mark\n")
+    out.push("mark:\n  store i8 1, ptr %ap, align 1\n  %mn = call i32 @pthread_main_np()\n  %main = icmp ne i32 %mn, 0\n  br i1 %main, label %done, label %bind\n")
+    out.push("bind:\n  call void @_tlv_atexit(ptr @__blood_arena_thread_dtor, ptr null)\n  br label %done\ndone:\n  ret void\n}\n\n")
+}
+
+/// Clears the mark, so `buf_flush` can't register the thread again while a later exit hook that calls
+/// back into Blood does.
+priv fn apple_thread_exit_after_flush(mut out: str) {
+    out.push("  %ap = call ptr @llvm.threadlocal.address.p0(ptr @__blood_arena_attached)\n  store i8 0, ptr %ap, align 1\n")
+}
+
+priv fn apple_crash_declare(mut out: str, target: LlvmTarget, library: bool) {
+    if library { return }
+    out.push(CRASH_DECL_MUNMAP_LINE)
+    ensure_rt_decl(mut out, "@issetugid", "declare i32 @issetugid() nounwind")
+}
+
+priv fn apple_is_secure(mut out: str) {
+    out.push("  %privileged = call i32 @issetugid()\n  %secure = icmp ne i32 %privileged, 0\n")
+}
+
+priv fn apple_crash_runtime(mut out: str, on: CrashInput) {
+    push_posix_crash_runtime(mut out, on, PosixCrash { thread_key_bits: 64, reads_macho: true, declare: apple_crash_declare, is_secure: apple_is_secure })
+}
+
+fn apple_native_park(mut c: NativeCode, b: NativeBody, op: ParkOp, addr: u32, expected: Option<u32>) -> Result<(), NativeGap> {
+    try apple_park_call(mut c, b, op, addr, expected)
+}
+priv fn apple_park_call(mut c: NativeCode, b: NativeBody, op: ParkOp, addr: u32, expected: Option<u32>) fails { NativeGap } {
+    if op is .Wait {
+        let exp = expected ?? fail NativeGap.Inst(.MissingWaitValue)
+        // The address goes through `Tmp`, so that setting `A0` can't overwrite the expected value.
+        c.get(b, .Tmp, addr)?
+        c.get(b, .A1, exp)?
+        c.mov(.A0, .Tmp)
+        c.mask(.A1, 0xffff_ffff)
+        c.imm(.A2, 4)
+        c.imm(.A3, 0)
+        c.call_c(b, "os_sync_wait_on_address")
+        return
+    }
+    c.get(b, .A0, addr)?
+    c.imm(.A1, 4)
+    c.imm(.A2, 0)
+    c.call_c(b, if op is .WakeAll { "os_sync_wake_by_address_all" } else { "os_sync_wake_by_address_any" })
+}
+
+/// The hooks of Apple's systems on arm64.
+pub fn apple_hooks() -> TargetHooks {
+    TargetHooks {
+        main_start: .None, entry_c_functions: no_c_functions, start_function: no_start_function,
+        arena_setup: posix_arena_setup, test_done: posix_test_done_hooks(), err_write: posix_err_write,
+        stdout_to_stderr: posix_stdout_to_stderr, cell_alloc: posix_cell_alloc,
+        compiler_builtins: .None, weak_c_library: .None,
+        lacks_c_function: is_linux_only, c_symbol_alias: same_c_symbol, errno_function: apple_errno_function,
+        runtime_c_functions: apple_runtime_c_functions, environ_cell: apple_environ_cell, park: .Some(apple_park),
+        thread_exit: .Some(ThreadExitHooks {
+            globals: apple_thread_exit_globals, attach: apple_thread_exit_attach, after_flush: apple_thread_exit_after_flush,
+        }),
+        arm_feature: no_arm_feature, cpu: apple_arm64_cpu_hooks(), futex_wake_all: apple_futex_wake_all,
+        freestanding_runtime: .None, crash_runtime: apple_crash_runtime, chip_startup: .None, machine: .None,
+    }
+}
+
+pub fn macos_x64_hooks() -> TargetHooks {
+    let cpu = x64_cpu_hooks()
+    // macOS turns AVX-512 on at first use, so a program that asks the CPU earlier gets a wrong answer.
+    cpu.features = no_cpu_features()
+    TargetHooks { c_symbol_alias: macos_x64_c_symbol_alias, cpu, ..apple_hooks() }
+}
+
+priv fn apple_arm64_cpu_hooks() -> CpuHooks {
+    CpuHooks {
+        sha1: arm64_sha1_always, flags: CpuFlagHooks { level: apple_arm64_level_for_flags, ..arm64_cpu_flags() },
+        ..arm64_cpu_hooks()
+    }
+}

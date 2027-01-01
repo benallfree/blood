@@ -1,0 +1,7 @@
+/// Alternates the two LEDs of a RAK4631 on a WisBlock base board.
+Package {
+    name: "blinky"
+    entry: "blinky.main"
+    deps: [Dep { name: "nrf52840" }, Dep { name: "rak4631" }]
+    ffi: Ffi {}
+}

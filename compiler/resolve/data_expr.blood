@@ -73,6 +73,31 @@ pub fn data_list(
     }
 }
 
+/// Decode a decimal or `0x` number of at most 32 bits, with `_` allowed between digits.
+pub fn data_u32(tree: blood.Surface, id: blood.SurfaceExprId) -> u32 fails { DataError } {
+    let e = tree.exprs[id.index()]
+    let wrong = DataError.WrongShape { at: e.span, want: "a 32-bit number" }
+    let .Lit { spelling } = e.kind else { fail wrong }
+    let hex = spelling.starts_with("0x")
+    let base: u64 = if hex { 16 } else { 10 }
+    let start: u64 = if hex { 2 } else { 0 }
+    let value: u64 = 0
+    let digits: u64 = 0
+    for i in start..spelling.len() {
+        let c = spelling.byte(i)
+        if c == '_' && digits > 0 { continue }
+        let digit: u64 = if c >= '0' && c <= '9' { (c - '0').to_u64() }
+            else if hex && c >= 'a' && c <= 'f' { (c - 'a').to_u64() + 10 }
+            else if hex && c >= 'A' && c <= 'F' { (c - 'A').to_u64() + 10 }
+            else { fail wrong }
+        value = value * base + digit
+        digits += 1
+        if value > std.u32.MAX.to_u64() { fail wrong }
+    }
+    if digits == 0 { fail wrong }
+    value.to_u32()
+}
+
 /// Decode a `true` or `false` boolean literal.
 pub fn data_bool(
     tree: blood.Surface,

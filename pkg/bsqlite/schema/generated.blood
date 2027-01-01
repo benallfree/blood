@@ -46,7 +46,7 @@ priv fn schema_text_arg_ok(q: Query, arg: ExprId, timestring: bool) -> bool {
 priv fn schema_call_allowed(q: Query, c: Call) -> bool {
     match c.func {
         .Core(f) => match f {
-            .Random | .RandomBlob | .SqliteVersion | .Changes | .TotalChanges | .LastInsertRowid | .FtsMatch | .FtsCheck | .Bm25 | .FtsBm25 => false,
+            .Random | .RandomBlob | .Raise | .SqliteVersion | .Changes | .TotalChanges | .LastInsertRowid | .FtsMatch | .FtsCheck | .Bm25 | .FtsBm25 | .Highlight | .FtsHighlight | .Snippet | .FtsSnippet | .FtsRows | .FtsRowIn => false,
             _ => true,
         },
         .Date(f) => {
@@ -105,20 +105,20 @@ priv fn bind_schema_expr_ref(mut q: Query, t: TableRef, name: str, generated: bo
 
 priv fn bind_schema_expr(t: Table, text: str) -> Query fails { Error } {
     if schema_has_dot(text) is .Some(at) { fail Error.Sql { at } }
-    let q0 = parse_schema_expr(text)?
+    let q0 = parse_schema_expr(schema_words(text, t.cols.view_of()))?
     bind_schema_expr_ref(mut q0, writable_ref(t), t.name, true)?
     q0
 }
 
 priv fn bind_partial_expr(t: Table, text: str) -> Query fails { Error } {
-    let q0 = parse_schema_expr(text)?
+    let q0 = parse_schema_expr(schema_words(text, t.cols.view_of()))?
     bind_schema_expr_ref(mut q0, writable_ref(t), t.name, false)?
     q0
 }
 
 priv fn bind_generated_text(t: TableRef, text: str) -> Query fails { Error } {
     if schema_has_dot(text) is .Some(at) { fail Error.Sql { at } }
-    let q0 = parse_schema_expr(text)?
+    let q0 = parse_schema_expr(schema_words(text, t.cols))?
     bind_schema_expr_ref(mut q0, t, "", true)?
     q0
 }
@@ -144,7 +144,7 @@ priv fn bind_default_expr_with(text: str, syntax: SyntaxUse) -> Query fails { Er
                 fail Error.Sql { at: 0 }
             }
             .Call(c) => {
-                if c.func is .Core(.FtsMatch | .FtsCheck | .Bm25 | .FtsBm25) { fail .Sql { at: 0 } }
+                if c.func is .Core(.FtsMatch | .FtsCheck | .Bm25 | .FtsBm25 | .Highlight | .FtsHighlight | .Snippet | .FtsSnippet | .FtsRows | .FtsRowIn) { fail .Sql { at: 0 } }
             }
             _ => (),
         }
@@ -371,7 +371,7 @@ priv fn view_trust_gated(check: TrustCheck, view_depth: u64) -> bool {
 /// (currently FTS5 `bm25()` and `MATCH`, matching SQLite's `flags = 0`).
 priv fn exprs_have_untrusted(exprs: [ExprNode]) -> bool {
     for node in exprs {
-        if node.kind is .Call(c) && c.func is .Core(.Bm25 | .FtsBm25 | .FtsMatch) { return true }
+        if node.kind is .Call(c) && c.func is .Core(.Bm25 | .FtsBm25 | .Highlight | .FtsHighlight | .Snippet | .FtsSnippet | .FtsMatch) { return true }
     }
     false
 }

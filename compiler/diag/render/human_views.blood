@@ -405,7 +405,7 @@ priv fn append_build_stage_bar(mut out: Vec<StyledLine>, stages: Vec<BuildStageR
 priv fn render_help_all_doc(version: str, groups: Vec<HelpGroupDoc>, global_flags: Vec<str>, w: u64) -> Vec<StyledLine> {
     let out: Vec<StyledLine> = []
     let title = StyledLine.empty()
-    title.push("blood", Style.bold_of(.Txt))
+    title.push("plasma", Style.bold_of(.Txt))
     title.push(" ${clean_inline(version)}", Style.of(.Mut))
     let tag = StyledLine.empty()
     tag.push("all commands", Style.of(.Mut))
@@ -456,7 +456,7 @@ priv fn render_verb_help_doc(
     let clean_verb = clean_inline(verb)
     let clean_blurb = clean_inline(blurb)
     let title = StyledLine.empty()
-    title.push("blood", Style.of(.Mut))
+    title.push("plasma", Style.of(.Mut))
     title.push(" $clean_verb", Style.bold_of(.Txt))
     let blurb_inline = clean_blurb.len() > 0 && line_cells(title) + 2 + str_cells(clean_blurb) <= w
     let right = StyledLine.empty()
@@ -476,7 +476,7 @@ priv fn render_verb_help_doc(
     usage_pfx.push_plain("  ")
     usage_pfx.push(right_pad("usage", 10), Style.of(.Fnt))
     let usage_body = StyledLine.empty()
-    usage_body.push("blood", Style.of(.Mut))
+    usage_body.push("plasma", Style.of(.Mut))
     usage_body.push(" $clean_verb", Style.bold_of(.Txt))
     if args_help.len() > 0 {
         usage_body.push(" ${clean_inline(args_help)}", Style.of(.Mut))
@@ -550,7 +550,7 @@ priv struct VersionSpec {
 priv fn render_version_doc(spec: VersionSpec, w: u64) -> Vec<StyledLine> {
     let out: Vec<StyledLine> = []
     let title = StyledLine.empty()
-    title.push("blood", Style.bold_of(.Txt))
+    title.push("plasma", Style.bold_of(.Txt))
     title.push(" ${clean_inline(spec.version)}", Style.of(.Mut))
     out.push(crop_line(title, w))
     out.push(scalpel_mark_rule(w))

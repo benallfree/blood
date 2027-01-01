@@ -1,0 +1,89 @@
+/// The cores of Arm's Cortex-M family that Blood has, for microcontrollers with no operating system.
+///
+/// A chip or a package names its core, and each core has a file of its own beside this one. The code
+/// that starts a program and the helpers LLVM calls are in `compiler/llvm/runtime/cortex_m.blood`.
+/// They are the same for every core, apart from what a [[CortexMCode]] says.
+namespace compiler;
+
+/// What is different about the machine code of one core.
+pub struct CortexMCode {
+    /// Assembly for the reset handler. It masks interrupts, prepares the core and goes to
+    /// `__blood_start`.
+    pub reset: str
+    /// Assembly that masks interrupts, then restarts the chip when `__blood_trap_reset` isn't 0, and
+    /// otherwise sleeps for good.
+    pub halt: str
+    /// Assembly that returns the address of the thread-local block in `r0` and changes no other
+    /// register.
+    pub thread_pointer: str
+    /// Whether the core has instructions for `f32`.
+    pub floats: bool
+    /// Whether one instruction can read or write a word at any address.
+    pub unaligned_words: bool
+    /// The sizes in bytes of the values that LLVM calls functions to use atomically.
+    pub atomic_calls: Vec<u64>
+    /// Adds the helpers that only this core needs.
+    pub push_helpers: fn(mut str) -> ()
+}
+
+/// How a package and a triple name a core.
+pub struct ChipCoreName {
+    pub core: ChipCore
+    /// The word a package writes for `cpu`.
+    pub word: str
+    /// The first and last parts of the triple.
+    pub arch: str
+    pub env: str
+    /// The most interrupts a chip with this core can have. The start-up code places the vector table
+    /// for up to 112.
+    pub max_interrupts: u32
+}
+
+/// The core that a package calls `word`.
+pub fn compiler.chip_core_named(word: str) -> Option<ChipCore> {
+    for row in CHIP_CORES { if row.word == word { return .Some(row.core) } }
+    .None
+}
+
+/// The triple of a chip called `name` that has this core.
+pub fn ChipCore.triple(core: ChipCore, name: str) -> str {
+    let named = core.name()
+    "${named.arch}-$name-none-${named.env}"
+}
+
+/// A target for `chip`, a microcontroller with no operating system.
+pub fn chip_target(target: LlvmTarget, move name: str, move triple: str, chip: TargetChip) -> TargetDefinition {
+    TargetDefinition { target, name: .Some(name), triple, chip: .Some(chip), ..chip.core.definition() }
+}
+
+/// What a target has whichever core it uses.
+pub fn cortex_m_core(target: LlvmTarget, move triple: str, cpu: TargetCpu, move cpu_flag: str) -> TargetDefinition {
+    TargetDefinition {
+        target, name: .None, triple, cpu,
+        system: SYSTEM_BARE_METAL,
+        chip: .None,
+        c_abi: .Aapcs32, c_narrow_int_ext: .SignZeroExt, c_bool_ext: .ZeroExt,
+        c_callers_extend: true, stack_probe_attrs: "",
+        c_ignores_record_align: false, c_packs_stack_args: false, trap_sites_point_to_owner: false,
+        clang_triple: .None, std_archive: false,
+        variadic_floats_in_gprs: false, objc_stret: false,
+        data_layout: "e-m:e-p:32:32-Fi8-i64:64-v128:64:128-a:0:32-n32-S64",
+        cpu_flag: .Some(cpu_flag),
+        crash_layout: .None,
+        setjmp: SETJMP_UNIX,
+        create_new_open_flags: .None,
+    }
+}
+
+priv fn cortex_m_freestanding_runtime(rt: RtInput) -> Result<str, BodyGap> { try cortex_m_rt_ir(rt) }
+
+/// The hooks of a target with one of these cores, whose chip needs `chip_startup` after a reset.
+pub fn cortex_m_hooks(chip_startup: Option<fn() -> ChipStartup>) -> TargetHooks {
+    TargetHooks {
+        freestanding_runtime: .Some(cortex_m_freestanding_runtime), chip_startup, cpu: cortex_m_cpu_hooks(), ..single_thread_hooks()
+    }
+}
+
+priv fn cortex_m_cpu_hooks() -> CpuHooks {
+    CpuHooks { flags: CpuFlagHooks { named_cpu: arm_named_cpu, ..plain_cpu_flags() }, ..software_cpu_hooks() }
+}

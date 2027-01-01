@@ -96,7 +96,7 @@ fn build_product_link(
     )
     let pre_digest: Option<blood.Hash> = if probe.proof is .Some(native) { .Some(native.input_digest) } else { .None }
     let stage_apple_dsym = plan.debug_symbols
-        && plan.target.is_apple()
+        && plan.target.toolchain().dsym
         && blood.drive_core.link_is_image(plan.kind)
         && std.os.target() is .MacOs
         && plan.state_abi is .None
@@ -361,15 +361,15 @@ fn build_product_dev_x64_recipe(base: blood_core.ContentDigest, linker_id: str, 
     blood_core.digest("b2.drive.artifact-dev-x64-recipe.v2", bytes)
 }
 
-priv fn build_product_expected_dev_provider_dir(x64: bool, dir: str, frozen: bool, checkout_root: Option<str> = .None) -> str needs { std.os.Libc } {
+priv fn build_product_expected_dev_provider_dir(images: blood.emit.DevImages, dir: str, frozen: bool, checkout_root: Option<str> = .None) -> str needs { std.os.Libc } {
     let host_cache = qv2_host_obj_cache_dir(frozen, false, checkout_root)
     let access = qv2_host_cache_access(frozen)
-    blood.emit.dev_provider_cache_dir(x64, dir, host_cache, access)
+    blood.emit.dev_provider_cache_dir(images, dir, host_cache, access)
 }
 
-fn build_product_dev_provider_matches(saved_dir: str, want_raw: str, x64: bool) -> bool needs { std.os.Libc } {
+fn build_product_dev_provider_matches(saved_dir: str, want_raw: str, loads_units: bool) -> bool needs { std.os.Libc } {
     let want = provide { std.sys.SystemFs } { (try std.sys.Fs.resolve(want_raw)).ok() } ?? return false
-    if x64 { saved_dir == want } else { blood.drive_core.path_parent_dir(saved_dir) == want }
+    if loads_units { saved_dir == want } else { blood.drive_core.path_parent_dir(saved_dir) == want }
 }
 
 /// Capture the effective recipe, dev-x64 linker identity (when applicable), native-input proof,
@@ -382,13 +382,13 @@ fn build_product_probe_dev(spec: blood.emit.NativeLinkSpec, target: str, dir: st
 priv fn build_product_probe_dev_with_cache(spec: blood.emit.NativeLinkSpec, target: str, dir: str, frozen: bool, host_cache: Option<str>, mut disk: blood.drive_core.Disk) -> Option<DevNativePreProof> needs { std.os.Libc } {
     let parsed_t = (try blood.drive_core.Target.parse_or_host(target)).ok() ?? return .None
     let cc_path = blood.drive_core.cc_program_for(parsed_t)
-    let x64 = compiler.target_from_triple(target) is .Some(.X86_64Linux)
-    let provider_tool = blood.emit.dev_capture_provider_tool(x64, cc_path, target) ?? return .None
+    let images = blood.emit.dev_images_for(target) ?? return .None
+    let provider_tool = blood.emit.dev_capture_provider_tool(images.pins_linker, cc_path, target) ?? return .None
     let info = (try blood.emit.emit_cc_digest_for(cc_path, target, .Dev, .Executable)).ok() ?? return .None
     let cc = blood.emit.cc_identity_from_digest(info)
     let base_probe = build_product_resolve(spec, .Dev, .Executable, target, dir, cc_path, cc, mut disk)
     let native = base_probe.proof ?? return .None
-    let recipe = if x64 {
+    let recipe = if images.pins_linker {
         let dev_links = blood.emit.dev_x64_provider_link_args(spec)
         let dev_linker = blood.emit.dev_x64_effective_linker_id(cc_path, dev_links) ?? return .None
         let dev_compiler = blood.emit.dev_x64_effective_compiler_id(cc_path, cc) ?? return .None
@@ -396,14 +396,14 @@ priv fn build_product_probe_dev_with_cache(spec: blood.emit.NativeLinkSpec, targ
     } else {
         base_probe.recipe
     }
-    let provider_cc = if !x64 && cc.backend is blood.emit.CcBackend.LibLlvm {
+    let provider_cc = if !images.pins_linker && cc.backend is blood.emit.CcBackend.LibLlvm {
         (try blood.emit.dev_provider_cc(cc_path, target)).ok() ?? return .None
     } else {
         cc
     }
-    let after_tool = blood.emit.dev_capture_provider_tool(x64, cc_path, target) ?? return .None
+    let after_tool = blood.emit.dev_capture_provider_tool(images.pins_linker, cc_path, target) ?? return .None
     if after_tool != provider_tool { return .None }
-    let provider_dir = blood.emit.dev_provider_cache_dir(x64, dir, host_cache, qv2_host_cache_access(frozen))
+    let provider_dir = blood.emit.dev_provider_cache_dir(images, dir, host_cache, qv2_host_cache_access(frozen))
     .Some(DevNativePreProof { recipe, native: native.input_digest, cc_path, provider_dir, provider_tool, provider_cc })
 }
 
@@ -428,10 +428,10 @@ fn build_product_install_dev_image(mut product: BuildProduct, root: V2Root, publ
     let dev_dynamic: bool = false
     let dev_dynamic_companion: Option<blood.emit.OutputFileStamp> = .None
     let dev_units_manifest: str = ""
-    let is_x64: bool = false
+    let loads_units: bool = false
     match published.image {
         .X64(ximg) => {
-            is_x64 = true
+            loads_units = true
             if ximg.provider == blood.dev_x64.standalone_provider() {
                 if published.dynamic_layer1 { return }
                 dev_standalone = true
@@ -492,7 +492,8 @@ fn build_product_install_dev_image(mut product: BuildProduct, root: V2Root, publ
                 dev_dynamic_companion = .Some(inst_stamp)
                 if published.dynamic_layer1_private {
                     if (try blood.dev_x64.check_private_dir(ximg.root)) is .Err { return }
-                    let want_raw = build_product_expected_dev_provider_dir(true, dir, false, checkout_root)
+                    let .Some(images) = blood.emit.dev_images_for(target) else { return }
+                    let want_raw = build_product_expected_dev_provider_dir(images, dir, false, checkout_root)
                     if !build_product_dev_provider_matches(ximg.root, want_raw, true) { return }
                     dev_private_dir = ximg.root.clone()
                 }
@@ -560,7 +561,7 @@ fn build_product_install_dev_image(mut product: BuildProduct, root: V2Root, publ
     if after.cc_path != before.cc_path || after.recipe != before.recipe || !after.native.eq(before.native) || after.provider_dir != before.provider_dir || after.provider_tool != before.provider_tool || after.provider_cc != before.provider_cc {
         return
     }
-    if !build_product_dev_provider_matches(dev_private_dir, after.provider_dir, is_x64) { return }
+    if !build_product_dev_provider_matches(dev_private_dir, after.provider_dir, loads_units) { return }
     product.installed = .Some(BuildInstalled {
         name: root.name.clone(), path: root.path.clone(),
         recipe: after.recipe, native: after.native, output, reached: [], fast: .None,

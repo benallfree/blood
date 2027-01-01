@@ -1,0 +1,547 @@
+/// What a target does at the points where the compiler asks it, as functions.
+///
+/// A constant can't hold a function, so these are apart from [[TargetDefinition]]. Each hook writes
+/// or returns LLVM IR text for the caller to
+/// place, or returns data the compiler turns into code.
+namespace compiler;
+
+/// One change to a register, made once after reset.
+@derive(std.Eq, bind.Pack, Copy)
+pub enum RegisterChange {
+    /// Store `value`.
+    Set { to: u32, value: u32 }
+    /// Turn on `bits` and leave the others alone.
+    SetBits { to: u32, bits: u32 }
+    /// Store the `mask` bits of the word at `from`, moved right by `shift`.
+    Copy { to: u32, from: u32, mask: u32, shift: u32 }
+    /// Copy `count` words in ascending order.
+    CopyWords { to: u32, from: u32, count: u32 }
+    /// If any of `bits` is set, clear every other flag of a register whose flags clear on a 1.
+    KeepOnly { to: u32, bits: u32 }
+}
+
+/// `change`, on silicon revisions `from..=to`.
+@derive(std.Eq, bind.Pack, Copy)
+pub struct StartupWrite {
+    pub change: RegisterChange
+    pub from: u32 = 0
+    pub to: u32 = 0xFFFF_FFFF
+}
+
+/// Where a chip whose factory registers were left blank has its revision instead: `mask` of the word
+/// at `at`, moved right by `shift`, when the word at `when_blank` has every bit set.
+@derive(std.Eq, bind.Pack, Copy)
+pub struct BlankRevision {
+    pub when_blank: u32
+    pub at: u32
+    pub shift: u32
+    pub mask: u32
+}
+
+/// The address of the word with a chip's silicon revision.
+@derive(std.Eq, bind.Pack, Copy)
+pub struct ChipRevision {
+    pub at: u32
+    pub blank: Option<BlankRevision>
+}
+
+/// What a chip needs after reset, in order.
+@derive(std.Eq, bind.Pack)
+pub struct ChipStartup {
+    pub revision: ChipRevision
+    pub writes: Vec<StartupWrite>
+}
+
+/// A chip that a package describes. It goes to the two places that depend on the chip, the runtime
+/// and the link, because a [[TargetSpec]] can only name the chips built into the compiler.
+@derive(std.Eq, bind.Pack)
+pub struct ChipDescription {
+    pub chip: TargetChip
+    pub startup: Option<ChipStartup>
+    /// The memory a board leaves to the program, or `None` for all of the chip's.
+    pub program: Option<ProgramMemory> = .None
+}
+
+/// `bytes` of memory from the address `origin`.
+@derive(std.Eq, bind.Pack, Copy)
+pub struct MemoryRange { pub origin: u32, pub bytes: u32 }
+
+/// The flash and RAM a program may use on a board, beside a bootloader for example.
+@derive(std.Eq, bind.Pack, Copy)
+pub struct ProgramMemory { pub flash: MemoryRange, pub ram: MemoryRange }
+
+/// The memory the program has: what the board leaves it, or all of the chip's.
+pub fn ChipDescription.program_memory(d: ChipDescription) -> ProgramMemory {
+    d.program ?? ProgramMemory {
+        flash: MemoryRange { origin: d.chip.flash_origin, bytes: d.chip.flash_bytes },
+        ram: MemoryRange { origin: d.chip.ram_origin, bytes: d.chip.ram_bytes },
+    }
+}
+
+/// The chip of `spec` when it is one of the compiler's own microcontrollers.
+pub fn compiler.built_in_chip(spec: TargetSpec) -> Option<ChipDescription> {
+    let .Some(chip) = spec.definition().chip else { return .None }
+    .Some(ChipDescription { chip, startup: match spec.hooks().chip_startup { .Some(startup) => .Some(startup()), .None => .None } })
+}
+
+/// What [[TargetHooks.crash_runtime]] writes for.
+pub struct CrashInput {
+    /// The linkage of the functions, such as `hidden `, or `""`.
+    pub link: str
+    pub target: LlvmTarget
+    /// Whether the image is a library, whose host handles crashes.
+    pub library: bool
+    pub mode: RtMode
+    pub image: CrashImage
+}
+
+/// One operation on a word that threads wait on.
+pub struct ParkCall {
+    pub op: ParkOp
+    /// The register with the word's address, an `i64`.
+    pub addr: str
+    /// The register with the `i32` a waiting thread expects there, or `""` for a wake.
+    pub expected: str
+    pub target: LlvmTarget
+}
+
+/// How a system runs Blood's cleanup when a thread ends. Each function gets the linkage of what it
+/// writes, such as `hidden `.
+@derive(Copy)
+pub struct ThreadExitHooks {
+    /// Writes the globals and C declarations the registration needs.
+    pub globals: fn(mut str, str, LlvmTarget) -> ()
+    /// Writes `@__blood_arena_thread_attach()`, which registers the calling thread once.
+    pub attach: fn(mut str, str) -> ()
+    /// Writes what `@__blood_arena_thread_dtor` does last.
+    pub after_flush: fn(mut str) -> ()
+}
+
+/// What the system needs at the start of `main`, before the program's own code.
+@derive(Copy)
+pub struct MainStart {
+    /// The size and alignment of the stack slot `slots` reserves.
+    pub slot_bytes: u64
+    pub slots: fn(mut str) -> ()
+    /// Writes the calls that set up the process.
+    pub begin: fn(mut str) -> ()
+}
+
+/// How a test image reports in a file, which the runner names in the environment, that a test ended
+/// or was skipped.
+pub struct TestDoneHooks {
+    /// Declares the C functions the others call.
+    pub c_functions: fn(mut Vec<EmitRow>, LlvmTarget) -> ()
+    /// Writes the globals `capture` and `write` use besides the file's path.
+    pub globals: fn(mut str) -> ()
+    /// Reads the path at the start of `main` and takes it out of the environment. It gets the
+    /// alignment of a pointer.
+    pub capture: fn(mut str, u64) -> ()
+    /// Writes the stack slots of `write`.
+    pub slots: fn(mut str) -> ()
+    /// Writes the block `td_chk`, which creates the file and stores the record.
+    pub write: fn(mut str, LlvmTarget) -> ()
+}
+
+/// A CPU's own version of an operation that can also run in software.
+pub struct CpuRoutine {
+    /// The function that does the work.
+    pub function: str
+    /// Whether `function` first asks the CPU for the instructions, and returns whether it did the
+    /// work. SHA-256, CRC-32 and carry-less multiply functions that ask run the software version
+    /// themselves, so they have `false` here.
+    pub asks_cpu: bool
+    /// Adds the declarations that `function` shares with other operations.
+    pub declare: fn(CpuBuild, mut Vec<EmitRow>) -> ()
+    /// Adds the functions it calls that `declare` leaves out.
+    pub define: fn(CpuBuild, mut TrapSiteTable) -> ()
+}
+
+/// The two functions for AES-GCM's authentication tag.
+pub struct GhashRoutine {
+    /// Takes the hash key.
+    pub key: CpuRoutine
+    /// The function that takes the key's first 16 powers, computed before.
+    pub powers: str
+}
+
+/// How code multiplies two 64-bit numbers without carries.
+pub enum ClmulInstructions {
+    /// Every CPU the build allows has the instruction. `write` gets the operands and the result.
+    InPlace { write: fn(mut str, mut FnEmitter, str, str, str) -> () }
+    Call { routine: CpuRoutine, copies: Option<ClmulCopies> }
+}
+
+/// For a loop that multiplies: the compiler makes a copy of the function that has the instruction and
+/// a copy in software, and asks the CPU once which to run.
+pub struct ClmulCopies {
+    /// Ends the name of the copy that has the instruction.
+    pub suffix: str
+    /// The LLVM feature that copy needs.
+    pub feature: str
+    /// The function that returns whether the CPU has the instruction.
+    pub has_fn: str
+    /// Adds `has_fn`.
+    pub define_has_fn: fn(mut TrapSiteTable) -> ()
+    /// Writes the instruction. It gets the operands and the result.
+    pub write: fn(mut str, mut FnEmitter, str, str, str) -> ()
+}
+
+/// One vector operation and the vector it works on.
+@derive(Copy)
+pub struct LaneShape {
+    pub kind: LaneOpKind
+    pub scalar: BirScalar
+    /// The number of lanes in the result. [[LaneOpKind.Movemask]] has the lanes of its operand.
+    pub width: u64
+}
+
+/// A CPU's own code for a vector operation.
+@derive(Copy)
+pub struct LaneCode {
+    /// Adds the declarations of the LLVM functions that the code calls.
+    pub declare: fn(CpuBuild, LaneShape, mut Vec<EmitRow>) -> ()
+    /// Writes the code and returns the name of the result. It gets the register of the result, a number
+    /// for the names it makes, and the operands.
+    pub write: fn(mut str, mut FnEmitter, LaneOpCtx, u32, u64, [str]) -> str
+}
+
+/// How a checked vector `add`, `sub` or `mul` finds an overflow.
+@derive(Copy)
+pub enum LaneCheckedArith {
+    /// With the flags of `@llvm.*.with.overflow`.
+    Intrinsic,
+    /// By combining whole lanes, without a vector of flags.
+    WideLaneReduce,
+    /// By combining groups of `chunk` lanes, then the flags of one group.
+    WideMaskReduce { chunk: u32 },
+}
+
+/// `f32` lanes to round toward zero into 32-bit integers.
+@derive(Copy)
+pub struct FloatLanes {
+    pub lanes: u32
+    /// Whether the results are `i32` rather than `u32`.
+    pub signed: bool
+    /// A number for the names the code makes.
+    pub n: u64
+    pub from: view str
+    /// The name of the result.
+    pub to: view str
+}
+
+/// A CPU's own code for [[FloatLanes]]. A number out of range becomes the nearest integer and NaN
+/// becomes 0, as in the scalar cast.
+@derive(Copy)
+pub struct FloatToIntCode { pub write: fn(mut str, mut FnEmitter, CpuBuild, FloatLanes) -> () }
+
+/// A CPU's instruction that adds 8 bytes to a CRC-32C.
+@derive(Copy)
+pub struct Crc32cInstruction {
+    pub declare: fn(mut Vec<EmitRow>) -> ()
+    /// Gets the CRC so far, the bytes and the result, which are all `i64`.
+    pub write: fn(mut str, mut FnEmitter, str, str, str) -> ()
+}
+
+/// A CPU's instructions for [[BirBinOp.CompressBits]] and [[BirBinOp.ExpandBits]].
+@derive(Copy)
+pub struct BitPermuteInstructions {
+    /// Gets the operation and the number of bits, 32 or 64.
+    pub declare: fn(BirBinOp, u64, mut Vec<EmitRow>) -> ()
+    /// Gets the same and then the value, the mask and the result.
+    pub write: fn(mut str, FnEmitter, BirBinOp, u64, str, str, str) -> ()
+}
+
+/// A word that `@target_feature` takes after the name of a CPU, such as `x86: "aes"`.
+pub struct TargetFeatureWord { cpu: str, bit: u16, name: str, llvm_features: str }
+
+/// The features that `@target_feature` and `cpu_has` name, as bits.
+pub struct CpuFeatureHooks {
+    /// The features a program may ask the CPU for. A build that turns a feature off leaves it out.
+    pub askable: fn(CpuBuild) -> u16
+    /// Adds `@__blood_cpu_features`, which returns the features the CPU has as an `i32`.
+    pub define_query: fn(mut TrapSiteTable) -> ()
+    /// Adds the features that the given ones need.
+    pub with_implied: fn(u16) -> u16
+    /// LLVM's names for the features, separated by commas.
+    pub llvm_names: fn(u16) -> str
+    /// Other LLVM attributes for a function with these features, each after a space.
+    pub llvm_attributes: fn(u16) -> str
+}
+
+/// How a CPU reads the flags for the C compiler, which choose the CPUs that a build is for, and the
+/// `BLOOD_CPU` override.
+pub struct CpuFlagHooks {
+    /// The vector instructions that the flags guarantee.
+    pub level: fn([str]) -> CpuLevel
+    /// LLVM's name for the CPU when no flag names one.
+    pub default_cpu: fn(LlvmTarget) -> str
+    /// LLVM's name for the CPU that a flag names, or `None` when the flag names none. It also gets the
+    /// default CPU, which an empty name and `native` stand for.
+    pub named_cpu: fn(str, str) -> Option<str>
+    /// LLVM's features for the flags, separated by commas.
+    pub features: fn([str]) -> str
+    /// The name every supported LLVM version has for a CPU, and the features that name leaves out.
+    pub llvm_cpu: fn(str) -> (str, str)
+    /// Whether an override, which may be meant for the host's CPU, is one for this CPU.
+    pub accepts_override: fn(str) -> bool
+    /// The start of the flag for an override without one, such as `-march=`.
+    pub override_flag: str
+    /// The C compiler's name for this CPU without extensions. Clang takes no `-march=generic` for x86-64.
+    pub baseline_cpu: str
+    /// The flag that picks the host's CPU, where the C compiler can tell what that is.
+    pub native_flag: Option<str>
+}
+
+/// What the code of one CPU does its own way. An operation is `None` when the build's CPU settings
+/// leave only the software version.
+pub struct CpuHooks {
+    /// Writes the instruction a spinning thread runs between two reads.
+    pub spin_hint: fn(mut str, mut FnEmitter) -> ()
+    pub sha1: fn(CpuBuild) -> Option<CpuRoutine>
+    pub sha256: fn(CpuBuild) -> Option<CpuRoutine>
+    pub sha512: fn(CpuBuild) -> Option<CpuRoutine>
+    pub crc32: fn(CpuBuild) -> Option<CpuRoutine>
+    pub aes_ctr: fn(CpuBuild) -> Option<CpuRoutine>
+    pub ghash: fn(CpuBuild) -> Option<GhashRoutine>
+    pub clmul: fn(CpuBuild) -> Option<ClmulInstructions>
+    pub lane_op: fn(CpuBuild, LaneShape) -> Option<LaneCode>
+    /// How a checked vector `add`, `sub` or `mul` finds an overflow. Gets the lane type and the number
+    /// of lanes.
+    pub checked_lanes: fn(CpuBuild, BirBinOp, BirScalar, u32) -> LaneCheckedArith
+    /// Gets the number of lanes.
+    pub f32_to_int: fn(CpuBuild, u32) -> Option<FloatToIntCode>
+    pub crc32c: fn(CpuBuild) -> Option<Crc32cInstruction>
+    pub bit_permute: fn(CpuBuild) -> Option<BitPermuteInstructions>
+    /// LLVM's intrinsic for adding or subtracting with a carry, without the width that ends its name.
+    /// It takes an `i8` carry and two numbers, and returns an `i8` carry and a number.
+    pub carry_intrinsic: fn(BirCarryOp) -> Option<str>
+    pub features: CpuFeatureHooks
+    pub flags: CpuFlagHooks
+}
+
+pub struct TargetHooks {
+    /// `None` when `main` starts with the program's own code.
+    pub main_start: Option<MainStart>,
+    /// Declares the C functions that `main` calls on this system besides the usual ones.
+    pub entry_c_functions: fn(mut Vec<EmitRow>, LlvmTarget) -> (),
+    /// Writes the function the host starts the image at, where that isn't `main`.
+    pub start_function: fn(mut str, mut TrapSiteTable, RtMode) -> (),
+    /// Writes the code in `main` that gives the first thread its arena. The text names the place an
+    /// allocation failure reports.
+    pub arena_setup: fn(mut str, str, LlvmTarget) -> (),
+    pub test_done: TestDoneHooks,
+    /// Writes `@__blood_rt_write_err(ptr, i64)`, which sends bytes to stderr during a crash, with the
+    /// linkage given.
+    pub err_write: fn(mut str, str, LlvmTarget) -> (),
+    /// Writes the calls that send a failing program's standard output to stderr.
+    pub stdout_to_stderr: fn(mut str) -> (),
+    /// Writes `@__blood_cell_alloc` and `@__blood_cell_free`, with the linkage and pointer size given.
+    pub cell_alloc: fn(mut str, str, u64) -> (),
+    /// Writes helpers LLVM calls that the system's libraries leave out, or `None` when they have all.
+    pub compiler_builtins: Option<fn(mut str, LlvmTarget) -> ()>,
+    /// Writes C functions the host may lack, for the linker to use if nothing else defines them. The
+    /// runtime is then compiled so that LLVM can't turn their bodies into calls of themselves.
+    pub weak_c_library: Option<fn(mut str) -> ()>,
+    /// Whether the C library has no function of this name because only another system does. A name
+    /// that no system owns gets `false`, since a package may supply the function.
+    pub lacks_c_function: fn(str) -> bool,
+    /// The name the C library exports a function under, or `None` when it is the usual one.
+    pub c_symbol_alias: fn(str) -> Option<str>,
+    /// The C function that returns the address of the calling thread's `errno`.
+    pub errno_function: fn() -> str,
+    /// Declares the C functions the runtime calls, or writes the ones the host lacks.
+    pub runtime_c_functions: fn(mut str, mut Vec<EmitRow>, LlvmTarget) -> (),
+    /// The address that holds the pointer to the environment. The first text takes declarations and
+    /// the second the instructions that find the address.
+    pub environ_cell: fn(mut str, mut str) -> str,
+    /// Writes a wait or a wake, or `None` for a target with one thread.
+    pub park: Option<fn(mut str, mut FnEmitter, ParkCall) -> ()>,
+    /// `None` for a target whose threads never end or whose host doesn't say when they do.
+    pub thread_exit: Option<ThreadExitHooks>,
+    /// How a program asks whether an Arm CPU has a cryptography feature, or `None` where it can't.
+    pub arm_feature: fn(ArmFeature) -> Option<ArmFeatureProbe>,
+    pub cpu: CpuHooks,
+    /// Writes `@__blood_futex_wake_all(i64)`, which wakes every thread parked on an address, after
+    /// the C declaration it calls.
+    pub futex_wake_all: fn(mut str) -> (),
+    /// The whole runtime of a target without a C library, or `None` when the runtime is built on
+    /// the system's. It returns a `Result` because a stored function type can't declare `fails`.
+    pub freestanding_runtime: Option<fn(RtInput) -> Result<str, BodyGap>>,
+    /// Writes the functions that report a crash with a backtrace, on the targets whose runtime is
+    /// built on the system's.
+    pub crash_runtime: fn(mut str, CrashInput) -> (),
+    /// The register writes a microcontroller needs before `main`, or `None` for no writes.
+    pub chip_startup: Option<fn() -> ChipStartup>,
+    /// What Blood's own code generator writes, or `None` when only LLVM writes code for the target.
+    pub machine: Option<fn() -> Machine>,
+}
+
+/// The hooks of a target with one thread and no C library to call.
+pub fn single_thread_hooks() -> TargetHooks {
+    TargetHooks {
+        main_start: .None, entry_c_functions: no_c_functions, start_function: no_start_function,
+        arena_setup: posix_arena_setup, test_done: posix_test_done_hooks(), err_write: posix_err_write,
+        stdout_to_stderr: posix_stdout_to_stderr, cell_alloc: posix_cell_alloc,
+        compiler_builtins: .None, weak_c_library: .None,
+        lacks_c_function: is_system_c_function, c_symbol_alias: same_c_symbol, errno_function: errno_location,
+        runtime_c_functions: no_runtime_c_functions, environ_cell: own_environ_cell, park: .None,
+        thread_exit: .None, arm_feature: no_arm_feature, cpu: software_cpu_hooks(),
+        futex_wake_all: single_thread_futex_wake_all, freestanding_runtime: .None,
+        crash_runtime: push_crash_stubs, chip_startup: .None, machine: .None,
+    }
+}
+
+/// Whether `symbol` belongs to one system, for the targets that are none of those systems.
+pub fn is_system_c_function(symbol: str) -> bool { is_darwin_only(symbol) || is_linux_only(symbol) }
+
+/// Every C function has its usual name.
+pub fn same_c_symbol(symbol: str) -> Option<str> { .None }
+
+/// glibc's name, which the runtimes without a C library use too.
+pub fn errno_location() -> str { "__errno_location" }
+
+/// The runtime keeps the environment itself.
+pub fn own_environ_cell(mut out: str, mut arms: str) -> str { "@__blood_environ" }
+
+/// The build decides which Arm instructions a program uses.
+pub fn no_arm_feature(feature: ArmFeature) -> Option<ArmFeatureProbe> { .None }
+
+/// The CPU has no instruction for it.
+pub fn no_spin_hint(mut out: str, mut fe: FnEmitter) {}
+
+/// The hooks of a CPU that does all of it in software.
+pub fn software_cpu_hooks() -> CpuHooks {
+    CpuHooks {
+        spin_hint: no_spin_hint, sha1: no_routine, sha256: no_routine, sha512: no_routine,
+        crc32: no_routine, aes_ctr: no_routine, ghash: no_ghash_routine, clmul: no_clmul_instructions,
+        lane_op: no_lane_code, checked_lanes: checked_lanes_by_intrinsic,
+        f32_to_int: no_float_to_int_code, crc32c: no_crc32c_instruction,
+        bit_permute: no_bit_permute_instructions, carry_intrinsic: no_carry_intrinsic,
+        features: no_cpu_features(), flags: plain_cpu_flags(),
+    }
+}
+
+pub fn no_routine(cpu: CpuBuild) -> Option<CpuRoutine> { .None }
+
+priv fn no_ghash_routine(cpu: CpuBuild) -> Option<GhashRoutine> { .None }
+
+priv fn no_clmul_instructions(cpu: CpuBuild) -> Option<ClmulInstructions> { .None }
+
+pub fn no_float_to_int_code(cpu: CpuBuild, lanes: u32) -> Option<FloatToIntCode> { .None }
+
+priv fn no_crc32c_instruction(cpu: CpuBuild) -> Option<Crc32cInstruction> { .None }
+
+pub fn no_bit_permute_instructions(cpu: CpuBuild) -> Option<BitPermuteInstructions> { .None }
+
+/// LLVM picks good code for two overflow checks.
+pub fn no_carry_intrinsic(op: BirCarryOp) -> Option<str> { .None }
+
+/// For a CPU that programs can't ask about its features.
+pub fn no_cpu_features() -> CpuFeatureHooks {
+    CpuFeatureHooks {
+        askable: no_askable_features, define_query: no_feature_query, with_implied: same_features,
+        llvm_names: no_feature_text, llvm_attributes: no_feature_text,
+    }
+}
+
+priv fn no_askable_features(cpu: CpuBuild) -> u16 { 0 }
+priv fn no_feature_query(mut traps: TrapSiteTable) {}
+priv fn same_features(features: u16) -> u16 { features }
+priv fn no_feature_text(features: u16) -> str { "" }
+
+/// For a CPU without flags of its own.
+pub fn plain_cpu_flags() -> CpuFlagHooks {
+    CpuFlagHooks {
+        level: baseline_level_for_flags, default_cpu: generic_cpu, named_cpu: plain_named_cpu,
+        features: no_driver_features, llvm_cpu: same_llvm_cpu, accepts_override: no_override,
+        override_flag: "-mcpu=", baseline_cpu: "generic", native_flag: .None,
+    }
+}
+
+priv fn baseline_level_for_flags(flags: [str]) -> CpuLevel { BASELINE_LEVEL }
+priv fn generic_cpu(target: LlvmTarget) -> str { "generic" }
+priv fn no_driver_features(flags: [str]) -> str { "" }
+priv fn no_override(override: str) -> bool { false }
+
+/// LLVM's name for the CPU is the one that Clang takes.
+pub fn same_llvm_cpu(cpu: str) -> (str, str) { (cpu.clone(), "") }
+
+/// The CPU after `-march=` or `-mcpu=`.
+pub fn plain_named_cpu(flag: str, default_cpu: str) -> Option<str> {
+    let from: u64 = if flag.starts_with("-march=") && !flag.contains("+") { 7 } else if flag.starts_with("-mcpu=") { 6 } else { return .None }
+    let name = flag[from..flag.len()].trim()
+    .Some(if name == "" || std.text.eq_ignore_ascii_case(name, "native") { default_cpu.clone() } else { name })
+}
+
+/// The vector instructions that `flags` guarantee on `target`. Each CPU reads `-march=<spec>`,
+/// `-mcpu=<spec>`, `-m<feat>`/`-mno-<feat>`, `-mgeneral-regs-only` and `-target-feature <list>` as far
+/// as it has them. Driver flags apply before `-target-feature` lists, as in Clang's cc1, and
+/// [[step_cc_flag]] skips flags that take an operand.
+pub fn cpu_level_for(target: LlvmTarget, flags: [str]) -> CpuLevel {
+    let level = target_hooks(target).cpu.flags.level
+    level(flags)
+}
+
+/// The features a program built for `cpu` may ask the CPU for while it runs.
+pub fn askable_features(cpu: CpuBuild) -> u16 {
+    let askable = target_hooks(cpu.target).cpu.features.askable
+    askable(cpu)
+}
+
+/// The features that a function marked with `requested` gets, with the ones they need. 0 when the build
+/// turns one of them off.
+pub fn function_features(cpu: CpuBuild, requested: u16) -> u16 {
+    if requested == 0 { return 0 }
+    let with_implied = target_hooks(cpu.target).cpu.features.with_implied
+    let all = with_implied(requested)
+    if (all & askable_features(cpu)) == all { all } else { 0 }
+}
+
+/// The overflow flags of `@llvm.*.with.overflow` are right on this CPU.
+pub fn checked_lanes_by_intrinsic(cpu: CpuBuild, op: BirBinOp, lane: BirScalar, width: u32) -> LaneCheckedArith { .Intrinsic }
+
+/// How `cpu` finds an overflow in a checked vector `op`.
+pub fn compiler.target_checked_lanes(cpu: CpuBuild, op: BirBinOp, lane: BirScalar, width: u32) -> LaneCheckedArith {
+    let checked_lanes = target_hooks(cpu.target).cpu.checked_lanes
+    checked_lanes(cpu, op, lane, width)
+}
+
+priv fn no_lane_code(cpu: CpuBuild, shape: LaneShape) -> Option<LaneCode> { .None }
+
+/// For a [[CpuRoutine]] that shares no declarations.
+pub fn no_declarations(cpu: CpuBuild, mut set: Vec<EmitRow>) {}
+
+/// For a [[CpuRoutine]] whose `declare` adds everything.
+pub fn no_definitions(cpu: CpuBuild, mut traps: TrapSiteTable) {}
+
+priv fn no_runtime_c_functions(mut out: str, mut decls: Vec<EmitRow>, target: LlvmTarget) {}
+
+/// `@__blood_futex_wake_all` for a target with one thread, where nothing waits.
+pub fn single_thread_futex_wake_all(mut out: str) {
+    out.push("define internal void @__blood_futex_wake_all(i64 %a) cold noinline #0 {\nentry:\n  ret void\n}\n\n")
+}
+
+/// `@__blood_futex_wake_all` through `SYS_futex`, number `nr`, for Linux's kernel. `decl` declares
+/// `syscall`.
+pub fn push_futex_syscall_wake_all(mut out: str, decl: str, nr: str) {
+    out.push(decl)
+    out.push("\ndefine internal void @__blood_futex_wake_all(i64 %a) cold noinline #0 {\nentry:\n  %r = call i64 (i64, ...) @syscall(i64 $nr, i64 %a, i32 129, i32 2147483647, i64 0, i64 0, i32 0)\n  ret void\n}\n\n")
+}
+
+/// Declares the C functions that the runtime calls on every POSIX system.
+pub fn push_posix_runtime_c_functions(mut decls: Vec<EmitRow>, target: LlvmTarget) {
+    push_c_decls(
+        mut decls,
+        [
+            "printf", "dprintf", "fflush", "_exit", "malloc", "posix_memalign", "free",
+            "dup2", "snprintf", "_longjmp", "getenv", "write", "sigaltstack", "sigaction",
+            "sigprocmask", "raise", target_errno_fn(target),
+        ],
+        target,
+    )
+}
+
+priv fn no_c_functions(mut decls: Vec<EmitRow>, target: LlvmTarget) {}
+
+priv fn no_start_function(mut out: str, mut traps: TrapSiteTable, rt_mode: RtMode) {}

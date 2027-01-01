@@ -68,7 +68,7 @@ fn qv2_capture_copy(delta: blood.ingest.IngestDelta) -> blood.ingest.IngestDelta
     let ops: Vec<blood.ingest.DeltaOp> = []
     for op in delta.ops {
         if op is .Upsert { unit } {
-            ops.push(.Upsert { unit: blood.ingest.SourceUnit { path: unit.path.clone(), batch: unit.batch.clone(), text: unit.text.clone(), default_ns: unit.default_ns.clone() } })
+            ops.push(.Upsert { unit: blood.ingest.SourceUnit { path: unit.path.clone(), batch: unit.batch.clone(), text: unit.text.clone(), default_ns: unit.default_ns.clone(), assets: unit.assets.clone() } })
         }
     }
     blood.ingest.IngestDelta { ops, pkgs: delta.pkgs.clone() }
@@ -491,7 +491,7 @@ priv fn qv2_std_only_delta(lib: QueryStd, program: blood.drive_core.PkgProgram, 
     for op in capture.delta.ops {
         if op is .Upsert { unit } {
             if qv2_path_is_std_pkg(program, unit.path) {
-                ops.push(.Upsert { unit: blood.ingest.SourceUnit { path: unit.path.clone(), batch: unit.batch.clone(), text: unit.text.clone(), default_ns: unit.default_ns.clone() } })
+                ops.push(.Upsert { unit: blood.ingest.SourceUnit { path: unit.path.clone(), batch: unit.batch.clone(), text: unit.text.clone(), default_ns: unit.default_ns.clone(), assets: unit.assets.clone() } })
             } else if qv2_path_is_std(unit.path) || qv2_unit_declares_std(unit, mut scratch) {
                 return Option<blood.ingest.IngestDelta>.None
             }
@@ -957,7 +957,7 @@ priv fn qv2_prepare_dispatch(mut disk: blood.drive_core.Disk, inv: CliInvocation
     }
     let run_inv = if inv.cmd is Command.Build { .. } {
         let start = cli_build_launch_dir(mut disk, root)
-        match qv2_resolve_build_cmd(mut disk, root, inv.cmd, start) {
+        match qv2_resolve_build_cmd(mut disk, root, inv.cmd, start, "build", pkg_auto_fetch_policy(inv, false)) {
             Result.Ok { value } => CliInvocation { cmd: value, ..inv.clone() }
             Result.Err { error } => return Result<(CliInvocation, QueryStd, str), str>.Err { error }
         }

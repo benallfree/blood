@@ -1,0 +1,51 @@
+/// `ld.lld` with a linker script made from the chip's memory.
+namespace blood.drive_core;
+
+pub fn bare_metal_toolchain() -> Toolchain {
+    Toolchain {
+        own_linker: .Some(bare_metal_own_linker), refuse: bare_metal_refuse, script: bare_metal_script,
+        driver_args: bare_metal_driver_args, finish: bare_metal_finish,
+        refuse_kind: bare_metal_refuse_kind,
+        ..plain_toolchain(.ScriptedElf)
+    }
+}
+
+priv fn bare_metal_refuse_kind(target: Target, kind: LinkKind, shown: str) -> Option<str> {
+    if kind is .Executable { return .None }
+    .Some("'${target.triple()}' builds a complete flash image only: pass --emit exe")
+}
+
+priv fn bare_metal_own_linker() -> str { provide { std.os.Libc } { link_bare_elf_ld_program() } }
+
+/// The chip a package describes, or the one the target is for.
+priv fn bare_metal_chip(plan: LinkPlan, inputs: LinkInputs) -> Option<compiler.ChipDescription> {
+    match inputs.chip {
+        .Some(described) => .Some(described.clone())
+        .None => compiler.built_in_chip(plan.target.spec)
+    }
+}
+
+priv fn bare_metal_refuse(plan: LinkPlan, inputs: LinkInputs) -> Option<str> {
+    if bare_metal_chip(plan, inputs) is .None { return .Some("no package describes the chip of this target") }
+    refuse_rpath(inputs, .Other)
+}
+
+priv fn bare_metal_script(plan: LinkPlan, inputs: LinkInputs) -> Option<str> {
+    let .Some(chip) = bare_metal_chip(plan, inputs) else { return .None }
+    .Some(bare_elf_linker_script(chip))
+}
+
+priv fn bare_metal_driver_args(link: PreparedLink, paths: DirectLinkPaths) -> Vec<str> {
+    link_bare_elf_argv(link.plan, link.inputs, paths.rsp, paths.ver_path, paths.link_out)
+}
+
+/// Writes the files that a flash tool or a bootloader reads.
+priv fn bare_metal_finish(plan: LinkPlan, inputs: LinkInputs, image: str, tmp: str) -> Result<FinishedLink, LinkStop> {
+    let .Some(chip) = bare_metal_chip(plan, inputs) else { return .Ok(FinishedLink {}) }
+    provide { std.os.Libc } {
+        try { .Ok(FinishedLink { flash_copies: write_bare_elf_copies(image, chip, tmp, plan.out_path)? }) } catch {
+            std.os.Errno { code } => .Err(.Io { code })
+            fault => .Err(.Fault { fault })
+        }
+    }
+}

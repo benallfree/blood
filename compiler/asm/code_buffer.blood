@@ -1,0 +1,108 @@
+/// The machine code of one image while it is being written: its bytes, constants, labels, unfinished
+/// branches and the symbols it refers to. Every CPU's encoder appends to the same type.
+namespace compiler
+
+/// A place in the code. Forward references are resolved once, after the last block and the cold failure
+/// paths have been written.
+@derive(Copy)
+pub struct Label { raw: u32 }
+
+/// One branch whose distance isn't known yet: the offset of its 4-byte field, the label it goes to, and
+/// `form`, a number the CPU gave to say how the field holds the distance.
+@derive(Copy)
+pub struct Fixup {
+    at: u64
+    label: Label
+    form: u8
+}
+
+pub struct CodeBuffer {
+    bytes: Vec<u8>
+    /// Constants a CPU keeps apart from its instructions. A CPU that puts them between instructions
+    /// leaves this empty.
+    consts: Vec<u8>
+    priv labels: Vec<Option<std.NonMaxU64>>
+    fixups: Vec<Fixup>
+    relocs: Vec<RelocSite>
+}
+
+pub fn CodeBuffer.new() -> CodeBuffer {
+    CodeBuffer { bytes: [], consts: [], labels: [], fixups: [], relocs: [] }
+}
+
+/// The offset of the next byte.
+pub fn CodeBuffer.len(c: CodeBuffer) -> u64 { c.bytes.len() }
+
+/// The bytes written so far.
+pub fn CodeBuffer.code(c: CodeBuffer) -> [u8] { c.bytes.view_of() }
+
+/// A fresh label, not yet bound.
+pub fn CodeBuffer.label(mut c: CodeBuffer) -> Label {
+    let id: u64 = c.labels.len()
+    c.labels.push(.None)
+    Label { raw: id.to_u32() }
+}
+
+/// Binds `l` to the current offset. Binding twice keeps the first binding.
+pub fn CodeBuffer.bind(mut c: CodeBuffer, l: Label) -> bool {
+    let at: u64 = l.raw.to_u64()
+    if at >= c.labels.len() { return false }
+    if c.labels[at] is .Some { return false }
+    let .Some(off) = std.NonMaxU64.new(c.bytes.len()) else { return false }
+    c.labels[at] = .Some(off)
+    true
+}
+
+/// Appends a little-endian `u32`.
+pub fn CodeBuffer.word(mut c: CodeBuffer, v: u32) {
+    c.bytes.push(v.to_u8())
+    c.bytes.push((v >> 8).to_u8())
+    c.bytes.push((v >> 16).to_u8())
+    c.bytes.push((v >> 24).to_u8())
+}
+
+/// Appends a 4-byte field that [[CodeBuffer.finish]] completes once `l` is bound.
+pub fn CodeBuffer.branch_field(mut c: CodeBuffer, v: u32, form: u8, l: Label) {
+    let at: u64 = c.bytes.len()
+    c.word(v)
+    c.fixups.push(Fixup { at, label: l, form })
+}
+
+@derive(Copy, Eq)
+pub enum AsmFinish { Ok, UnboundLabel, BranchOutOfRange }
+
+/// Keeps the first failure recorded across a whole image patch pass.
+priv fn asm_finish_record(cur: AsmFinish, err: AsmFinish) -> AsmFinish {
+    if cur is .Ok { err } else { cur }
+}
+
+/// Patches every pending branch and reports whether each label was bound and in reach.
+/// Every fixup is visited in emission order: valid fixups are still patched and invalid ones are
+/// left unpatched, and the first error encountered is returned (first-error-wins). A fixup offset
+/// outside the emitted bytes is reported as `.BranchOutOfRange` rather than trapping.
+///
+/// `patch(field, form, at, target)` is the CPU's: it gives the completed field, or nothing when the
+/// target is out of reach.
+pub fn CodeBuffer.finish(mut c: CodeBuffer, patch: fn(u32, u8, u64, u64) -> Option<u32>) -> AsmFinish {
+    let status: AsmFinish = .Ok
+    for i in 0..c.fixups.len() {
+        let f: Fixup = c.fixups[i]
+        let li: u64 = f.label.raw.to_u64()
+        let bound: Option<std.NonMaxU64> = if li < c.labels.len() { c.labels[li] } else { .None }
+        let .Some(target) = bound else {
+            status = asm_finish_record(status, .UnboundLabel)
+            continue
+        }
+        if f.at > c.bytes.len() || c.bytes.len() - f.at < 4u64 {
+            status = asm_finish_record(status, .BranchOutOfRange)
+            continue
+        }
+        let field = std.bytes.load_u32_le(c.bytes.view_of(), f.at)
+        let done = match patch(field, f.form, f.at, target) {
+            .Some(patched) => binfmt.patch_u32_le(mut c.bytes, f.at, patched)
+            .None => false
+        }
+        if !done { status = asm_finish_record(status, .BranchOutOfRange) }
+    }
+    status
+}

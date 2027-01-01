@@ -1,0 +1,17 @@
+/// `rak4631`: RAKwireless's RAK4631 module, an nRF52840 with a UF2 bootloader. `--target rak4631`
+/// builds a program that leaves the bootloader in place.
+Package {
+    name: "rak4631"
+    src: "."
+    caps: []
+    deps: [Dep { name: "nrf52840" }]
+    targets: [
+        // Adafruit's UF2 bootloader with SoftDevice S140 v6 has the flash and RAM on both sides.
+        Target {
+            name: "rak4631"
+            base: "nrf52840"
+            flash: Memory { origin: 0x2_6000, bytes: 0xC_7000 }
+            ram: Memory { origin: 0x2000_6000, bytes: 0x3_A000 }
+        },
+    ]
+}

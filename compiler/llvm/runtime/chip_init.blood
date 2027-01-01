@@ -1,0 +1,54 @@
+/// The register writes a microcontroller needs once after reset, before `main`.
+///
+/// `compiler/llvm/runtime/cortex_m.blood` calls `@__blood_chip_init` first thing. Which writes a chip
+/// needs comes from its target's `chip_startup` hook.
+namespace compiler;
+
+/// Emit `@__blood_chip_init`, which makes the writes of `startup`. It uses no RAM but the stack, so
+/// it can run before `.data` and `.bss` are ready, and it reaches registers only through
+/// [[push_register_access]].
+pub fn push_chip_init(mut out: str, startup: ChipStartup) {
+    let revision = startup.revision
+    out.push("define hidden void @__blood_chip_init() noinline #0 {\nentry:\n")
+    if revision.blank is .Some(blank) {
+        out.push("  %id = call i32 @__blood_reg_read(i32 ${blank.when_blank})\n  %blank = icmp eq i32 %id, -1\n  %at = select i1 %blank, i32 ${blank.at}, i32 ${revision.at}\n  %raw = call i32 @__blood_reg_read(i32 %at)\n  %high = lshr i32 %raw, ${blank.shift}\n  %field = and i32 %high, ${blank.mask}\n  %variant = select i1 %blank, i32 %field, i32 %raw\n")
+    } else {
+        out.push("  %variant = call i32 @__blood_reg_read(i32 ${revision.at})\n")
+    }
+    let writes = startup.writes.view_of()
+    for i in 0..writes.len() {
+        let write = writes[i]
+        let some = write.from != 0 || write.to != std.u32.MAX
+        if some {
+            out.push("  %off$i = sub i32 %variant, ${write.from}\n  %in$i = icmp ule i32 %off$i, ${write.to - write.from}\n  br i1 %in$i, label %do$i, label %after$i\ndo$i:\n")
+        }
+        push_register_change(mut out, i, write.change)
+        if some { out.push("  br label %after$i\nafter$i:\n") }
+    }
+    out.push("  ret void\n}\n")
+}
+
+/// The instructions of write number `i`.
+priv fn push_register_change(mut out: str, i: u64, change: RegisterChange) {
+    match change {
+        .Set { to, value } => out.push("  call void @__blood_reg_write(i32 $to, i32 $value)\n")
+        .SetBits { to, bits } => out.push("  %old$i = call i32 @__blood_reg_read(i32 $to)\n  %new$i = or i32 %old$i, $bits\n  call void @__blood_reg_write(i32 $to, i32 %new$i)\n")
+        .Copy { to, from, mask, shift } => out.push("  %old$i = call i32 @__blood_reg_read(i32 $from)\n  %kept$i = and i32 %old$i, $mask\n  %new$i = lshr i32 %kept$i, $shift\n  call void @__blood_reg_write(i32 $to, i32 %new$i)\n")
+        .CopyWords { to, from, count } => {
+            for k in 0..count {
+                out.push("  %w${i}_$k = call i32 @__blood_reg_read(i32 ${from + 4 * k})\n  call void @__blood_reg_write(i32 ${to + 4 * k}, i32 %w${i}_$k)\n")
+            }
+        }
+        .KeepOnly { to, bits } => out.push("  %old$i = call i32 @__blood_reg_read(i32 $to)\n  %hit$i = and i32 %old$i, $bits\n  %any$i = icmp ne i32 %hit$i, 0\n  br i1 %any$i, label %keep$i, label %kept$i\nkeep$i:\n  call void @__blood_reg_write(i32 $to, i32 ${std.u32.MAX - bits})\n  br label %kept$i\nkept$i:\n")
+    }
+}
+
+/// Emit the volatile register access [[push_chip_init]] calls.
+pub fn push_register_access(mut out: str) {
+    push_ir_fn(mut out, "define internal i32 @__blood_reg_read(i32 %at) alwaysinline #0", [
+        ("entry", ["%p = inttoptr i32 %at to ptr", "%v = load volatile i32, ptr %p, align 4", "ret i32 %v"]),
+    ])
+    push_ir_fn(mut out, "define internal void @__blood_reg_write(i32 %at, i32 %v) alwaysinline #0", [
+        ("entry", ["%p = inttoptr i32 %at to ptr", "store volatile i32 %v, ptr %p, align 4", "ret void"]),
+    ])
+}

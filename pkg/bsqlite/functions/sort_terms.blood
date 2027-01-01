@@ -1,0 +1,198 @@
+namespace bsqlite
+
+// group_concat(x ORDER BY y): each row becomes one packed record holding its
+// text, its separator and its sort terms; the records are put in order at the end.
+
+priv const TERM_NULL: u8 = 0
+priv const TERM_INT: u8 = 1
+priv const TERM_REAL: u8 = 2
+priv const TERM_TEXT: u8 = 3
+priv const TERM_BLOB: u8 = 4
+
+@overflow(wrap)
+priv fn push_word(mut out: std.bytes.Bytes, v: u64) {
+    for i in 0u64..8 { out.push_byte(((v >> (i * 8)) & 255).to_u8()) }
+}
+
+@overflow(wrap)
+priv fn word_at(b: [u8], at: u64) -> u64 {
+    let v: u64 = 0
+    for i in 0u64..8 { v = v | (b[at + i].to_u64() << (i * 8)) }
+    v
+}
+
+priv fn push_part(mut out: std.bytes.Bytes, part: [u8]) {
+    push_word(mut out, part.len)
+    out.push_bytes(part)
+}
+
+/// Arguments: the value, the separator, then every sort term followed by its direction.
+priv fn eval_pack_term(q: Query, row: RowView, args: [ExprId], mut tmp: std.bytes.Bytes) -> Val fails { Error } {
+    let v: Val = eval_expr(q, row, args[0], mut tmp)?
+    if v is .Null { return Val.Null }
+    let out = std.bytes.Bytes.new()
+    push_word(mut out, 0)
+    let shown = std.bytes.Bytes.new()
+    push_part(mut out, arg_text(v, row.buf(q, tmp), mut shown))
+    let sep: Val = eval_expr(q, row, args[1], mut tmp)?
+    let shown_sep = std.bytes.Bytes.new()
+    push_part(mut out, arg_text(sep, row.buf(q, tmp), mut shown_sep))
+    let i: u64 = 2
+    while i < args.len {
+        let term: Val = eval_expr(q, row, args[i], mut tmp)?
+        let kind: u8 = match term {
+            .Null => TERM_NULL,
+            .Int(_) => TERM_INT,
+            .Real(_) => TERM_REAL,
+            _ => if is_text(term) { TERM_TEXT } else { TERM_BLOB },
+        }
+        out.push_byte(kind)
+        match term {
+            .Null => push_word(mut out, 0),
+            .Int(x) => push_word(mut out, x.cast_unsigned()),
+            .Real(x) => push_word(mut out, x.to_bits()),
+            _ => push_part(mut out, val_bytes(term, row.buf(q, tmp))),
+        }
+        i += 2
+    }
+    let whole = std.bytes.Bytes.new()
+    push_word(mut whole, out.len())
+    whole.push_bytes(out.view_of()[8..out.len()])
+    computed(whole.view_of(), false, mut tmp)?
+}
+
+/// One sort term inside the packed text: its kind and its bytes, or where its number is.
+@derive(Copy)
+priv struct PackedTerm { priv kind: u8, priv at: u64, priv len: u64 }
+
+priv struct PackedRow { priv text: (u64, u64), priv sep: (u64, u64), priv terms: Vec<PackedTerm> }
+
+priv fn part_at(b: [u8], mut at: u64) -> (u64, u64) fails { Error } {
+    if at + 8 > b.len { fail Error.Corrupt }
+    let n = word_at(b, at)
+    at += 8
+    if n > b.len - at { fail Error.Corrupt }
+    let found = (at, at + n)
+    at += n
+    found
+}
+
+priv fn term_rows(b: [u8]) -> Vec<PackedRow> fails { Error } {
+    let rows: Vec<PackedRow> = []
+    let at: u64 = 0
+    while at < b.len {
+        let (from, end) = packed_bounds(b, at)?
+        at = from
+        let text = part_at(b, mut at)?
+        let sep = part_at(b, mut at)?
+        let terms: Vec<PackedTerm> = []
+        while at < end {
+            let kind: u8 = b[at]
+            at += 1
+            if kind == TERM_TEXT || kind == TERM_BLOB {
+                let (lo, hi) = part_at(b, mut at)?
+                terms.push(PackedTerm { kind, at: lo, len: hi - lo })
+            } else {
+                terms.push(PackedTerm { kind, at, len: 0 })
+                at += 8
+            }
+        }
+        rows.push(PackedRow { text, sep, terms })
+    }
+    rows
+}
+
+priv fn packed_bounds(b: [u8], at: u64) -> (u64, u64) fails { Error } {
+    if at + 8 > b.len { fail Error.Corrupt }
+    let n = word_at(b, at)
+    if n < 8 || n > b.len - at { fail Error.Corrupt }
+    (at + 8, at + n)
+}
+
+priv fn packed_cmp(b: [u8], x: PackedTerm, y: PackedTerm, coll: Collation) -> Ordering {
+    if x.kind == TERM_TEXT && y.kind == TERM_TEXT { return compare_text(b[x.at..(x.at + x.len)], b[y.at..(y.at + y.len)], coll) }
+    if x.kind == TERM_BLOB && y.kind == TERM_BLOB { return bytes_cmp(b[x.at..(x.at + x.len)], b[y.at..(y.at + y.len)]) }
+    if x.kind >= TERM_TEXT || y.kind >= TERM_TEXT {
+        return if x.kind == y.kind { .Equal } else if x.kind < y.kind { .Less } else { .Greater }
+    }
+    cmp_vals(packed_number(b, x), packed_number(b, y), Buf { row: b, lits: b, agg: b }) ?? .Equal
+}
+
+priv fn packed_number(b: [u8], x: PackedTerm) -> Val {
+    if x.kind == TERM_INT { return Val.Int(word_at(b, x.at).cast_signed()) }
+    if x.kind == TERM_REAL { return Val.Real(std.f64.from_bits(word_at(b, x.at))) }
+    Val.Null
+}
+
+priv fn packed_before(b: [u8], x: PackedRow, y: PackedRow, hows: [i64], colls: [Collation]) -> bool {
+    for i in 0..hows.len {
+        let a = x.terms[i]
+        let c = y.terms[i]
+        let how = hows[i]
+        if a.kind == TERM_NULL && c.kind == TERM_NULL { continue }
+        if a.kind == TERM_NULL || c.kind == TERM_NULL {
+            let nulls_first = if how >= 4 { false } else if how >= 2 { true } else { how == 0 }
+            return (a.kind == TERM_NULL) == nulls_first
+        }
+        match packed_cmp(b, a, c, colls[i]) {
+            .Equal => (),
+            .Less => return how % 2 == 0,
+            .Greater => return how % 2 == 1,
+        }
+    }
+    false
+}
+
+/// Puts the packed records of one group in order and joins their texts.
+priv fn eval_sort_terms(q: Query, row: RowView, arg: ExprId, mut tmp: std.bytes.Bytes) -> Val fails { Error } {
+    let v: Val = eval_expr(q, row, arg, mut tmp)?
+    if v is .Null { return Val.Null }
+    let hows: Vec<i64> = []
+    let colls: Vec<Collation> = []
+    let .Agg(id) = q.exprs[arg.raw].kind else { fail Error.Corrupt }
+    let .Some(packed) = q.agg_args[id].arg else { fail Error.Corrupt }
+    let .Call(c) = q.exprs[packed.raw].kind else { fail Error.Corrupt }
+    let i: u64 = c.first.to_u64() + 2
+    while i < c.first.to_u64() + c.count.to_u64() {
+        colls.push(expr_coll(q, q.args[i]))
+        hows.push(if q.exprs[q.args[i + 1].raw].kind is .Lit(.Int(how)) { how } else { 0i64 })
+        i += 2
+    }
+    let bytes: Vec<u8> = own_bytes(val_bytes(v, row.buf(q, tmp)))
+    let b: [u8] = bytes.view_of()
+    let rows = term_rows(b)?
+    // Merge sort keeps rows with equal terms in the order they were read.
+    let order: Vec<u64> = Vec.with_capacity(rows.len())
+    for r in 0..rows.len() { order.push(r) }
+    let size: u64 = 1
+    while size < order.len() {
+        let next: Vec<u64> = Vec.with_capacity(order.len())
+        let lo: u64 = 0
+        while lo < order.len() {
+            let mid: u64 = std.num.min(lo + size, order.len())
+            let hi: u64 = std.num.min(mid + size, order.len())
+            let l = lo
+            let r = mid
+            while l < mid || r < hi {
+                if l < mid && (r >= hi || !packed_before(b, rows[order[r]], rows[order[l]], hows.view_of(), colls.view_of())) {
+                    next.push(order[l])
+                    l += 1
+                } else {
+                    next.push(order[r])
+                    r += 1
+                }
+            }
+            lo = hi
+        }
+        order = move next
+        size *= 2
+    }
+    let out = std.bytes.Bytes.new()
+    for n in 0..order.len() {
+        let one = rows[order[n]].text
+        let sep = rows[order[n]].sep
+        if n > 0 { push_bounded(mut out, b[sep.0..sep.1])? }
+        push_bounded(mut out, b[one.0..one.1])?
+    }
+    computed(out.view_of(), true, mut tmp)?
+}

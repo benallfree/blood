@@ -529,22 +529,6 @@ pub fn profile_bin_standalone(req: ProfileRequest, emit_hash: str, fmt: blood.di
     render_profile(rep, fmt)
 }
 
-/// Resolve the C compiler for an Android profile build once, refusing only Android targets with
-/// neither `BLOOD_CC` nor an installed Android NDK `clang`. Non-Android targets return `None` so
-/// the caller falls back to `cc_program_for`.
-priv fn profile_resolve_android_cc(target: blood.drive_core.Target, blood_cc: str, ndk_clang: Option<str>) -> Result<Option<str>, str> {
-    if !target.is_android() {
-        return .Ok(Option<str>.None)
-    }
-    if blood_cc != "" {
-        return .Ok(Option.Some(blood_cc.clone()))
-    }
-    if ndk_clang is Option.Some(p) {
-        return .Ok(Option.Some(p.clone()))
-    }
-    .Err(blood.drive_core.android_ndk_missing_message())
-}
-
 fn exec_profile_v2(inv: CliInvocation, root: str, mut lib: QueryStd, identity: blood.emit.BinaryIdentity, mut prof: blood.drive_core.RunProfile) -> blood.diag.Rendered needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails { std.os.Errno, blood.drive_core.IoFailed, blood.drive_core.BackingRefused, blood.drive_core.Corrupt } {
     let fmt = inv.format
     let .Profile { req } = inv.cmd.clone() else {
@@ -636,16 +620,8 @@ fn exec_profile_v2(inv: CliInvocation, root: str, mut lib: QueryStd, identity: b
         .Some(pt) => pt
         .None => return prof_k2_error("build_failed", blood.drive_core.unrecognized_target_message(target_triple), fmt)
     }
-    let android_cc: Option<str> = if parsed_target.is_android() {
-        let blood_cc = blood.drive_core.env_text("BLOOD_CC")
-        let ndk = if blood_cc == "" { blood.drive_core.android_ndk_clang() } else { Option<str>.None }
-        match profile_resolve_android_cc(parsed_target, blood_cc, ndk) {
-            .Ok(value) => value
-            .Err(why) => return prof_k2_error("build_failed", why, fmt)
-        }
-    } else {
-        Option<str>.None
-    }
+    let missing_sdk = parsed_target.toolchain().missing_sdk
+    if missing_sdk(parsed_target, true) is .Some(why) { return prof_k2_error("build_failed", why, fmt) }
     let cpu_name = prof_detect_cpu()
     let def_hash = prof_k2_def_hash(read, root2.product)
     let head = prof_k2_head(read)
@@ -694,10 +670,7 @@ fn exec_profile_v2(inv: CliInvocation, root: str, mut lib: QueryStd, identity: b
     let disk = blood.drive_core.system_disk()
     let scratch = blood.drive_core.scratch_work_dir("blood-profile")?
     defer { let _ = try { std.os.remove_all(scratch)?; true } catch { std.os.Errno { .. } => false } }
-    let cc_path = match android_cc {
-        Option.Some(p) => p
-        Option.None => blood.drive_core.cc_program_for(parsed_target)
-    }
+    let cc_path = blood.drive_core.cc_program_for(parsed_target)
     // A release build answers from, and warms, the same `k2-objects` receipts `blood build` uses,
     // except under `--frozen` or cold-oracle runs where objects stay in disposable scratch.
     // The remarks build is private scratch: remarks bypass every receipt.
@@ -730,7 +703,7 @@ fn exec_profile_v2(inv: CliInvocation, root: str, mut lib: QueryStd, identity: b
         }
         let sdir = blood.drive_core.scratch_work_dir("blood-profile-samply")?
         defer { let _ = try { std.os.remove_all(sdir)?; true } catch { std.os.Errno { .. } => false } }
-        let bin = if parsed_target.is_windows() { "$sdir/bin.exe" } else { "$sdir/bin" }
+        let bin = "$sdir/bin${parsed_target.toolchain().program_suffix}"
         let plan = blood.drive_core.LinkPlan { objects: scan.result.objects.clone(), out_path: bin.clone(), purpose: blood.drive_core.EmitPurpose.Release, target: parsed_target, keep_syms: true }
         if prof_k2_link(plan, root2.native, scan_dir, cc_path, scan.cc, mut disk, req.entry, fmt) is .Some(err) {
             return err
@@ -837,7 +810,7 @@ fn exec_profile_v2(inv: CliInvocation, root: str, mut lib: QueryStd, identity: b
         cc_ver = rel_cc.version.clone()
         let rdir = blood.drive_core.scratch_work_dir("blood-profile-run")?
         defer { let _ = try { std.os.remove_all(rdir)?; true } catch { std.os.Errno { .. } => false } }
-        let bin = if parsed_target.is_windows() { "$rdir/bin.exe" } else { "$rdir/bin" }
+        let bin = "$rdir/bin${parsed_target.toolchain().program_suffix}"
         let plan = blood.drive_core.LinkPlan { objects: rel_objs, out_path: bin.clone(), purpose: blood.drive_core.EmitPurpose.Release, target: parsed_target, keep_syms: true }
         if prof_k2_link(plan, root2.native, rel_dir, cc_path, rel_cc, mut disk, req.entry, fmt) is .Some(err) {
             return err

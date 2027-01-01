@@ -627,7 +627,7 @@ priv fn emit_ir_native_cflags(target: str, cc: CcIdentity, c_flags: Vec<str>, in
     emit_ir_check_native_cflags(out)?
     let pt_opt = cc_target_resolved(target)
     if pt_opt is .Some(pt) {
-        for f in target_forward_flags(pt.profile()) {
+        for f in target_forward_flags(pt) {
             if !native_flags_has_option(out, f) { out.push(f.clone()) }
         }
     }

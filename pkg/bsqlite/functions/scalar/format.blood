@@ -259,9 +259,16 @@ priv fn eval_core(q: Query, row: RowView, f: CoreFn, args: [ExprId], mut tmp: st
         .Concat => return eval_concat(q, row, args, mut tmp, false)?,
         .ConcatWs => return eval_concat(q, row, args, mut tmp, true)?,
         .Glob => return eval_glob(q, row, args, mut tmp)?,
-        .FtsMatch => fail Error.Unsupported,
+        .FtsMatch => fail Error.Sql { at: MATCH_AT },
+        .Raise => {
+            let .Int(site) = arg_at(q, row, args, 0, mut tmp)? else { fail Error.Corrupt }
+            fail Error.Sql { at: RAISE_BASE + site.to_u64() }
+        }
         .FtsCheck => return fts_check_missing(q, row, args, mut tmp)?,
-        .Bm25 => return eval_unlowered_bm25(q, row, args, mut tmp)?,
+        .FtsRowIn => return fts_row_in(q, row, args, mut tmp)?,
+        .Bm25 | .Highlight | .Snippet | .FtsRows => return eval_unlowered_aux(q, row, args, mut tmp)?,
+        .FtsHighlight => return eval_fts_highlight(q, row, args, mut tmp)?,
+        .FtsSnippet => return eval_fts_snippet(q, row, args, mut tmp)?,
         .FtsBm25 => return eval_fts_bm25(q, row, args, mut tmp)?,
         .Like => return eval_like_fn(q, row, args, mut tmp)?,
         .Unicode => return eval_unicode(q, row, args, mut tmp)?,

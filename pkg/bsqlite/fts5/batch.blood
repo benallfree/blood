@@ -53,6 +53,10 @@ priv fn fts_write_batch(mut p: Pager, cat: Catalog, b: FtsBatch, mut facts: Evid
     let before = p.mutation
     fts_write_avg(mut p, ctx.sh, b.avg, mut tmp)?
     fts_append_terms(mut p, ctx.sh, ctx.cfg, b.terms, mut tmp)?
+    // As in fts_finish_row: secure-delete leaves no trace of what was removed.
+    if ctx.cfg.secure_delete && b.terms.delete && b.terms.posts.len() != 0 {
+        fts_merge_all(mut p, ctx.sh, ctx.cfg, mut tmp)?
+    }
     fts_advance_facts(cat, ctx.sh, before, p.mutation, mut facts)
 }
 
@@ -70,7 +74,7 @@ priv enum FtsBatchKind { Insert, Delete }
 
 // VALUES cannot read the index; SELECT and DELETE spool targets before the
 // write loop, so fts_begin_dml spills any prior batch first. Direct inserts
-// and deletes have no trigger steps; docsize rejects duplicate inserted
+// and deletes have no trigger steps; the content table rejects duplicate inserted
 // rowids and content removal prevents duplicate deleted rowids, so
 // (term, rowid) is unique. Commands, updates, trigger writes and V2 origin
 // accounting stay eager.
@@ -87,6 +91,8 @@ priv fn fts_batch_slot(cat: Catalog, prog: Program) -> Option<u64> fails { Error
             if ft.content is .ContentlessDelete { return .None }
             for dest in ins.targets {
                 if dest is .Column(ci) && ci.raw.to_u64() >= ft.cols.len() { return .None }
+                // Without content of its own a table takes the same rowid twice; _docsize tells.
+                if dest is .Rowid && !(ft.content is .Normal) && !ft.columnsize { return .None }
             }
             .Some(slot)
         }

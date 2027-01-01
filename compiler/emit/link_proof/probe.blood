@@ -221,28 +221,6 @@ priv fn lp_push_env_search_dirs(env_name: str, mut dirs: Vec<str>) -> bool needs
     true
 }
 
-/// Exact linker library filename candidates for `prove_native_inputs`: on Windows MSVC/`win_lld`,
-/// matches `win_lld.blood:530-534` (`["$l.lib"]` or `[l]` if ending in `.lib`, NEVER `lib$l.lib` / `lib$l.a`).
-/// On Apple, ld64 neither strips GNU ld's `-l:` prefix nor prefixes `-l*.o` (it looks up literal
-/// object names, including relative subpaths); reject both before GNU colon handling by returning
-/// `[]` so `lp_hash_search_chain_inspect` fails closed conservatively.
-priv fn lp_lib_cands(l: str, os: NativeLibOs) -> Vec<str> {
-    if os is .Apple && (l.starts_with(":") || l.ends_with(".o")) {
-        return []
-    }
-    if l.starts_with(":") {
-        return if l.len() > 1 { [l[1..l.len()].clone()] } else { [] }
-    }
-    match os {
-        .Windows => if blood.drive_core.ascii_ends_with_ignore_case(l, ".lib") {
-            [l.clone()]
-        } else {
-            ["$l.lib"]
-        }
-        .Apple | .Elf => native_lib_cands(l, os)
-    }
-}
-
 priv fn lp_darwin_shim_fid_checked(shim_path: str) -> (bool, Option<std.sys.FileId>) needs { std.os.Libc } {
     let exists = try {
         provide { std.sys.SystemFs } { std.sys.Fs.exists(shim_path)? }

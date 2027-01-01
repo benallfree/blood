@@ -1,0 +1,67 @@
+/// CRC-32 by folding with Arm's `pmull`, 256 bytes at a time.
+namespace compiler;
+
+pub fn arm64_crc32(cpu: CpuBuild) -> Option<CpuRoutine> {
+    if !eval_arm_crypto(cpu.attrs).clmul { return .None }
+    if arm64_level(cpu) is .NeonCrypto {
+        return .Some(CpuRoutine { function: "@__blood_crc32_ieee_arm", asks_cpu: false, declare: declare_crc32_arm, define: define_crc32_arm })
+    }
+    if target_arm_feature(cpu.target, .Pmull).is_none() { return .None }
+    .Some(CpuRoutine { function: "@__blood_crc32_ieee_dispatch", asks_cpu: false, declare: declare_crc32_arm_probed, define: define_crc32_arm_probed })
+}
+
+/// The byte shuffle for the last bytes, where the build has NEON.
+priv fn arm64_byte_shuffle(cpu: CpuBuild) -> Option<str> {
+    if arm64_level(cpu) is .Neon | .NeonCrypto { .Some("@llvm.aarch64.neon.tbl1.v16i8") } else { .None }
+}
+
+priv fn declare_crc32_arm(cpu: CpuBuild, mut set: Vec<EmitRow>) {
+    if arm64_byte_shuffle(cpu).is_some() {
+        set.push(c_decl("llvm.aarch64.neon.tbl1.v16i8", "declare <16 x i8> @llvm.aarch64.neon.tbl1.v16i8(<16 x i8>, <16 x i8>) nounwind readnone"))
+    }
+}
+
+priv fn declare_crc32_arm_probed(cpu: CpuBuild, mut set: Vec<EmitRow>) {
+    declare_crc32_arm(cpu, mut set)
+    declare_pmull_probe(cpu, mut set)
+}
+
+priv fn define_crc32_arm(cpu: CpuBuild, mut traps: TrapSiteTable) {
+    let shuffle = arm64_byte_shuffle(cpu)
+    push_pmull_decls(cpu, mut traps)
+    if shuffle.is_some() { traps.sites.push(global_row("@__blood_crc32_shuf", crc32_shuf_global(), true)) }
+    traps.allocs.push(text_def_row("@__blood_crc32_arm_clmul", crc32_arm_clmul_ir(), true))
+    traps.allocs.push(text_def_row("@__blood_crc32_arm_clmul_fold", crc32_arm_fold1_ir(), true))
+    traps.allocs.push(text_def_row("@__blood_crc32_ieee_arm", crc32_fold_ir("@__blood_crc32_ieee_arm", "@__blood_crc32_arm_clmul", CrcFoldWidth.Wide16, shuffle), true))
+}
+
+priv fn define_crc32_arm_probed(cpu: CpuBuild, mut traps: TrapSiteTable) {
+    let .Some(probe) = target_arm_feature(cpu.target, .Pmull) else { return }
+    traps.allocs.push(crc32_software_row())
+    define_crc32_arm(cpu, mut traps)
+    traps.sites.push(probe.flag_row())
+    traps.allocs.push(text_def_row("@__blood_crc32_ieee_dispatch", crc32_arm_dispatch_ir(probe.dispatch_ir()), true))
+}
+
+priv fn crc32_arm_clmul_ir() -> str {
+    "define internal fastcc <2 x i64> @__blood_crc32_arm_clmul(i64 %a, i64 %b) alwaysinline nofree nosync memory(none) #3 {\nentry:\n  %p = call <16 x i8> @llvm.aarch64.neon.pmull64(i64 %a, i64 %b)\n  %v = bitcast <16 x i8> %p to <2 x i64>\n  ret <2 x i64> %v\n}\n"
+}
+
+priv fn crc32_arm_fold1_ir() -> str {
+    let out: str = ""
+    out.push("define internal fastcc <2 x i64> @__blood_crc32_arm_clmul_fold(<2 x i64> %x, <2 x i64> %d, i64 %k0, i64 %k1) alwaysinline nofree nosync memory(none) #3 {\n")
+    out.push("entry:\n  %xl = extractelement <2 x i64> %x, i32 0\n  %xh = extractelement <2 x i64> %x, i32 1\n")
+    out.push("  %a = call fastcc <2 x i64> @__blood_crc32_arm_clmul(i64 %xl, i64 %k0)\n  %b = call fastcc <2 x i64> @__blood_crc32_arm_clmul(i64 %xh, i64 %k1)\n")
+    out.push("  %t = xor <2 x i64> %a, %b\n  %r = xor <2 x i64> %t, %d\n  ret <2 x i64> %r\n}\n")
+    out
+}
+
+priv fn crc32_arm_dispatch_ir(probe: str) -> str {
+    let out: str = ""
+    out.push("define internal fastcc i32 @__blood_crc32_ieee_dispatch(i32 %crc, ptr %buf, i64 %len) #0 {\n")
+    out.push(probe)
+    out.push("  %use_hw = icmp eq i8 %cur, 2\n  br i1 %use_hw, label %hw, label %sw\n")
+    out.push("hw:\n  %rh = tail call fastcc i32 @__blood_crc32_ieee_arm(i32 %crc, ptr %buf, i64 %len)\n  ret i32 %rh\n")
+    out.push("sw:\n  %rs = tail call fastcc i32 @__blood_crc32_ieee_sw(i32 %crc, ptr %buf, i64 %len)\n  ret i32 %rs\n}\n")
+    out
+}

@@ -206,7 +206,7 @@ priv fn libllvm_check_level(level: i32) fails { LlvmFault } {
 priv fn libllvm_is_non_elf_triple(triple: str) -> bool {
     if triple.trim().len == 0u64 { return !std.os.linux() }
     match cc_parsed_target(triple) {
-        Option.Some(pt) => !pt.is_elf()
+        Option.Some(pt) => !pt.obj_format().files().symbol_sections
         Option.None => true
     }
 }
@@ -503,7 +503,7 @@ priv fn libllvm_compile_units_tiered(l: Llvm, units: [EmittedUnit], unit_indices
     for lv in levels { if lv != o.level { libllvm_check_level(lv)? } }
     libllvm_ensure_target(l, o.triple)?
     let resolved_elf = o.elf && match cc_target_resolved(o.triple) {
-        Option.Some(pt) => pt.is_elf()
+        Option.Some(pt) => pt.obj_format().files().symbol_sections
         Option.None => false
     }
     let worker_o = if resolved_elf == o.elf { o.clone() } else {
@@ -991,11 +991,11 @@ priv fn Llvm.compile_unit(l: Llvm, u: EmittedUnit, o: ObjOptions, tm: u64, trace
 /// `LLVMCodeModelSmall` (3) shared by [[Llvm.make_machine]] and [[ObjKeyBase]].
 priv const LIBLLVM_CODE_MODEL: i32 = 3i32
 
-/// `LLVMRelocMode` for `triple`: default/static (0) on WebAssembly (addresses are already
-/// relative, so no GOT or GOT relocations are emitted), PIC (2) everywhere else. Shared by
+/// `LLVMRelocMode` for `triple`: default/static (0) where the object format takes no
+/// position-independent code (WebAssembly and bare metal), PIC (2) everywhere else. Shared by
 /// [[Llvm.make_machine]] and [[ObjKeyBase]].
 priv fn libllvm_reloc_mode(triple: str) -> i32 {
-    if cc_parsed_target(triple) is Option.Some(pt) && pt.is_wasm() { 0i32 } else { 2i32 }
+    if cc_parsed_target(triple) is Option.Some(pt) && !pt.obj_format().files().pic_code { 0i32 } else { 2i32 }
 }
 
 /// A fresh `LLVMTargetMachineRef` for `o` (its triple, CPU, features, codegen level, PIC and code

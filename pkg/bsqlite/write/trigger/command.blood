@@ -1,0 +1,263 @@
+/// Commands of a trigger body: their syntax, and the NEW, OLD and RAISE words inside them.
+/// NEW.x and OLD.x become bound values, as parameters do, so a command runs through the
+/// same planner and executor as an ordinary statement.
+namespace bsqlite
+
+/// An `Error.Sql` at or above this offset is a RAISE; the rest is its number in the command.
+priv const RAISE_BASE: u64 = 0x5241_4953_0000_0000
+
+/// One RAISE of a command: its whole text and its message.
+@derive(Copy)
+priv struct RaiseSite { priv kind: RaiseKind, priv at: u64, priv end: u64, priv message: u64, priv message_end: u64 }
+
+/// A command's text with the places where it reads the changed row or raises.
+priv struct RowWords {
+    priv uses: Vec<SlotUse> = [], priv reads: Vec<RegisterRead> = [], priv raises: Vec<RaiseSite> = [],
+    /// The first NEW.x or OLD.x that names no column of the trigger's table.
+    priv missing: str = "",
+}
+
+/// The parts of a command that come before its rows and expressions.
+priv struct CommandHead {
+    priv verb: TriggerVerb, priv table: str = "", priv alias: str = "", priv fields: Vec<str> = [], priv mode: Option<ConflictPolicy> = .None,
+    /// Where the rows of an INSERT start and end, and where its ON CONFLICT clauses end.
+    priv source: u64 = 0, priv stop: u64 = 0, priv end: u64 = 0,
+}
+
+priv fn use_at(p: Parser, off: u64) -> Option<SlotUse> {
+    let .Some(src) = p.slots else { return .None }
+    let .Some(base) = src.base else { return .None }
+    if src.uses.len == 0 { return .None }
+    let found = (try slot_at(src.uses, base + off)).ok()
+    if found is .Some(hit) && hit.kind == .Value { return .None }
+    found
+}
+
+/// Reads NEW.x, OLD.x or RAISE(...) at `t`, when the text may hold them there.
+priv fn trigger_word(mut p: Parser, mut q: Query, t: Token) -> Option<ExprId> fails { Error } {
+    let raise = t.kind == TK_IDENT && p.punct('(') && tok_is(p.b, t, "RAISE")
+    if raise && (p.syntax is .StoredRead | .Track) { return .Some(parse_raise(mut p, mut q, 0)?) }
+    let .Some(site) = use_at(p, t.off) else { return .None }
+    if site.kind == .Raise {
+        if !raise { return .None }
+        return .Some(parse_raise(mut p, mut q, site.slot.raw)?)
+    }
+    let base = if p.slots is .Some(src) { src.base ?? 0 } else { 0 }
+    while base + p.peek().off < site.end { p.pos += 1 }
+    let id = push_node(mut q, .Extension(q.operands.len().to_u32()))
+    if site.kind == .RowId { q.exprs[id.raw].affinity = .Integer }
+    if site.aff != .None { q.exprs[id.raw].affinity = site.aff }
+    q.exprs[id.raw].register_coll = site.coll
+    q.operands.push(Operand { node: id, slot: site.slot })
+    .Some(id)
+}
+
+/// The message is read here for its syntax only. It is evaluated when the RAISE is reached.
+priv fn parse_raise(mut p: Parser, mut q: Query, number: u32) -> ExprId fails { Error } {
+    p.expect_punct('(')?
+    if !p.consume("IGNORE") {
+        if !p.consume("FAIL") && !p.consume("ROLLBACK") { p.expect("ABORT")? }
+        p.expect_punct(',')?
+        let message = empty_query()
+        let _ = parse_expr(mut p, mut message, 0)?
+    }
+    p.expect_punct(')')?
+    let site = push_node(mut q, .Lit(.Int(number.to_i64())))
+    scalar_call(mut q, .Core(.Raise), [site])
+}
+
+/// A result column that is only NEW.x or OLD.x is named x, as any other column is.
+priv fn row_column_label(p: Parser, t: Token) -> Option<str> {
+    if p.pos == 0 { return .None }
+    let .Some(site) = use_at(p, t.off) else { return .None }
+    let last = p.toks[p.pos - 1]
+    if site.kind == .Raise || tok_after(last) - t.off != site.end - site.at { return .None }
+    .Some(span_text(p.b, last))
+}
+
+/// Finds the NEW.x, OLD.x and RAISE words of a command of a trigger on `owner`.
+priv fn row_words(sql: str, owner: Table, verb: RowVerb) -> RowWords fails { Error } {
+    let out = RowWords {}
+    let toks = trigger_tokens(sql)?
+    for i in 0..toks.len() {
+        let t = toks[i]
+        if !is_ident_token(t) || (i != 0 && tok_punct(sql, toks[i - 1], '.')) || i + 2 >= toks.len() { continue }
+        if t.kind == TK_IDENT && tok_is(sql, t, "RAISE") && tok_punct(sql, toks[i + 1], '(') {
+            if raise_site(sql, toks.view_of(), i) is .Some(site) {
+                out.uses.push(SlotUse { at: t.off, end: tok_after(t), slot: ParamId { raw: out.raises.len().to_u32() }, kind: .Raise })
+                out.raises.push(site)
+            }
+            continue
+        }
+        if !tok_punct(sql, toks[i + 1], '.') || !is_ident_token(toks[i + 2]) { continue }
+        let word = span_text(sql, t)
+        let side: RegisterSide = if name_eq(word, "new") { .New } else if name_eq(word, "old") { .Old } else { continue }
+        let wrong = (side is .Old && verb == .Insert) || (side is .New && verb == .Delete)
+        let found: Option<Target> = if wrong { .None } else { (try target_column(owner, span_text(sql, toks[i + 2]))).ok() }
+        let .Some(target) = found else {
+            if out.missing.len() == 0 { out.missing = "${raw_text(sql, t)}.${raw_text(sql, toks[i + 2])}" }
+            continue
+        }
+        let id = register_id(mut out.reads, side, target)
+        let coll: Option<Collation> = if target is .Column(c) { .Some(owner.cols[c.raw].coll) } else { .None }
+        let kind: UseKind = if target is .Rowid { .RowId } else { .RowColumn }
+        out.uses.push(SlotUse { at: t.off, end: tok_after(toks[i + 2]), slot: ParamId { raw: id.to_u32() }, kind, coll })
+    }
+    out
+}
+
+priv fn raise_site(sql: str, toks: [Token], at: u64) -> Option<RaiseSite> {
+    if at + 3 >= toks.len { return .None }
+    let word = toks[at + 2]
+    let kind: RaiseKind = if tok_is(sql, word, "IGNORE") { .Ignore } else if tok_is(sql, word, "FAIL") { .Fail }
+        else if tok_is(sql, word, "ROLLBACK") { .Rollback } else { .Abort }
+    let depth = 0u64
+    for i in at + 1..toks.len {
+        if tok_punct(sql, toks[i], '(') { depth += 1 }
+        if !tok_punct(sql, toks[i], ')') { continue }
+        depth -= 1
+        if depth != 0 { continue }
+        let message = if tok_punct(sql, toks[at + 3], ',') { tok_after(toks[at + 3]) } else { toks[i].off }
+        return .Some(RaiseSite { kind, at: toks[at].off, end: tok_after(toks[i]), message, message_end: toks[i].off })
+    }
+    .None
+}
+
+/// Reads a command up to its rows or expressions. Trigger commands have a narrower grammar than
+/// ordinary statements: no schema name before the table, no DEFAULT VALUES or RETURNING.
+priv fn command_head(sql: str) -> CommandHead fails { Error } {
+    let p = Parser { b: sql, toks: trigger_tokens(sql)?, params: [], pos: 0, syntax: .StoredRead,
+        slots: .Some(SlotSource { uses: [], base: .None }) }
+    if is_read(sql, p.peek()) { return CommandHead { verb: .Select, stop: sql.len, end: sql.len } }
+    let replace = p.consume("REPLACE")
+    let verb: TriggerVerb = if replace || p.consume("INSERT") { .Insert } else if p.consume("UPDATE") { .Update }
+        else { p.expect("DELETE")?; p.expect("FROM")?; .Delete }
+    let mode: Option<ConflictPolicy> = if replace { .Some(.Replace) } else if verb == .Delete { .None } else { conflict_policy(mut p)? }
+    if verb == .Insert { p.expect("INTO")? }
+    let table = p.ident()?
+    if p.punct('.') { fail Error.Sql { at: p.peek().off } }
+    let alias = if p.consume("AS") { p.ident()? } else { table.clone() }
+    // An alias of new or old would hide the changed row.
+    if is_row_name(alias) && alias != table { fail Error.Unsupported }
+    if verb != .Insert { return CommandHead { verb, table, alias, mode, source: p.peek().off, stop: sql.len, end: sql.len } }
+    let fields: Vec<str> = if p.punct('(') { ident_list(mut p)? } else { [] }
+    let source = p.peek().off
+    if !is_read(sql, p.peek()) { fail Error.Sql { at: source } }
+    let tail = insert_tail(sql_extent(sql, 0)?, 0)
+    CommandHead { verb, table, alias, fields, mode, source, stop: tail.values_end, end: tail.returning }
+}
+
+/// Checks a command's syntax when its trigger is created or read from a file. Names are
+/// looked up when the trigger first runs, as in SQLite.
+priv fn check_trigger_command(sql: str) fails { Error } {
+    let head = command_head(sql)?
+    let statements = 0u64
+    if head.verb == .Select || head.verb == .Insert {
+        let text = sql[head.source..head.stop].clone()
+        let checked = try check_read_tree(text, .None, .Stored, 0, mut statements)
+        if checked is .Err(e) { fail moved_fault(e, head.source) }
+        if head.stop == head.end { return }
+        let next = lex_at(sql, tok_after(lex_at(sql, tok_after(lex_at(sql, head.stop)))))
+        if !tok_punct(sql, next, '(') && !tok_is(sql, next, "DO") { fail Error.Sql { at: next.off } }
+        return
+    }
+    let p = Parser { b: sql, toks: trigger_tokens(sql)?, params: [], pos: 0, syntax: .StoredRead,
+        slots: .Some(SlotSource { uses: [], base: .None }) }
+    while p.peek().off < head.source { p.pos += 1 }
+    let q = empty_query()
+    if head.verb == .Update {
+        p.expect("SET")?
+        loop {
+            if p.punct('(') { let _ = ident_list(mut p)? } else { let _ = p.ident()? }
+            p.expect_punct('=')?
+            if p.punct('(') && p.word_at(1, "SELECT") { let _ = parse_primary(mut p, mut q)? }
+            else if paren_row_unwrap(p.b, p.toks.view_of(), p.pos) is .Some { let _ = parse_row_tuple(mut p, mut q)? }
+            else { let _ = parse_expr(mut p, mut q, 0)? }
+            if !p.punct(',') { break }
+            p.pos += 1
+        }
+        if p.consume("FROM") { parse_sources(mut p, mut q)? }
+    }
+    if p.consume("WHERE") { let _ = parse_expr(mut p, mut q, 0)? }
+    end_statement(p)?
+    trigger_check_subqueries(q.subqueries.view_of(), 0)?
+}
+
+/// The same syntax error with its offset counted from an enclosing text.
+priv fn moved_fault(e: Error, by: u64) -> Error {
+    if e is .Sql(at) { return Error.Sql { at: at + by } }
+    e
+}
+
+/// Whether a command reads from, or changes, something called new or old. Such a name can
+/// hide the changed row, so those commands go through the binder that looks at each scope.
+priv fn hides_row_names(sql: str) -> bool {
+    let toks = words_of(sql)
+    let bare = for i in 0..toks.len() {
+        let t = toks[i]
+        if !is_ident_token(t) || !is_row_name(span_text(sql, t)) { continue }
+        if i + 1 < toks.len() && tok_punct(sql, toks[i + 1], '.') { continue }
+        if i != 0 && tok_punct(sql, toks[i - 1], '.') { continue }
+        break true
+    } else { false }
+    if !bare { return sorts_compound_by_row(sql, toks.view_of()) }
+    let first = lex_at(sql, 0)
+    if is_read(sql, first) { return source_named_row(sql, 0) }
+    let .Ok(head) = (try command_head(sql)) else { return false }
+    if head.verb != .Insert && (is_row_name(head.table) || is_row_name(head.alias)) { return true }
+    if head.verb == .Insert { return source_named_row(sql[head.source..head.stop].clone(), 0) }
+    for i in 0..toks.len() {
+        if tok_punct(sql, toks[i], '(') && i + 1 < toks.len() && is_read(sql, toks[i + 1]) {
+            let close = find_close_paren(sql, toks[i].off)
+            if close < sql.len && source_named_row(sql[toks[i + 1].off..close].clone(), 0) { return true }
+        }
+    }
+    false
+}
+
+/// Whether a UNION, EXCEPT or INTERSECT is sorted by NEW.x or OLD.x, which has to be one of its columns.
+priv fn sorts_compound_by_row(sql: str, toks: [Token]) -> bool {
+    let compound = false
+    for i in 0..toks.len {
+        if tok_is(sql, toks[i], "UNION") || tok_is(sql, toks[i], "EXCEPT") || tok_is(sql, toks[i], "INTERSECT") { compound = true }
+        if compound && i + 2 < toks.len && tok_is(sql, toks[i], "BY") && tok_punct(sql, toks[i + 2], '.') &&
+            is_row_name(span_text(sql, toks[i + 1])) { return true }
+    }
+    false
+}
+
+priv fn is_row_name(name: str) -> bool { name_eq(name, "new") || name_eq(name, "old") }
+
+priv fn source_named_row(sql: str, depth: u64) -> bool {
+    if depth > 16 { return false }
+    let .Ok(q) = (try read_syntax(sql, [], .Some(SlotSource { uses: [], base: .None }), .StoredRead)) else { return false }
+    for src in q.sources {
+        if !source_is_unnamed(src) && is_row_name(src.alias ?? src.name) { return true }
+        if src.sql.len() != 0 && source_named_row(src.sql, depth + 1) { return true }
+    }
+    for c in q.ctes { if source_named_row(c.sql, depth + 1) { return true } }
+    for a in q.arms { if source_named_row(a.sql, depth + 1) { return true } }
+    for s in q.subqueries { if source_named_row(s.sql, depth + 1) { return true } }
+    false
+}
+
+/// SQLite's words for a command that names something its schema doesn't have.
+@cold
+priv fn command_fault(schema: Schema, sql: str, words: RowWords, e: Error) -> str {
+    if words.missing.len() != 0 { return "no such column: ${words.missing}" }
+    // The changed row's values and the RAISEs stand for constants, which can't be missing.
+    let plain = std.text.with_capacity(sql.len)
+    let from = 0u64
+    for site in words.uses {
+        if site.at < from { continue }
+        plain.push(sql[from..site.at])
+        plain.push("NULL")
+        from = if site.kind == .Raise { words.raises[site.slot.raw].end } else { site.end }
+    }
+    plain.push(sql[from..sql.len])
+    let (text, _) = explain_failure(schema, plain, e)
+    if std.text.starts_with(text, "no such table: ") && !std.text.contains(text, "main.") {
+        return "no such table: main.${text[15..text.len]}"
+    }
+    text
+}

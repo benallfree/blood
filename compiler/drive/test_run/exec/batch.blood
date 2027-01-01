@@ -455,14 +455,16 @@ fn k2_batch_eligible(t: blood.runner.SelectedTest, cut: Option<str>, policy: blo
         return false
     }
     match exec {
-        .Image(dev_img, _, _) => match dev_img {
-            .X64(_) => k2_cohort_lane(t, .Assemble(.X64), policy) is .Some(.Direct(.X64))
-                && std.os.linux() && blood.drive_core.env_text("BLOOD_DEV_JIT") != "0"
-            // On macOS, batch both cacheable ARM64 cohorts (via the resident MAP_JIT worker in
-            // `k2_flush_native_batch` unless `BLOOD_DEV_JIT=0`) and host-effectful cohorts
-            // (via `posix_spawn`), leaving `!cacheable && policy.jit` to the refusal path.
-            .Arm64(_) => k2_cohort_lane(t, .Assemble(.Arm64), policy) is .Some(.Direct(.Arm64))
-                && k2_arm64_batch_eligible(std.os.macos(), tier.cacheable(), policy.jit)
+        .Image(dev_img, _, _) => {
+            let .Some(on) = dev_img.target() else { return false }
+            if !(k2_cohort_lane(t, .Assemble(on), policy) is .Some(.Direct(_))) { return false }
+            match dev_img {
+                .X64(_) => std.os.linux() && blood.drive_core.env_text("BLOOD_DEV_JIT") != "0"
+                // On macOS, batch both cacheable ARM64 cohorts (via the resident MAP_JIT worker in
+                // `k2_flush_native_batch` unless `BLOOD_DEV_JIT=0`) and host-effectful cohorts
+                // (via `posix_spawn`), leaving `!cacheable && policy.jit` to the refusal path.
+                .Arm64(_) => k2_arm64_batch_eligible(std.os.macos(), tier.cacheable(), policy.jit)
+            }
         }
         .Binary(_, _) => true
         .Bundle(_, _, _) => false

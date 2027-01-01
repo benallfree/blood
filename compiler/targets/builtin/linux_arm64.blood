@@ -1,0 +1,87 @@
+/// Linux on arm64, with glibc or musl.
+namespace compiler;
+
+pub const TARGET_LINUX_ARM64: TargetDefinition = TargetDefinition {
+    target: .Aarch64Linux,
+    name: .Some("linux-arm64"),
+    triple: "aarch64-unknown-linux-gnu",
+    cpu: CPU_ARM64,
+    system: SYSTEM_LINUX_GNU,
+    chip: .None,
+    c_abi: .Aapcs64, c_narrow_int_ext: .None, c_bool_ext: .None,
+    c_callers_extend: true, stack_probe_attrs: STACK_PROBE_NATIVE_ATTRS,
+    c_ignores_record_align: true, c_packs_stack_args: false, trap_sites_point_to_owner: false,
+    clang_triple: .None, std_archive: true,
+    variadic_floats_in_gprs: false, objc_stret: false,
+    data_layout: "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128",
+    cpu_flag: .Some("-march=armv8.2-a+dotprod+lse"),
+    crash_layout: .Some(CrashTargetLayout {
+        sigbus: 7, sig_unblock: 1, sa_size: 152, sa_handler_off: 0, sa_flags_off: 136, sa_flags: LINUX_SA_FLAGS,
+        st_size_off: 16, st_flags_off: 8, si_addr_off: 16, mc_ptr_off: .None,
+        fp_off: 416, sp_off: 432, pc_off: 440, lr_off: .Some(424), ret_sub: 4, map_anon: 32,
+        ss_disable: 2,
+    }),
+    // glibc's and musl's `jmp_buf` take 312 bytes on arm64.
+    setjmp: TargetSetjmpAbi { jmp_buf_bytes: 320, ..SETJMP_LINUX },
+    create_new_open_flags: .Some(LINUX_CREATE_NEW | std.os.o_nofollow_for(true, .Aarch64)),
+}
+
+pub const TARGET_LINUX_ARM64_MUSL: TargetDefinition = TargetDefinition {
+    name: .None, triple: "aarch64-unknown-linux-musl", system: SYSTEM_LINUX_MUSL, ..TARGET_LINUX_ARM64
+}
+
+/// `SYS_futex` is 98 in Linux's generic table, which arm64 uses.
+priv fn linux_arm64_futex_wake_all(mut out: str) {
+    push_futex_syscall_wake_all(mut out, DECL_LINUX_SYSCALL_LINE, "98")
+}
+
+pub fn linux_arm64_park(mut out: str, mut fe: FnEmitter, on: ParkCall) { push_futex_park(mut out, mut fe, on, "98") }
+
+priv const A64_STACK_PAGE: u64 = 4096u64
+priv const A64_UNPROBED_LIMIT: u64 = 1024u64
+
+/// Linux has no chkstk helper. Every AArch64 prologue starts with `stp x29, x30, [sp, #-16]!`,
+/// so reservations under 1 KiB skip probing (a frame plus nested outgoing call and callee `stp`
+/// stays at most 2,032 bytes, well under 4 KiB, keeping small frames byte-identical to Darwin).
+/// For 1 KiB or more, subtract and touch the first 1 KiB strictly inside `[old_sp - n, old_sp)`
+/// (never writing at or above the incoming `sp`, preserving saved `x29` and caller slots while
+/// landing at `<= 3,040` bytes below the prior probe), then step down every 4 KiB and touch any
+/// remaining tail so final `sp` is probed. `x16` is volatile scratch, leaving `.Acc` (x9) live.
+priv fn a64_linux_reserve(mut a: CodeBuffer, n: u64) {
+    if n == 0u64 { return }
+    if n < A64_UNPROBED_LIMIT {
+        add_imm_any(mut a, XReg.Sp, XReg.Sp, -n.to_i32())
+        return
+    }
+    add_imm_any(mut a, XReg.Sp, XReg.Sp, -A64_UNPROBED_LIMIT.to_i32())
+    str_x(mut a, XReg.Xzr, XReg.Sp, 0)
+    let rem = n - A64_UNPROBED_LIMIT
+    let tail = rem % A64_STACK_PAGE
+    let full = rem - tail
+    if full != 0u64 {
+        let step = -A64_STACK_PAGE.to_i32()
+        mov_imm64(mut a, XReg.X16, full)
+        let probe = a.label()
+        let _ = a.bind(probe)
+        add_imm_any(mut a, XReg.Sp, XReg.Sp, step)
+        str_x(mut a, XReg.Xzr, XReg.Sp, 0)
+        add_imm_any(mut a, XReg.X16, XReg.X16, step)
+        cbnz(mut a, XReg.X16, probe)
+    }
+    if tail != 0u64 {
+        add_imm_any(mut a, XReg.Sp, XReg.Sp, -tail.to_i32())
+        str_x(mut a, XReg.Xzr, XReg.Sp, 0)
+    }
+}
+priv fn linux_arm64_reserve(mut c: NativeCode, n: u64) { a64_linux_reserve(mut c.code, n) }
+priv fn linux_arm64_native_park(mut c: NativeCode, b: NativeBody, op: ParkOp, addr: u32, expected: Option<u32>) -> Result<(), NativeGap> {
+    try linux_native_park(mut c, b, op, addr, expected, 98)
+}
+
+pub fn linux_arm64_machine() -> Machine {
+    arm64_machine(move ARM64_CALLS, MachineSystem { symbol_prefix: ELF_FILES.symbol_prefix, reserve: linux_arm64_reserve, park: linux_arm64_native_park })
+}
+
+pub fn linux_arm64_hooks() -> TargetHooks {
+    TargetHooks { machine: .Some(linux_arm64_machine), ..linux_hooks(linux_arm64_park, linux_arm64_futex_wake_all, arm64_cpu_hooks()) }
+}

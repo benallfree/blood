@@ -1,0 +1,7 @@
+/// `nrf52840`: the nRF52840's device registers, bit fields, named values and interrupt numbers,
+/// generated from Nordic's SVD file. Only names: reading or writing one needs `std.Unsafe`.
+Package {
+    name: "nrf52840"
+    src: "."
+    caps: []
+}

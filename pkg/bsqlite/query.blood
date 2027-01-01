@@ -173,7 +173,7 @@ priv fn finish(q: Query, t: TableRef, plan: Plan, mode: Run, move acc: Acc, mut 
     if q.order.len() > 0 {
         sort_results(q, mut acc.results.rows)?
     }
-    let retained = acc.results.retained
+    let retained = acc.results.retained - acc.results.base
     let skipped = acc.results.skipped
     let row_errs = move acc.results.row_errs
     let poison_errs = move acc.results.poison_errs
@@ -239,7 +239,7 @@ priv fn deliver_flat(q: Query, mode: Run, move rows: OrderRows, mut rel: Relatio
     if mode.destination is .Typed {
         if mode.pull && mode.depth == 0 {
             if start == 0 && end == n {
-                charge(mut rel.retained, rows.retained)?
+                charge(mut rel.retained, rows.retained - rows.base)?
             } else {
                 for i in start..end {
                     let base = rows.slots[i].idx.to_u64() * w
@@ -319,10 +319,11 @@ priv fn pick_count_index(s: Schema, q: Query, t: TableRef) -> u32 {
 }
 
 priv fn run_bound(mut p: Pager, mut q: Query, t: TableRef, s: Schema, mut env: Scope, ids: [u64], mode: Run, mut rel: Relation, mut out: Output) -> Outcome needs { std.sys.Fs } fails { Error } {
-    fts_reject_unlowered_pre(q, s, env)?
+    fts_reject_unlowered_pre(mut p, q, s, env)?
     if q.has_per_row_sub || q.has_empty_in_sub { validate_per_row_subs(mut p, mut q, t, s, mut env, mode.depth + 1)? }
     for set in mut q.sets { set.hash_key = env.hash_key }
     bind_query(mut q, t)?
+    if q.has_per_row_sub { split_row_filter(mut q) }
     if !env.used_nondet && query_exprs_nondet(q) { env.used_nondet = true }
     if rel.order_keys.len() > 0 { match_compound_order(q, s, t, rel.order_wrapped_values, mut rel.order_keys)? }
     match mode.key_proj {
@@ -576,6 +577,7 @@ priv fn run_plan(mut p: Pager, mut q: Query, t: TableRef, s: Schema, mut env: Sc
         }
     }
     let acc: Acc = accumulator_with_key(q, mode.header, env.hash_key)
+    count_kept(mut acc, p.retained_base)
     let wr_disj: Option<DisjunctiveIndex> = if t.without_rowid && q.filter is .Some(fe) &&
         has_disjunctive_conjunct(q, fe, 0) {
         let forced = q.sources.len() > 0 && q.sources[0].hint is .Force
@@ -675,6 +677,12 @@ priv fn run_plan(mut p: Pager, mut q: Query, t: TableRef, s: Schema, mut env: Sc
 
 priv fn run_query(mut p: Pager, mut q: Query, s: Schema, mut env: Scope, mode: Run, mut rel: Relation, mut out: Output) -> Outcome needs { std.sys.Fs } fails { Error } {
     if mode.depth > 16 || env.statements >= 128 { fail Error.ResourceLimit }
+    for src in q.sources {
+        if !src.called { continue }
+        let named = for c in q.ctes { if name_eq(c.name, src.name) { break true } } else { false }
+        if s.table_index(src.name) is .Some || s.view_index(src.name) is .Some ||
+            (!src.in_main && (named || lookup_cte(env, src.name) is .Some)) { fail fts_refuse(mut p, "'${src.name}' is not a function") }
+    }
     env.schema_trust = schema_trust(p)
     let gated = view_trust_gated(env.trust_check, env.view_stack.len())
     if ((!p.trusted_schema && gated) || env.pass is .Describe) && query_has_untrusted(q) {
@@ -757,8 +765,10 @@ priv fn run_query(mut p: Pager, mut q: Query, s: Schema, mut env: Scope, mode: R
         }
     } else {
         if s.fts.len() != 0 { env.fts_plans = fts_prepare_query(mut p, mut q, s, mut env, mode.depth + 1)? }
+        env.cte_cap = if q.ctes.len() + env.bindings.len() != 0 { plain_row_cap(q) } else { .None }
         prepare_sources(mut p, mut q, s, mut env, mode.depth + 1, mode.exists_only, mode.pushed, mut cols, mut ids)?
-        if env.fts_plans.len() != 0 { fts_bind_bm25_slots(mut q, cols.view_of(), env.fts_plans.view_of())? }
+        env.cte_cap = .None
+        if env.fts_plans.len() != 0 { fts_bind_slots(mut q, cols.view_of(), env.fts_plans.view_of())? }
         TableRef { cols: cols.view_of(), rowid_alias: .None, root: 0 }
     }
     let result: Outcome = run_bound(mut p, mut q, t, s, mut env, ids.view_of(), mode, mut rel, mut out)?
@@ -846,7 +856,7 @@ priv fn run_query(mut p: Pager, mut q: Query, s: Schema, mut env: Scope, mode: R
 }
 
 priv fn run(mut p: Pager, mut q: Query, s: Schema, mode: Run, mut out: Output) -> Outcome needs { std.sys.Fs } fails { Error } {
-    let env: Scope = Scope { tables: [], retained: 0, statements: 0, params: [], hash_key: s.hash_key }
+    let env: Scope = Scope { tables: [], retained: p.retained_base, statements: 0, params: [], hash_key: s.hash_key }
     let rel: Relation = relation()
     run_query(mut p, mut q, s, mut env, mode, mut rel, mut out)?
 }

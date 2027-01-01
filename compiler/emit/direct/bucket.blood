@@ -22,7 +22,7 @@ pub struct DirectBucketJob {
     locate: compiler.LocateMode = compiler.LocateMode.Off
     sanitizer: compiler.Sanitizer = compiler.Sanitizer.None
     optimized: bool = true
-    /// Whether `PCLMULQDQ` twin specialization runs on this bucket (`.Disabled` for `-Os`/`-Oz`).
+    /// Whether carry-less multiply twin specialization runs on this bucket (`.Disabled` for `-Os`/`-Oz`).
     pub clmul_mode: ClmulOptimizationMode = .Enabled
     /// Whether attached leaves emit `available_externally` bodies or only feed `@export` checks.
     pub leaf_emit: compiler.LeafEmitMode = .Emit
@@ -86,7 +86,7 @@ priv fn emit_direct_worker_ctx_from_table(move table: EmitFrozenTable) -> Direct
     let unchecked_bounds = table.unchecked_bounds
     let recoverable_handles = table.recoverable_handles
     let apple_objc = table.apple_objc
-    let simd_isa = table.simd_isa
+    let cpu_level = table.cpu_level
     let target_attrs = table.target_attrs
     let target = compiler.target_from_triple(target_str) ?? fail EmitFault.InvalidTarget { target: target_str.clone() }
     let rt_table = compiler.runtime_decls_for_target(table.rt_mode, target)
@@ -137,7 +137,7 @@ priv fn emit_direct_worker_ctx_from_table(move table: EmitFrozenTable) -> Direct
     }
     let opts = blood.link.UnitDirectOptions {
         target: target_str.clone(), located: false, unchecked_bounds,
-        recoverable_handles, apple_objc, simd_isa, rt_mode: table.rt_mode, target_attrs,
+        recoverable_handles, apple_objc, cpu_level, rt_mode: table.rt_mode, target_attrs,
     }
     let debug_labels = Map.new<blood.link.LayoutId, str>()
     for (id, name) in table.debug_labels { debug_labels.insert(id, name.clone()) }
@@ -536,7 +536,7 @@ priv fn emit_direct_run_bucket_core(
         // shard; under `InspectOnly`, every `@export` unit in the shard may inspect the same leaf.
         if emit_leaves {
             clmul_record_emitted_leaf_twins(
-                rows.view_of(), leaf_twin_syms.view_of(), mut emitted_leaf_twins,
+                rows.view_of(), leaf_twin_syms.view_of(), clmul_plan.suffix, mut emitted_leaf_twins,
             )
             for lid in attached {
                 if skip_leaf_ids.insert(lid) && remaining_leaves > 0 {

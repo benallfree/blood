@@ -34,12 +34,12 @@ pub struct CheckpointStatus {
 pub service Sqlite {
     /// Read a single-row, single-integer `PRAGMA <name>` on the writer connection.
     /// `name` is validated via `sql.validate_ident` (fails `sql.Error.Usage` if invalid or
-    /// unsupported, `sql.Error.NotFound` on 0 rows, `sql.Error.Decode` on non-integer or !=1 cell).
+    /// unsupported, `sql.Error.NotFound` on 0 rows as for an unknown pragma, `sql.Error.Decode` on non-integer or !=1 cell).
     fn pragma_i64(name: str) -> i64 fails { sql.Error }
 
     /// Read a single-row, single-text `PRAGMA <name>` on the writer connection.
     /// `name` is validated via `sql.validate_ident` (fails `sql.Error.Usage` if invalid or
-    /// unsupported, `sql.Error.NotFound` on 0 rows, `sql.Error.Decode` on non-text or !=1 cell).
+    /// unsupported, `sql.Error.NotFound` on 0 rows as for an unknown pragma, `sql.Error.Decode` on non-text or !=1 cell).
     fn pragma_str(name: str) -> str fails { sql.Error }
 
     /// Execute a single `PRAGMA <pragma>` statement on the writer connection, discarding rows.

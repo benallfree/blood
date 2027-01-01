@@ -1,0 +1,109 @@
+/// What the profiler has to know about a CPU to read its code. A new CPU gets a file here and a line
+/// in [[prof_cpu]].
+namespace blood.drive;
+
+pub struct ProfCpu {
+    /// The CPU's name in reports.
+    pub name: str
+    /// What a disassembler calls the CPU in the name of a file format, in lower case. An empty text here
+    /// and in the other lists stands for nothing.
+    pub format_names: [str; 2]
+    /// The flag that `llvm-objdump` needs for the CPU's Mach-O objects, or an empty text.
+    pub macho_flag: str
+    /// The size of the first instruction cache and its label, given whether Apple made the system.
+    pub l1i: fn(bool) -> (u64, str)
+    /// What starts a comment in the CPU's assembly.
+    pub comment_marks: [str; 2]
+    /// Words that can stand in front of a mnemonic.
+    pub prefixes: [str; 2]
+    pub max_insn_bytes: u64
+    /// The instruction that a failed check runs.
+    pub trap_insn: str
+    /// What a report adds to the counts of ordered loads and of divisions.
+    pub load_note: str
+    pub div_note: str
+    /// Counts one instruction of a disassembly.
+    priv count_insn: fn(mut ProfScanAcc, ProfInsn) -> ()
+    /// Finds the loops in a function's bytes: the spans from a backward branch's target to its end.
+    pub backward_branches: fn([u8]) -> Vec<(u64, u64)>
+    /// Counts what a function's bytes do, given its loops and the stack size the compiler reported.
+    priv scan_code: fn([u8], Vec<(u64, u64)>, Option<u64>) -> ProfCodeCounts
+}
+
+@derive(Copy)
+priv struct ProfCodeCounts {
+    priv stack_bytes: u64
+    /// Loads and stores of the stack inside loops.
+    priv spills: u64 = 0
+    priv vzeroupper: u64 = 0
+    priv gathers: u64 = 0
+}
+
+/// The facts about `arch`, or what holds for any CPU when Blood does not know it.
+pub fn prof_cpu(arch: Option<compiler.TargetArch>) -> ProfCpu {
+    let .Some(known) = arch else { return prof_plain_cpu(move "other") }
+    match known {
+        .Aarch64 => prof_arm64()
+        .X86_64 => prof_x64()
+        .Wasm32 => ProfCpu { format_names: ["wasm", ""], ..prof_plain_cpu(move "wasm32") }
+        .Thumbv7em | .Thumbv6m => prof_plain_cpu(move "other")
+    }
+}
+
+/// The facts about the CPU that a report calls `name`.
+priv fn prof_cpu_named(name: str) -> ProfCpu {
+    for arch in compiler.TARGET_ARCHES {
+        let cpu = prof_cpu(.Some(arch))
+        if cpu.name == name { return cpu }
+    }
+    prof_cpu(.None)
+}
+
+/// The CPU with this number in an ELF or Mach-O file.
+priv fn prof_arch_of_elf(machine: u64) -> Option<compiler.TargetArch> {
+    for arch in compiler.TARGET_ARCHES { if arch.tools().elf_machine is .Some(n) && n.to_u64() == machine { return .Some(arch) } }
+    .None
+}
+priv fn prof_arch_of_macho(cpu_type: u64) -> Option<compiler.TargetArch> {
+    for arch in compiler.TARGET_ARCHES { if arch.tools().macho_cpu is .Some(n) && n.to_u64() == cpu_type { return .Some(arch) } }
+    .None
+}
+
+/// A CPU whose code the profiler only counts roughly: it knows the calls and jumps of the common
+/// assembly languages.
+priv fn prof_plain_cpu(move name: str) -> ProfCpu {
+    ProfCpu {
+        name, format_names: ["", ""], macho_flag: "", l1i: prof_no_l1i, comment_marks: ["#", ";"], prefixes: ["", ""],
+        max_insn_bytes: 15, trap_insn: "trap-insns", load_note: "", div_note: "",
+        count_insn: pstat_count_plain_insn, backward_branches: prof_no_branches, scan_code: prof_only_stack,
+    }
+}
+
+priv fn prof_no_l1i(is_apple: bool) -> (u64, str) { (0u64, "n/a") }
+priv fn prof_no_branches(c: [u8]) -> Vec<(u64, u64)> { [] }
+priv fn prof_only_stack(c: [u8], spans: Vec<(u64, u64)>, stack_bytes: Option<u64>) -> ProfCodeCounts {
+    ProfCodeCounts { stack_bytes: stack_bytes ?? 0 }
+}
+
+priv fn pstat_count_plain_insn(mut s: ProfScanAcc, insn: ProfInsn) {
+    pstat_x64_count_vectors(mut s, insn)
+    let mnem: view str = insn.mnem
+    let is_call = pstat_x64_is_call(mnem) || pstat_arm64_is_call(mnem)
+    if is_call {
+        s.calls += 1u64
+        s.prev_kind = ProfInsnKind.Call
+        s.prev_counted_call = true
+    } else if pstat_x64_is_jump(mnem) || pstat_arm64_is_jump(mnem) {
+        s.branches += 1u64
+        s.prev_kind = ProfInsnKind.Jump
+    } else {
+        return
+    }
+    if !pstat_is_trap_sym(pstat_target_sym(insn)) { return }
+    s.trap_calls += 1u64
+    s.prev_counted_trap = true
+    if !is_call {
+        s.calls += 1u64
+        s.prev_counted_call = true
+    }
+}

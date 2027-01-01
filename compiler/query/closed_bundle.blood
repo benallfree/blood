@@ -87,6 +87,9 @@ pub struct ClosedBundle {
     /// The `Key.Inst` head this close stamped at: the view, the stages and the specialization
     /// universe. Zero when the view carried no stamp.
     inst_head: blood.Hash = blood.Hash { a: 0u64, b: 0u64, c: 0u64, d: 0u64 }
+    /// The microcontroller a package describes, for the runtime. The build sets it after the close,
+    /// because no other unit depends on it.
+    pub chip: Option<compiler.ChipDescription> = .None
     /// Backing reader for any `FinalUnit` whose `lazy` handle is `.Some` (populated only by
     /// `QuerySession.closed_with_link_lazy`; `.None` on every eager bundle).
     pub body_store: Option<CloseBodyStore> = .None

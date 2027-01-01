@@ -152,6 +152,8 @@ priv fn parse_win_bound(mut p: Parser, mut q: Query) -> (WinBound, u64) fails { 
         return (WinBound { kind: .CurrentRow }, at)
     }
     let e: ExprId = parse_expr(mut p, mut q, 0)?
+    // SQLite takes only a constant here, and a trigger's NEW.x isn't one.
+    for i in 0..p.pos { if p.toks[i].off >= at && use_at(p, p.toks[i].off) is .Some { fail Error.Sql { at } } }
     if p.consume("PRECEDING") { return (WinBound { kind: .Preceding, expr: .Some(e) }, at) }
     p.expect("FOLLOWING")?
     (WinBound { kind: .Following, expr: .Some(e) }, at)

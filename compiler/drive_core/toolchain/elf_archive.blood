@@ -69,7 +69,7 @@ pub fn elf_staticlib_objcopy_program_with(is_same_linux: bool, llvm_objcopy: Opt
 /// Whether `target` can use a same-architecture Linux host's GNU binutils (`objcopy`, `ld.bfd`).
 /// Android is ELF too, but keeps LLVM tools from the compiler driver even on an AArch64 Linux host.
 pub fn elf_staticlib_host_gnu_tool_ok(target: Target, host: Target) -> bool {
-    host.is_linux() && target.is_linux() && target.arch() == host.arch()
+    host.toolchain().gnu_binutils && target.toolchain().gnu_binutils && target.arch() == host.arch()
 }
 
 /// Locate the ELF `objcopy` on the live host for `target`, pairing `llvm-objcopy` with `cc_path`.
@@ -105,7 +105,7 @@ priv fn elf_resolve_lld_from(lld: LinkLld) -> Option<str> needs { std.os.Libc } 
 /// Locate `ld.lld` on the live host for `target`, pairing with `cc_path` first (never falling back
 /// to plain GNU `ld`, which cannot lower LLVM LTO bitcode without a plugin).
 pub fn elf_staticlib_lld_program(target: Target, cc_path: str) -> Option<str> needs { std.os.Libc } {
-    if target.is_android() {
+    if target.toolchain().sdk_lld is .Some(_) {
         return elf_resolve_lld_from(link_elf_lld_for(target, cc_path))
     }
     if find_host_tool_for_cc("ld.lld", ToolKind.Llvm, cc_path) is .Some(path) {
@@ -254,8 +254,8 @@ priv fn link_elf_static_archive(plan: LinkPlan, inputs: LinkInputs, bundled: [st
     let ld_opt: Option<ElfPrelinkLd> = Option.None
     if need_lto {
         let Option.Some(lld_path) = elf_staticlib_lld_program(plan.target, cc_path) else {
-            let hint = if plan.target.is_android() {
-                "Android requires a sibling `ld.lld` beside the NDK / `BLOOD_CC` `clang`"
+            let hint = if plan.target.toolchain().sdk_lld_hint is .Some(sdk_hint) {
+                sdk_hint.clone()
             } else {
                 "install `lld` or set BLOOD_LLVM_BIN"
             }
@@ -282,8 +282,8 @@ priv fn link_elf_static_archive(plan: LinkPlan, inputs: LinkInputs, bundled: [st
                     "ld (--rt-prefix with GNU objcopy requires GNU ld `--force-group-allocation` to dissolve COMDAT groups; install `llvm` for `llvm-objcopy` or `binutils` for `ld`, or set BLOOD_LLVM_BIN)"
                 } else {
                     let same_linux = elf_staticlib_host_gnu_tool_ok(plan.target, physical_host_target())
-                    let hint = if plan.target.is_android() {
-                        "Android requires a sibling `ld.lld` beside the NDK / `BLOOD_CC` `clang`"
+                    let hint = if plan.target.toolchain().sdk_lld_hint is .Some(sdk_hint) {
+                        sdk_hint.clone()
                     } else if same_linux {
                         "install `lld` (`ld.lld`) or `binutils` (`ld`), or set BLOOD_LLVM_BIN"
                     } else {
@@ -299,8 +299,8 @@ priv fn link_elf_static_archive(plan: LinkPlan, inputs: LinkInputs, bundled: [st
     } else if need_bundle && !need_lto {
         let Option.Some(ld_tool) = elf_staticlib_ld_program(plan.target, cc_path, false) else {
             let same_linux = elf_staticlib_host_gnu_tool_ok(plan.target, physical_host_target())
-            let hint = if plan.target.is_android() {
-                "Android requires a sibling `ld.lld` beside the NDK / `BLOOD_CC` `clang`"
+            let hint = if plan.target.toolchain().sdk_lld_hint is .Some(sdk_hint) {
+                sdk_hint.clone()
             } else if same_linux {
                 "install `lld` (`ld.lld`) or `binutils` (`ld`), or set BLOOD_LLVM_BIN"
             } else {

@@ -1,0 +1,54 @@
+/// What the tools outside Blood call a CPU, and how they treat its programs.
+///
+/// Each CPU states these in its own file under `compiler/targets/cpu/`, and [[TargetArch.tools]]
+/// gives them to the code that runs a linker, `libLLVM` or a profiler.
+namespace compiler;
+
+pub struct CpuTools {
+    /// The CPU's name in Blood's messages.
+    pub name: str
+    /// LLVM's name for the back end that writes the CPU's code.
+    pub llvm_backend: str
+    /// A bit that no other back end has.
+    pub llvm_backend_bit: u32
+    /// The CPU's name in `std.os`, for a CPU that Blood itself runs on.
+    pub host: Option<std.os.CpuArch>
+    /// The CPU's number in an ELF file, for a CPU that Blood builds Linux programs for.
+    pub elf_machine: Option<u16>
+    /// The CPU's number in a Mach-O file, for a CPU that Apple uses.
+    pub macho_cpu: Option<u32>
+    /// Microsoft's name for the CPU, as `/MACHINE:` takes it.
+    pub pe_machine: Option<str>
+    /// What a Windows computer needs to build for the CPU.
+    pub windows_build_tools: Option<fn() -> blood.drive_core.WindowsBuildTools>
+    /// Whether a linker's words for the files it makes, in lower case, name a different CPU.
+    pub is_other_elf: fn(str) -> bool
+    /// The CPU `llvm-mca` measures code for. It gets the CPU that was found in this computer, or
+    /// `""` when the code is for another one.
+    pub mca_cpu: fn(LlvmTarget, str) -> str
+    /// Whether `#` starts a comment in assembly, and not a number.
+    pub hash_comments: bool
+    /// Whether a Mac can run the CPU's Linux programs in Rosetta, which refuses some layouts.
+    pub rosetta: bool
+    /// Whether clang takes Microsoft's `__asm` blocks for the CPU.
+    pub ms_asm_blocks: bool
+    /// Whether LLVM can move the cold parts of the CPU's functions away from the hot ones.
+    pub splits_functions: bool
+    /// Whether a shared library for the CPU can use TLS descriptors with musl.
+    pub musl_tls_descriptors: bool
+    /// Whether LLVM writes the CPU's stack probes inline only since version 18.
+    pub inline_probes_need_llvm18: bool
+}
+
+/// The tools of a CPU that no computer running Blood has.
+pub fn embedded_cpu_tools(move name: str, move llvm_backend: str, llvm_backend_bit: u32) -> CpuTools {
+    CpuTools {
+        name, llvm_backend, llvm_backend_bit, host: .None, elf_machine: .None, macho_cpu: .None, pe_machine: .None,
+        windows_build_tools: .None, is_other_elf: never_other_elf, mca_cpu: generic_mca_cpu, hash_comments: true,
+        rosetta: false, ms_asm_blocks: false, splits_functions: false, musl_tls_descriptors: false,
+        inline_probes_need_llvm18: false,
+    }
+}
+
+priv fn never_other_elf(words: str) -> bool { false }
+priv fn generic_mca_cpu(target: LlvmTarget, found: str) -> str { "generic" }

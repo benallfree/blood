@@ -66,7 +66,7 @@ pub fn link_rebase_args(args: [str], cwd: Option<str>) -> Vec<str> fails { LinkR
             }
             fail LinkRebaseError { detail: "unsupported Mach-O link argument '$f'" }
         }
-        let .Some(tok) = link_classify_ld_flag(f, next, .MachO) else {
+        let .Some(tok) = link_classify_ld_flag(f, next, .AppleLd) else {
             fail LinkRebaseError { detail: "unsupported Mach-O link argument '$f'" }
         }
         let step = link_ld_tok_step(tok)

@@ -207,7 +207,7 @@ priv fn chained_imports(mut b: std.bytes.Bytes, m: Mach, imports: Imports) {
     b.put_u16_le(a + 76, pages.to_u16()) // page_start[] already zero
     let stubs = stub_start(imports)
     let off: u64 = 1
-    let code = compiler.a64_new()
+    let code = compiler.CodeBuffer.new()
     for i in 0..count {
         let item = imports.names[i]
         let ordinal = library_ordinal(item.provider)
@@ -223,7 +223,7 @@ priv fn chained_imports(mut b: std.bytes.Bytes, m: Mach, imports: Imports) {
         compiler.ldr_x(mut code, .X16, .X16, (at & 4095).to_i32())
         compiler.br(mut code, .X16)
     }
-    b.copy_from_slice(stubs, compiler.a64_code(code), 0, compiler.a64_len(code))
+    b.copy_from_slice(stubs, code.code(), 0, code.len())
 }
 
 priv fn local_symbol(mut b: std.bytes.Bytes, at: u64, name: u64, value: u64) {

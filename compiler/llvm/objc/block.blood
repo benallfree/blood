@@ -64,7 +64,7 @@ priv fn objc_stack_block_row() -> EmitRow {
 /// [[stub_missing_c_decl]] on non-Darwin so `@objc_block` and `@c_symbol("_NSConcreteStackBlock")`
 /// merge without conflict in either arrival order while conflicting functions fail closed.
 pub fn objc_block_decls(target: LlvmTarget) -> Vec<EmitRow> {
-    let darwin = target_is_darwin(target)
+    let darwin = target_system(target).objc_runtime
     let out: Vec<EmitRow> = [if darwin {
         objc_stack_block_row()
     } else {
@@ -185,7 +185,7 @@ pub fn objc_block_layout(m: BirModule, mut memo: EmitMemo, target: LlvmTarget, k
         }
     }
     let use_sret = objc_block_uses_sret(m, mut memo, target, cb.ret)?
-    let flags: u32 = if use_sret && target is LlvmTarget.X86_64MacOs {
+    let flags: u32 = if use_sret && target_definition(target).objc_stret {
         OBJC_BLOCK_FLAGS_OWNING | OBJC_BLOCK_USE_STRET
     } else { OBJC_BLOCK_FLAGS_OWNING }
     let fields: Vec<str> = ["ptr", "i32", "i32", "ptr", "ptr"]
@@ -333,7 +333,7 @@ priv fn block_wraps_walk(m: BirModule, memo: AbiMemo, ty: u32, kind: BlockWrapKi
 /// entries, and `trap_interns` are rolled back (clearing the private lazy site index when `sites`
 /// shrinks), leaving `rows`, `memo.tracking.meta.tls`, and `traps` records intact.
 pub fn emit_objc_block_helpers(mut rows: Vec<EmitRow>, m: BirModule, mut memo: EmitMemo, mut traps: TrapSiteTable, target: LlvmTarget, flags: HeadFlags, key: u32, kind: ObjcBlockKind, cb: CCallback, rt_mode: RtMode, apple_objc: bool) -> ObjcBlockLayout fails { BodyGap } {
-    if target_is_darwin(target) && !apple_objc {
+    if target_system(target).objc_runtime && !apple_objc {
         fail BodyGap { reason: "Darwin Objective-C block helpers require apple_objc (libobjc unwind personality and guarded pool pop)" }
     }
     let tls_mark = memo.tracking.meta.tls.len()
@@ -543,10 +543,10 @@ priv fn emit_objc_block_invoke(mut out: str, mut memo: EmitMemo, mut traps: Trap
     if post_disjoint.len() > 0 { body.push(post_disjoint) }
     let is_once: bool = kind is ObjcBlockKind.Once
     let embeds_eh: bool = darwin_frame_eh(target, rt_mode, apple_objc)
-    let unwind_eh: bool = embeds_eh || (target_is_darwin(target) && apple_objc)
+    let unwind_eh: bool = embeds_eh || (target_system(target).objc_runtime && apple_objc)
     let blk_uw_save: bool = unwind_eh && !embeds_eh
-    let blk_mask_node: bool = !unwind_eh && !guard_jmp && (rt_mode is RtMode.HostExport || rt_mode is RtMode.Shared) && !target_is_wasm(target)
-    let guarded_pop: bool = wrap_pool && target_is_darwin(target) && apple_objc
+    let blk_mask_node: bool = !unwind_eh && !guard_jmp && (rt_mode is RtMode.HostExport || rt_mode is RtMode.Shared) && target_system(target).has_host_process
+    let guarded_pop: bool = wrap_pool && target_system(target).objc_runtime && apple_objc
     let pop_sym: str = if guarded_pop { "blood_objc_try_pool_pop" } else { "objc_autoreleasePoolPop" }
     push_cb_cont_save_clear(mut body, mut t, mut traps, rt_mode)?
     if embeds_eh {

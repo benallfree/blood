@@ -1,0 +1,66 @@
+/// Linux on x86-64, with glibc or musl.
+namespace compiler;
+
+pub const TARGET_LINUX_X64: TargetDefinition = TargetDefinition {
+    target: .X86_64Linux,
+    name: .Some("linux-x64"),
+    triple: "x86_64-unknown-linux-gnu",
+    cpu: CPU_X64,
+    system: SYSTEM_LINUX_GNU,
+    chip: .None,
+    c_abi: .SysV64, c_narrow_int_ext: .SignZeroExt, c_bool_ext: .ZeroExt,
+    c_callers_extend: true, stack_probe_attrs: STACK_PROBE_NATIVE_ATTRS,
+    c_ignores_record_align: false, c_packs_stack_args: false, trap_sites_point_to_owner: false,
+    clang_triple: .None, std_archive: true,
+    variadic_floats_in_gprs: false, objc_stret: false,
+    data_layout: "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128",
+    cpu_flag: .Some("-march=x86-64-v3"),
+    crash_layout: .Some(CrashTargetLayout {
+        sigbus: 7, sig_unblock: 1, sa_size: 152, sa_handler_off: 0, sa_flags_off: 136, sa_flags: LINUX_SA_FLAGS,
+        st_size_off: 16, st_flags_off: 8, si_addr_off: 16, mc_ptr_off: .None,
+        fp_off: 120, sp_off: 160, pc_off: 168, lr_off: .None, ret_sub: 1, map_anon: 32,
+        ss_disable: 2,
+    }),
+    setjmp: SETJMP_LINUX,
+    create_new_open_flags: .Some(LINUX_CREATE_NEW | std.os.o_nofollow_for(true, .X86_64)),
+}
+
+pub const TARGET_LINUX_X64_MUSL: TargetDefinition = TargetDefinition {
+    name: .None, triple: "x86_64-unknown-linux-musl", system: SYSTEM_LINUX_MUSL, ..TARGET_LINUX_X64
+}
+
+/// `SYS_futex` is 202 on x86-64.
+priv fn linux_x64_futex_wake_all(mut out: str) {
+    push_futex_syscall_wake_all(mut out, DECL_LINUX_SYSCALL_LINE, "202")
+}
+
+priv fn linux_x64_park(mut out: str, mut fe: FnEmitter, on: ParkCall) { push_futex_park(mut out, mut fe, on, "202") }
+
+priv fn linux_x64_reserve(mut c: NativeCode, n: u64) { x64_reserve(mut c.code, n) }
+priv fn linux_x64_native_park(mut c: NativeCode, b: NativeBody, op: ParkOp, addr: u32, expected: Option<u32>) -> Result<(), NativeGap> {
+    try linux_native_park(mut c, b, op, addr, expected, 202)
+}
+
+pub fn linux_x64_machine() -> Machine {
+    x64_machine(MachineSystem { symbol_prefix: ELF_FILES.symbol_prefix, reserve: linux_x64_reserve, park: linux_x64_native_park })
+}
+
+pub fn linux_x64_hooks() -> TargetHooks {
+    TargetHooks { machine: .Some(linux_x64_machine), ..linux_hooks(linux_x64_park, linux_x64_futex_wake_all, x64_cpu_hooks()) }
+}
+
+/// The runtime is built for the computer's own system, so Apple's variables don't count.
+priv fn linux_x64_dev_environment() -> Vec<str> {
+    ["BLOOD_CPU", "PATH", "LIBRARY_PATH", "COMPILER_PATH", "GCC_EXEC_PREFIX", "BLOOD_DEV_CC", "BLOOD_DEV_PROVISION", "BLOOD_LIBLLVM", "BLOOD_LD"]
+}
+
+/// A worker loads these programs one function at a time. In-process `libLLVM` is the default for
+/// their tests.
+pub fn linux_x64_dev_images() -> blood.emit.DevImages {
+    blood.emit.DevImages {
+        os: .Linux, arch: .X86_64, tests_by_default: false, resident: true, links_packages: false,
+        pins_linker: true, shared_runtime: true, data_references: true,
+        folder: "dev-x64", runtime_folder: "dev-x64/provider",
+        environment: linux_x64_dev_environment, tools_link: "",
+    }
+}

@@ -10,10 +10,10 @@ pub fn export_frame_mode(mode: RtMode) -> ExportFrameMode {
 }
 
 pub fn write_export_frame_runtime(mut out: str, link: str, mode: ExportFrameMode, target: LlvmTarget) {
-    let is_wasm = target_is_wasm(target)
-    if is_wasm { ensure_wasm_latch_runtime(mut out, link) }
-    let wasm_enter: str = if is_wasm { "  call void @__blood_wasm_enter()\n" } else { "" }
-    let wasm_leave: str = if is_wasm { "  call void @__blood_wasm_leave()\n" } else { "" }
+    let refuses_calls = target_system(target).refuses_calls_after_trap
+    if refuses_calls { ensure_wasm_latch_runtime(mut out, link) }
+    let wasm_enter: str = if refuses_calls { "  call void @__blood_wasm_enter()\n" } else { "" }
+    let wasm_leave: str = if refuses_calls { "  call void @__blood_wasm_leave()\n" } else { "" }
     if mode is ExportFrameMode.Program {
         out.push("define ${link}void @__blood_export_enter(ptr %f, ptr %owned, i64 %wm) #0 {\nentry:\n${wasm_enter}  ret void\n}\n\ndefine ${link}void @__blood_export_leave(ptr %f) #0 {\nentry:\n${wasm_leave}  ret void\n}\n\n")
         return
@@ -97,7 +97,7 @@ pub fn write_export_frame_runtime(mut out: str, link: str, mode: ExportFrameMode
     // slots holding `MutexUnwindNode`, scope, context-restore and export-frame records). Emitted
     // unconditionally on Darwin with zero libobjc references so any `--export-rt` host can serve a
     // `--dylib` that binds Objective-C.
-    if target_is_darwin(target) {
+    if target_system(target).objc_runtime {
         if mode is ExportFrameMode.Embedded {
             write_export_unwind_marked(mut out, "internal ", "__blood_export_unwind_marked", ty, pal, mode, depth, target)
             // Each `--cdylib` wrapper arms its own unique non-null `jmp_buf` and restores the
@@ -248,7 +248,7 @@ priv fn write_stack_cap_unwind(mut out: str, link: str, rt_mode: RtMode, target:
     let pw = target_ptr_width(target)
     push_rt_global_def(mut out, rt_mode, target, link, "@__blood_stack_cap_head", "null")
     write_stack_cap_unwind_fn(mut out, "@__blood_stack_cap_unwind", "ptr %jp", false, pw)
-    if target_is_darwin(target) {
+    if target_system(target).objc_runtime {
         write_stack_cap_unwind_fn(mut out, "@__blood_stack_cap_unwind_to", "ptr %stop", true, pw)
     }
 }
@@ -375,7 +375,7 @@ priv fn write_ctx_restore_unwind(mut out: str, link: str, rt_mode: RtMode, targe
 priv fn write_scope_unwind(mut out: str, link: str, target: LlvmTarget) {
     ensure_rt_decl(mut out, "@llvm.trap", DECL_TRAP)
     let pal = ptr_bytes(target_ptr_width(target))
-    let is_inline = target_is_wasm(target) || pal == 4
+    let is_inline = pal == 4
     let (call_pre, call_post) = if is_inline {
         (unwind_budget_suspend_ir("cl_"), unwind_budget_restore_ir("cl_"))
     } else { ("", "") }
@@ -441,7 +441,7 @@ priv fn write_scope_unwind(mut out: str, link: str, target: LlvmTarget) {
         "",
     ], "\n")
     let fallback_body = "${prof_clear}  %stop = inttoptr i64 %stop_i to ptr\n${body}"
-    if target_is_coff(target) {
+    if target_system(target).weak_strategy is .CoffComdat {
         let decl = "declare void @blood_rt_scope_unwind(i64) cold noinline nounwind"
         ensure_rt_decl(mut out, "@blood_rt_scope_unwind", decl)
         out.push(dispatch)
@@ -573,25 +573,6 @@ priv fn scope_unwind_cleanup_ir(call_pre: str, call_post: str) -> str {
     ], "\n")
 }
 
-/// Each includes the trailing `"\n"` from [[base_c_decl_line]].
-priv const DECL_FUTEX_SYSCALL_LINE: str = base_c_decl_line("syscall", PtrWidth.B64)
-priv const DECL_FUTEX_SYSCALL_LINE_NONLAZY: str = base_c_decl_line_nonlazy("syscall")
-priv const DECL_FUTEX_OS_SYNC_WAKE_ALL_LINE: str =
-    base_c_decl_line("os_sync_wake_by_address_all", PtrWidth.B64)
-priv const DECL_FUTEX_WAKE_BY_ADDRESS_ALL_LINE: str = base_c_decl_line("WakeByAddressAll", PtrWidth.B64)
-
-/// `@__blood_futex_wake_all`'s Linux/Android `SYS_futex` declaration and helper. `nr` is the
-/// target's `SYS_futex` number: `98` asm-generic (AArch64 Linux and Android) and `202` x86-64.
-priv fn push_futex_syscall_wake_all(mut out: str, target: LlvmTarget, nr: str) {
-    let decl = if target_uses_nonlazybind(target) {
-        DECL_FUTEX_SYSCALL_LINE_NONLAZY
-    } else {
-        DECL_FUTEX_SYSCALL_LINE
-    }
-    out.push(decl)
-    out.push("\ndefine internal void @__blood_futex_wake_all(i64 %a) cold noinline #0 {\nentry:\n  %r = call i64 (i64, ...) @syscall(i64 $nr, i64 %a, i32 129, i32 2147483647, i64 0, i64 0, i32 0)\n  ret void\n}\n\n")
-}
-
 /// `@__blood_export_unwind`'s held-critical-section walk: `std/sync/mutex.blood` links one
 /// `{ prev, state_a, owner_a, depth, wake_a, wake_b }` node per section whose `T` is moved out of
 /// its slot ([[std.sync.TLS_HELD_MUTEX]]), each tagged with the export depth in
@@ -605,30 +586,8 @@ priv fn push_futex_syscall_wake_all(mut out: str, target: LlvmTarget, nr: str) {
 /// retry, read the poison and trap instead of sleeping forever. Every slot, field offset and the
 /// poison word are `std/sync/mutex.blood`'s published protocol.
 priv fn write_mutex_unwind(mut out: str, link: str, target: LlvmTarget) {
-    // Each target wakes its parkers its own way. The match is exhaustive over `LlvmTarget`: a new
-    // Linux/Android architecture must state its `SYS_futex` number instead of silently inheriting
-    // x86-64's `202`.
-    match target {
-        LlvmTarget.Aarch64MacOs | LlvmTarget.X86_64MacOs | LlvmTarget.Aarch64Ios
-        | LlvmTarget.Aarch64IosSimulator | LlvmTarget.Aarch64MacCatalyst | LlvmTarget.Aarch64Tvos
-        | LlvmTarget.Aarch64TvosSimulator | LlvmTarget.Aarch64Xros | LlvmTarget.Aarch64XrosSimulator
-        | LlvmTarget.Aarch64Watchos | LlvmTarget.Aarch64WatchosSimulator => {
-            out.push(DECL_FUTEX_OS_SYNC_WAKE_ALL_LINE)
-            out.push("\ndefine internal void @__blood_futex_wake_all(i64 %a) cold noinline #0 {\n")
-            out.push("entry:\n  %p = inttoptr i64 %a to ptr\n")
-            out.push("  %r = call i32 @os_sync_wake_by_address_all(ptr %p, i64 4, i32 0)\n")
-            out.push("  ret void\n}\n\n")
-        }
-        LlvmTarget.X86_64Windows | LlvmTarget.Aarch64Windows => {
-            out.push(DECL_FUTEX_WAKE_BY_ADDRESS_ALL_LINE)
-            out.push("\ndefine internal void @__blood_futex_wake_all(i64 %a) cold noinline #0 {\nentry:\n  %p = inttoptr i64 %a to ptr\n  call void @WakeByAddressAll(ptr %p)\n  ret void\n}\n\n")
-        }
-        LlvmTarget.Wasm32Unknown | LlvmTarget.Wasm32Wasi => {
-            out.push("define internal void @__blood_futex_wake_all(i64 %a) cold noinline #0 {\nentry:\n  ret void\n}\n\n")
-        }
-        .Aarch64Linux | .Aarch64Android => push_futex_syscall_wake_all(mut out, target, "98")
-        .X86_64Linux => push_futex_syscall_wake_all(mut out, target, "202")
-    }
+    let hooks = target_hooks(target)
+    (hooks.futex_wake_all)(mut out)
     let head_w = std.sync.TLS_HELD_MUTEX / 8u64
     let depth_w = std.sync.TLS_EXPORT_DEPTH / 8u64
     let lockdep_w = std.rt.TLS_LOCKDEP / 8u64
@@ -746,7 +705,7 @@ priv fn write_hot_unwind(mut out: str, link: str, target: LlvmTarget) {
     let w_taken = std.hot.HOT_LEASE_NODE_TAKEN / 8u64
     let w_depth = std.hot.HOT_LEASE_NODE_DEPTH / 8u64
     let owner_off = std.hot.HOT_SLOT_OWNER_OFF
-    let publish = if target_is_wasm(target) {
+    let publish = if target_hooks(target).park is .None {
         "store atomic i64 %tak, ptr %ep release, align 8"
     } else {
         "%cx = cmpxchg ptr %ep, i64 %exp, i64 %tak release monotonic, align 8"

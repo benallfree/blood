@@ -134,12 +134,10 @@ priv struct CellDropSpec {
     priv plan: CellDropPlan
 }
 
-/// Free symbol for heap-allocated drop cells: Windows cells always allocate via `@_aligned_malloc`,
-/// so they must free via `@__blood_cell_free` -> `_aligned_free` (never mixing `malloc`/`free`);
-/// Unix cells use `malloc`/`posix_memalign` and plain `@free`. `tracking.target` is read only while
-/// `tracking.on` holds.
+/// Free symbol for heap-allocated drop cells. Where aligned blocks have a `free` of their own, every
+/// cell is one and goes back through `@__blood_cell_free`; elsewhere plain `@free` takes them all.
 priv fn cell_free_sym(memo: EmitMemo) -> str {
-    if memo_is_windows(memo) { "@__blood_cell_free" } else { "@free" }
+    if memo_target(memo) is .Some(target) && target_system(target).aligned_free { "@__blood_cell_free" } else { "@free" }
 }
 
 /// Resolved `(box_alloc_cell, buf_free_sized)` symbols when [[rec_cell_uses_box16]] selects the
@@ -929,7 +927,6 @@ priv fn push_cell_alloc_ok(mut out: str) {
 }
 
 pub fn write_cell_runtime(mut out: str, link: str, mode: RtMode, target: LlvmTarget, pal: u64) {
-    let windows = target_is_windows(target)
     let tls = rt_tls_model(mode, target)
     let zero_dead: str = if pal == 4 { "  store i64 0, ptr %dead, align 8\n" } else { "" }
     out.push("; Per-thread growable side stack of { ptr, len, cap, dispose } (32 B/entry). An entry\n")
@@ -1022,26 +1019,8 @@ pub fn write_cell_runtime(mut out: str, link: str, mode: RtMode, target: LlvmTar
     out.push("entry:\n  %rec = load { ptr, i64, i64 }, ptr %hdr, align 8\n  %recp = extractvalue { ptr, i64, i64 } %rec, 0\n  %recl = extractvalue { ptr, i64, i64 } %rec, 1\n  %recc = extractvalue { ptr, i64, i64 } %rec, 2\n")
     out.push(dead_schedule_fast_ir(pal, DeadRecVal { ptr_ir: "%recp", len_ir: "%recl", cap_ir: "%recc" }))
     out.push("}\n")
-    // On Windows every cell allocates through `_aligned_malloc(max(size, 1), max(align, 16))` and
-    // frees through `@__blood_cell_free` -> `_aligned_free`, keeping provenance uniform across all
-    // alignments (never mixing `malloc`/`free` with `_aligned_malloc`/`_aligned_free`). On Unix,
-    // cells <= 16 use `malloc` and wider ones use `posix_memalign`; `free` takes both.
-    if windows {
-        ensure_rt_decl(mut out, "@_aligned_malloc", "declare noalias ptr @_aligned_malloc(i64, i64) nounwind")
-        ensure_rt_decl(mut out, "@_aligned_free", "declare void @_aligned_free(ptr) nounwind")
-        out.push("define ${link}noalias nonnull ptr @__blood_cell_alloc(i64 %size, i64 %align, ptr %site) #0 {\nentry:\n  %site_z = icmp eq ptr %site, null\n  %eff_site = select i1 %site_z, ptr @.rt_site, ptr %site\n  %tls_allocs = call ptr @llvm.threadlocal.address.p0(ptr @__blood_heap_allocs)\n  %tls_deadline = call ptr @llvm.threadlocal.address.p0(ptr @__blood_heap_deadline)\n  %count = load i64, ptr %tls_allocs, align 8\n  %limit = load i64, ptr %tls_deadline, align 8\n  %over = icmp uge i64 %count, %limit\n  br i1 %over, label %budget, label %alloc\nbudget:\n  call void @__blood_trap_heap_budget_exceeded(ptr %eff_site)\n  unreachable\nalloc:\n  %sz_z = icmp eq i64 %size, 0\n  %sz = select i1 %sz_z, i64 1, i64 %size\n  %al_gt = icmp ugt i64 %align, 16\n  %al = select i1 %al_gt, i64 %align, i64 16\n  %p = call ptr @_aligned_malloc(i64 %sz, i64 %al)\n  %null = icmp eq ptr %p, null\n  br i1 %null, label %fail, label %ok\nfail:\n  call void @__blood_trap_arena_out_of_memory(ptr %eff_site)\n  unreachable\n")
-        push_cell_alloc_ok(mut out)
-        out.push("define ${link}void @__blood_cell_free(ptr %p) #0 {\nentry:\n  call void @_aligned_free(ptr %p)\n  ret void\n}\n")
-    } else {
-        let plain_alloc: str = if pal == 4 {
-            "  %pm_hi = icmp ugt i64 %sz, 2147483647\n  %pm32 = trunc i64 %sz to i32\n  %pm_sz = select i1 %pm_hi, i32 -1, i32 %pm32\n  %pm = call ptr @malloc(i32 %pm_sz)\n"
-        } else {
-            "  %pm = call ptr @malloc(i64 %sz)\n"
-        }
-        out.push("define ${link}noalias nonnull ptr @__blood_cell_alloc(i64 %size, i64 %align, ptr %site) #0 {\nentry:\n  %site_z = icmp eq ptr %site, null\n  %eff_site = select i1 %site_z, ptr @.rt_site, ptr %site\n  %wslot = alloca ptr, align $pal\n  %tls_allocs = call ptr @llvm.threadlocal.address.p0(ptr @__blood_heap_allocs)\n  %tls_deadline = call ptr @llvm.threadlocal.address.p0(ptr @__blood_heap_deadline)\n  %count = load i64, ptr %tls_allocs, align 8\n  %limit = load i64, ptr %tls_deadline, align 8\n  %over = icmp uge i64 %count, %limit\n  br i1 %over, label %budget, label %alloc\nbudget:\n  call void @__blood_trap_heap_budget_exceeded(ptr %eff_site)\n  unreachable\nalloc:\n  %sz_z = icmp eq i64 %size, 0\n  %sz = select i1 %sz_z, i64 1, i64 %size\n  %wide = icmp ugt i64 %align, 16\n  br i1 %wide, label %aligned, label %plain\nplain:\n${plain_alloc}  br label %got\naligned:\n${cell_alloc_aligned(pal)}  br label %got\ngot:\n  %p = phi ptr [ %pm, %plain ], [ %pa, %aligned ]\n  %null = icmp eq ptr %p, null\n  br i1 %null, label %fail, label %ok\nfail:\n  call void @__blood_trap_arena_out_of_memory(ptr %eff_site)\n  unreachable\n")
-        push_cell_alloc_ok(mut out)
-        out.push("define ${link}void @__blood_cell_free(ptr %p) #0 {\nentry:\n  call void @free(ptr %p)\n  ret void\n}\n")
-    }
+    let cell_alloc = target_hooks(target).cell_alloc
+    cell_alloc(mut out, link, pal)
     // Stackless deep-copy clone side stack: the root clone runs directly and every recursive
     // field clone queued while @__blood_cloning is true drains iteratively on TLS. Shallow
     // clones (<= CELL_DROP_INLINE_CAP entries) stay inline; deeper clones spill and free on finish.

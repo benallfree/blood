@@ -1,0 +1,47 @@
+/// Carry-less multiply with Arm's `pmull`, the other half of `FEAT_AES`.
+namespace compiler;
+
+pub fn arm64_clmul(cpu: CpuBuild) -> Option<ClmulInstructions> {
+    if arm64_level(cpu) is .Baseline || !eval_arm_crypto(cpu.attrs).clmul { return .None }
+    if arm64_level(cpu) is .NeonCrypto {
+        let routine = CpuRoutine { function: "@__blood_clmul_u64_pmull", asks_cpu: false, declare: no_declarations, define: define_clmul_pmull }
+        return .Some(.Call { routine, copies: .None })
+    }
+    if target_arm_feature(cpu.target, .Pmull).is_none() { return .None }
+    let routine = CpuRoutine { function: "@__blood_clmul_u64_arm", asks_cpu: false, declare: declare_pmull_probe, define: define_clmul_pmull_probed }
+    .Some(.Call { routine, copies: .None })
+}
+
+/// Declares the C function that a program asks about `pmull`.
+priv fn declare_pmull_probe(cpu: CpuBuild, mut set: Vec<EmitRow>) { push_arm_probe_c_function(cpu.target, .Pmull, mut set) }
+
+/// Declares `pmull` and the attributes of the functions that run it.
+priv fn push_pmull_decls(cpu: CpuBuild, mut traps: TrapSiteTable) {
+    traps.sites.push(c_decl("llvm.aarch64.neon.pmull64", "declare <16 x i8> @llvm.aarch64.neon.pmull64(i64, i64) nounwind readnone"))
+    traps.sites.push(target_feature_attr_row("#3", "+aes", cpu))
+}
+
+priv fn define_clmul_pmull(cpu: CpuBuild, mut traps: TrapSiteTable) {
+    push_pmull_decls(cpu, mut traps)
+    traps.allocs.push(text_def_row("@__blood_clmul_u64_pmull", clmul_u64_pmull_ir(true), true))
+}
+
+priv fn define_clmul_pmull_probed(cpu: CpuBuild, mut traps: TrapSiteTable) {
+    let .Some(probe) = target_arm_feature(cpu.target, .Pmull) else { return }
+    push_pmull_decls(cpu, mut traps)
+    traps.sites.push(probe.flag_row())
+    traps.allocs.push(text_def_row("@__blood_clmul_u64_pmull", clmul_u64_pmull_ir(false), true))
+    traps.allocs.push(clmul_software_row())
+    traps.allocs.push(text_def_row("@__blood_clmul_u64_arm", clmul_u64_arm_dispatch_ir(probe.dispatch_ir()), true))
+}
+
+/// `inline_hint` is set only on static `NeonCrypto` targets; runtime-probed AArch64 callers omit
+/// it so LLVM never inlines `+aes` `pmull` into a caller compiled without `+aes`.
+priv fn clmul_u64_pmull_ir(inline_hint: bool) -> str {
+    let hint = if inline_hint { "inlinehint " } else { "" }
+    "define internal fastcc i64 @__blood_clmul_u64_pmull(i64 %a, i64 %b) ${hint}nofree nosync memory(none) #3 {\nentry:\n  %p = call <16 x i8> @llvm.aarch64.neon.pmull64(i64 %a, i64 %b)\n  %v = bitcast <16 x i8> %p to <2 x i64>\n  %r = extractelement <2 x i64> %v, i32 0\n  ret i64 %r\n}\n"
+}
+
+priv fn clmul_u64_arm_dispatch_ir(probe: str) -> str {
+    "define internal fastcc i64 @__blood_clmul_u64_arm(i64 %a, i64 %b) #0 {\n${probe}  %use_hw = icmp eq i8 %cur, 2\n  br i1 %use_hw, label %hw, label %use_sw\nhw:\n  %rh = tail call fastcc i64 @__blood_clmul_u64_pmull(i64 %a, i64 %b)\n  ret i64 %rh\nuse_sw:\n  %rs = tail call fastcc i64 @__blood_clmul_u64_sw(i64 %a, i64 %b)\n  ret i64 %rs\n}\n"
+}

@@ -146,12 +146,13 @@ priv fn parse_expr(mut p: Parser, mut q: Query, min_prec: u8) -> ExprId fails { 
                 continue
             }
             if p.consume("MATCH") {
-                if negated || p.syntax is .SchemaExpr { fail Error.Unsupported }
+                if p.syntax is .SchemaExpr { fail Error.Unsupported }
                 let rhs: ExprId = parse_expr(mut p, mut q, 5)?
                 let first: u32 = q.args.len().to_u32()
                 q.args.push(lhs)
                 q.args.push(rhs)
                 lhs = push_node(mut q, ExprKind.Call(Call { func: Scalar.Core(CoreFn.FtsMatch), first, count: 2u32 }))
+                if negated { lhs = push_node(mut q, .Not(lhs)) }
                 continue
             }
             if p.consume("IN") {
@@ -228,6 +229,7 @@ priv fn parse_projection(mut p: Parser, mut q: Query) fails { Error } {
             let e: ExprId = parse_expr(mut p, mut q, 0)?
             let label: str = p.fragment(t.off)
             let alias: Option<str> = parse_alias(mut p)?
+            if alias is .None { alias = row_column_label(p, t) }
             q.cols.push(ProjCol { expr: e, alias, label, is_star: false })
         }
         if !p.punct(',') { break }
@@ -586,7 +588,8 @@ priv fn ident_list(mut p: Parser) -> Vec<str> fails { Error } {
 }
 
 priv fn parse_ctes(mut p: Parser, mut q: Query) fails { Error } {
-    if p.word("RECURSIVE") { fail Error.Unsupported }
+    // The word changes nothing: a body that reads its own name recurses without it.
+    if p.word("RECURSIVE") && !p.word_at(1, "AS") { p.pos += 1 }
     loop {
         let name: str = p.ident()?
         for c in q.ctes { if name_eq(c.name, name) { fail Error.Sql { at: p.peek().off } } }
@@ -622,7 +625,7 @@ priv fn join_modifier_bit(b: [u8], t: Token) -> u8 {
     0
 }
 
-priv fn parse_join_kind(mut p: Parser) -> Option<(JoinKind, bool)> fails { Error } {
+priv fn parse_join_kind(mut p: Parser) -> Option<(JoinKind, bool, bool)> fails { Error } {
     let first_at: u64 = p.peek().off
     let bits: u8 = 0
     let count: u8 = 0
@@ -641,16 +644,56 @@ priv fn parse_join_kind(mut p: Parser) -> Option<(JoinKind, bool)> fails { Error
     if (is_inner && (is_outer_side || has_outer)) || (has_outer && !is_outer_side) {
         fail Error.Sql { at: first_at }
     }
-    if (bits & (JT_NATURAL | JT_RIGHT)) != 0 { fail Error.Unsupported }
-    let kind: JoinKind = if (bits & JT_LEFT) != 0 { .Left } else { .Inner }
-    .Some((kind, (bits & JT_CROSS) != 0))
+    let left: bool = (bits & JT_LEFT) != 0
+    let right: bool = (bits & JT_RIGHT) != 0
+    let kind: JoinKind = if left && right { .Full } else if left { .Left } else if right { .Right } else { .Inner }
+    .Some((kind, (bits & JT_CROSS) != 0, (bits & JT_NATURAL) != 0))
+}
+
+priv const TABLE_INFO_COLUMNS: str = "SELECT 0 AS cid, '' AS name, '' AS type, 0 AS \"notnull\", NULL AS dflt_value, 0 AS pk"
+priv const TABLE_XINFO_COLUMNS: str = "SELECT 0 AS cid, '' AS name, '' AS type, 0 AS \"notnull\", NULL AS dflt_value, 0 AS pk, 0 AS hidden"
+
+/// Whether the `(` ahead holds tables rather than a query.
+priv fn opens_tables(p: Parser) -> bool {
+    let k: u64 = 1
+    while tok_punct(p.b, p.peek_at(k), '(') { k += 1 }
+    !p.word_at(k, "SELECT") && !p.word_at(k, "WITH") && !p.word_at(k, "VALUES")
+}
+
+/// `t(a, b)` stands for `t` with its hidden columns, the one named after it and `rank`, equal to `a` and `b`.
+priv fn hidden_terms(mut q: Query, name: str, alias: Option<str>, given: [ExprId]) -> Option<ExprId> {
+    let terms: Option<ExprId> = .None
+    let label = alias ?? name.clone()
+    for i in 0..given.len {
+        let column = if i == 0 { name.clone() } else { "rank" }
+        let spans: Vec<StrSpan> = []
+        for word in [label.clone(), column] {
+            spans.push(StrSpan { off: q.lits.len().to_u32(), len: word.len.to_u32() })
+            q.lits.push_bytes(word)
+        }
+        let lhs = push_node(mut q, .Name(spans[1]))
+        q.exprs[lhs.raw].qualifier = .Some(spans[0])
+        let first = q.args.len().to_u32()
+        q.args.push(lhs)
+        q.args.push(given[i])
+        let term = push_node(mut q, .Call(Call { func: .Core(.FtsMatch), first, count: 2u32 }))
+        terms = .Some(if terms is .Some(had) { push_node(mut q, .And(had, term)) } else { term })
+    }
+    terms
 }
 
 priv fn parse_sources(mut p: Parser, mut q: Query) fails { Error } {
     let join: JoinKind = .First
     let cross: bool = false
+    let natural: bool = false
+    // Where each open `(` that holds tables, not a query, started.
+    let groups: Vec<u64> = []
     loop {
         if q.sources.len() >= 16 { fail Error.Unsupported }
+        while p.punct('(') && opens_tables(p) {
+            groups.push(q.sources.len())
+            p.pos += 1
+        }
         let name: str = ""
         let sql: str = ""
         let base: Option<u64> = .None
@@ -659,24 +702,42 @@ priv fn parse_sources(mut p: Parser, mut q: Query) fails { Error } {
         let after_with: bool = p.seen_with
         let tvf_kind: TvfKind = .None
         let tvf_args: Vec<ExprId> = []
+        let info: Option<TableInfoCall> = .None
+        let called = false
         if p.punct('(') {
             p.pos += 1
+            // `FROM ((SELECT ...))` reads the same as one pair of parentheses.
+            let extra: u64 = in_subquery_parens(p)? ?? 0
+            p.pos += extra
             base = fragment_base(p, p.peek().off)
             sql = p.nested()?
+            for _ in 0..extra { p.expect_punct(')')? }
             uses = fragment_slots(p.slots, base, sql.len())
         } else {
+            if ddl_word_in(p.b, p.peek(), DDL_NAME_WORDS) { fail Error.Sql { at: p.peek().off } }
             name = p.ident()?
             if p.punct('.') {
-                if !name_eq(name, "main") { fail Error.Unsupported }
+                let temp = name_eq(name, "temp")
+                if !temp && !name_eq(name, "main") { fail Error.Unsupported }
                 p.pos += 1
                 name = p.ident()?
-                in_main = true
+                // json_each and json_tree are found under either name.
+                in_main = !(p.punct('(') && (name_eq(name, "json_each") || name_eq(name, "json_tree")))
+                if temp && in_main { fail Error.Unsupported }
             }
-            if p.punct('(') {
-                if in_main { fail Error.Unsupported }
+            if p.punct('(') && (name_eq(name, "pragma_table_info") || name_eq(name, "pragma_table_xinfo")) {
+                if p.syntax != .Direct { fail Error.Unsupported }
+                let xinfo: bool = name_eq(name, "pragma_table_xinfo")
+                p.pos += 1
+                let arg: Option<ExprId> = if p.punct(')') { .None } else { .Some(parse_expr(mut p, mut q, 0)?) }
+                p.expect_punct(')')?
+                info = .Some(TableInfoCall { xinfo, arg })
+                // The columns; `prepare_sources` supplies the rows.
+                sql = if xinfo { TABLE_XINFO_COLUMNS } else { TABLE_INFO_COLUMNS }
+            } else if p.punct('(') {
                 if name_eq(name, "json_each") { tvf_kind = .JsonEach }
                 else if name_eq(name, "json_tree") { tvf_kind = .JsonTree }
-                else { fail Error.Unsupported }
+                else { called = true }
                 let open_at = p.peek().off
                 p.pos += 1
                 if !p.punct(')') {
@@ -694,6 +755,13 @@ priv fn parse_sources(mut p: Parser, mut q: Query) fails { Error } {
             }
         }
         let alias: Option<str> = parse_alias(mut p)?
+        let given: Option<ExprId> = if called { hidden_terms(mut q, name, alias, std.mem.replace(mut tvf_args, []).view_of()) } else { .None }
+        // `(t) AS a` names the one table inside.
+        while groups.len() != 0 && groups[groups.len() - 1] == q.sources.len() && p.punct(')') {
+            let _ = try groups.pop()
+            p.pos += 1
+            if alias is .None { alias = parse_alias(mut p)? }
+        }
         let hint: IndexHint = if p.consume("INDEXED") {
             p.expect("BY")?
             .Force(p.ident()?)
@@ -705,14 +773,34 @@ priv fn parse_sources(mut p: Parser, mut q: Query) fails { Error } {
         let on: Option<ExprId> = .None
         let using_cols: Vec<str> = []
         if !(join is .First) {
-            if p.consume("ON") { on = .Some(parse_expr(mut p, mut q, 0)?) }
+            if natural && (p.word("ON") || p.word("USING")) { fail Error.Unsupported }
+            if p.consume("ON") {
+                p.in_join_on = true
+                on = .Some(parse_expr(mut p, mut q, 0)?)
+                p.in_join_on = false
+            }
             else if p.consume("USING") { using_cols = ident_list(mut p)? }
         }
-        q.sources.push(Source { tvf_kind, tvf_args, name, alias, sql, join, cross, on, using_cols, hint, in_main, after_with, base, uses })
-        if p.punct(',') { p.pos += 1; join = .Inner; cross = false; continue }
-        let .Some((next_join, next_cross)) = parse_join_kind(mut p)? else { break }
+        if given is .Some(term) {
+            let side = if join is .Left { on } else { q.source_terms }
+            let both: Option<ExprId> = .Some(if side is .Some(had) { push_node(mut q, .And(had, term)) } else { term })
+            if join is .Left { on = both } else { q.source_terms = both }
+        }
+        q.sources.push(Source { tvf_kind, tvf_args, called, info, name, alias, sql, join, cross, natural, on, using_cols, hint, in_main, after_with, base, uses })
+        // `(a JOIN b)` at the start reads the same without its parentheses.
+        while groups.len() != 0 && p.punct(')') {
+            if groups[groups.len() - 1] != 0 { fail Error.Unsupported }
+            let _ = try groups.pop()
+            p.pos += 1
+        }
+        if p.punct(',') { p.pos += 1; join = .Inner; cross = false; natural = false; continue }
+        let .Some((next_join, next_cross, next_natural)) = parse_join_kind(mut p)? else {
+            if groups.len() != 0 { fail Error.Sql { at: p.peek().off } }
+            break
+        }
         join = next_join
         cross = next_cross
+        natural = next_natural
     }
 }
 
@@ -762,6 +850,10 @@ priv fn parse_body(mut p: Parser, mut q: Query) fails { Error } {
     if p.word("WHERE") {
         p.pos += 1
         q.filter = .Some(parse_expr(mut p, mut q, 0)?)
+    }
+    if q.source_terms is .Some(term) {
+        q.filter = .Some(if q.filter is .Some(had) { push_node(mut q, .And(had, term)) } else { term })
+        q.source_terms = .None
     }
     if p.word("GROUP") {
         p.pos += 1

@@ -2,15 +2,13 @@
 /// result handling for the shared native backend.
 namespace compiler
 
+/// Calls a C function the compiler itself needs.
 fn NativeCode.call_c(mut c: NativeCode, b: NativeBody, name: str) {
-    if c.x86() {
-        if b.dev { c.call_sym("$X64_C_IMPORT$name") } else { call_sym(mut c.x, name.clone()) }
-    } else { c.call_sym(name.clone()) }
+    let call_c = c.machine.symbols.call_c
+    call_c(mut c, b.dev, name.clone())
 }
 
-/// SysV's two banks roll back together for a record. SSEUP lives in
-/// the upper half of the *same* register. AAPCS instead closes a bank
-/// when the whole record would not fit, and passes large records by copy.
+/// `half_gap` is why LLVM compiles the call when the record holds halves that compilers pass differently.
 priv fn NativeCode.c_record(
     mut c: NativeCode, b: NativeBody, ty: u32, def: u32, move half_gap: NativeCallGap,
 ) -> NativeShape fails { NativeGap } {
@@ -19,15 +17,9 @@ priv fn NativeCode.c_record(
         _ => fail NativeGap.Layout(ty)
     }
     if c_def_target_int_mismatch(b.m, c.on, def, 0) is Option.Some { fail NativeGap.Call(.TargetWidthCRecord) }
-    if !c.x86() { return arm_record(b.m, mut c.memo, ty, c.on)? }
-    let l = b.layout(mut c.memo, ty)?
-    if l.align > 16 { fail NativeGap.Frame(.OverAlignedCRecord) }
-    let a = sysv_classify(b.m, mut c.memo, def, l)
-    // Clang/LLVM counts this pair with pre-pair SSE banks for byval, then widens low `<2 x half>`
-    // to `i64` (GPR, even splitting across GPR/stack when GPRs are full); leave it to LLVM.
-    if sysv_pair_widens_lo_half2(a) { fail NativeGap.Call(move half_gap) }
-    NativeShape { size: l.size, n: a.gprs + a.sses, fp: a.sse_mask, skip: a.skip,
-        sret: a.pass is .ByVal, vector: a.regs == 16 && a.sses == 1 && a.gprs == 0 }
+    let shape = c.c_shape(b.m, ty)?
+    if shape.widens_halves { fail NativeGap.Call(move half_gap) }
+    shape
 }
 priv fn NativeCode.c_ret(mut c: NativeCode, b: NativeBody, ty: u32, ret: CRet) -> NativeShape fails { NativeGap } {
     let s = match ret {
@@ -43,16 +35,16 @@ priv fn NativeCode.c_ret(mut c: NativeCode, b: NativeBody, ty: u32, ret: CRet) -
 }
 fn NativeCode.c_plan(mut c: NativeCode, b: NativeBody, ty: u32, sig: CSignature, args: Vec<BirCallArg>, fixed: u64) -> NativeSig fails { NativeGap } {
     let ret = c.c_ret(b, ty, sig.ret)?
-    let p = NativeSig { on: c.on, ret }
+    let p = NativeSig { rules: c.machine.calls.clone(), ret }
     if sig.kind is .Indirect { let _ = p.temp(8, 8) }
-    if ret.sret && c.x86() { p.gp = 1 }
+    if ret.sret && p.rules.result_address is .None { p.gp = 1 }
     for i in 0..args.len() {
         let cp = sig.params[i]
         if args[i] is .ByValue && native_c_needs_place(cp) { fail NativeGap.Call(.CArgNeedsPlace) }
         let t = native_arg_cell_ty(b.m, b.f, args[i])
         let a = NativeArg { ty: t, shape: native_int(8) }
         let vararg = i >= fixed
-        let stack = vararg && c.on is .Aarch64MacOs
+        let stack = vararg && p.rules.variadics_on_stack
         match cp {
             .Int if i == 0 && sig.kind is .Indirect => ()
             .StructVal { def } => {
@@ -61,7 +53,7 @@ fn NativeCode.c_plan(mut c: NativeCode, b: NativeBody, ty: u32, sig: CSignature,
                 let l = b.layout(mut c.memo, t)?
                 a.shape = s
                 let fps = (s.fp & 1) + ((s.fp >> 1) & 1)
-                if c.x86() && (s.sret || p.gp + s.n - fps > 6 || p.fp + fps > 8) {
+                if p.rules.copies_records && (s.sret || p.gp + s.n - fps > p.rules.integer_args || p.fp + fps > 8) {
                     a.memory = .Some(p.spill(l.size, if l.align == 16 { 16u64 } else { 8u64 }))
                 } else if s.sret {
                     a.pointer = true
@@ -73,7 +65,7 @@ fn NativeCode.c_plan(mut c: NativeCode, b: NativeBody, ty: u32, sig: CSignature,
                     fail NativeGap.Call(.Align16CRecordArg)
                 } else {
                     if s.vector { a.scratch = p.temp(16, 16) }
-                    p.place(mut a, !c.x86())
+                    p.place(mut a, !p.rules.copies_records)
                 }
             }
             .Slice | .IoVecs => {
@@ -135,15 +127,10 @@ fn NativeCode.c_arg(mut c: NativeCode, b: NativeBody, p: NativeSig, a: NativeArg
             c.load_lane(.Acc, .Ptr, 0, n, .Some(scalar))
             if vararg {
                 if scalar is .F32 {
-                    if c.x86() {
-                        x64_movq_xmm(mut c.x, .Xmm0, .Rax)
-                        begin_rr(mut c.x, .Rep, false, true, 0x5a, 0, 0)
-                        x64_movq_gpr(mut c.x, .Rax, .Xmm0)
-                    } else {
-                        a64_fmov_d_x(mut c.a, .D0, .X9)
-                        a64_fcvt_d_s(mut c.a, .D0, .D0)
-                        a64_fmov_x_d(mut c.a, .X9, .D0)
-                    }
+                    c.float_of(.Work(0), .Acc)
+                    let resize = c.machine.float_casts.resize
+                    resize(mut c, true)
+                    c.bits_of(.Acc, .Work(0))
                 }
                 width = 8
             }
@@ -270,17 +257,15 @@ priv fn NativeCode.c_result(mut c: NativeCode, b: NativeBody, dst: u32, s: Nativ
     let ty = b.ty(dst)
     if ret is .Int { scalar } && b.m.types[ty.to_u64()] is .Bool {
         let n = bit_width(scalar)
-        if !c.x86() && n < 64 { lsl_imm(mut c.a, .X9, .X0, 64 - n.to_u32()) }
-        else if c.x86() { c.mov(.A3, r); c.unsigned(.A3, n) }
-        else { c.mov(.Acc, r) }
-        let d: G = if c.x86() { .A3 } else { .Acc }
+        let c_bool = c.machine.call_code.c_bool
+        let d = c_bool(mut c, n)
         c.zero_flags(d)
         c.set(d, .Ne)
         c.write(.Fp, b.reg(dst), d, 1)
         return
     }
     if ret is .TargetInt { kind, signed } { c.canon(r, c_target_int_scalar(c.on, kind, signed)) }
-    if s.vector { begin_mem(mut c.x, .Rep, false, true, 0x7f, 0, mem_operand(.Rbp, b.reg(dst))) }
+    if s.vector && c.machine.call_code.store_vector is .Some(store_vector) { store_vector(mut c, .Fp, b.reg(dst)) }
     else if ret is .Handle | .NullableCStr { c.pointer_result(b, dst, ret)? }
     else { c.result_lanes(b, dst, s, true) }
 }
@@ -294,11 +279,13 @@ fn NativeCode.c_errno(mut c: NativeCode, b: NativeBody, errno: u32, ret: CRet, f
     let at = b.reg(errno)
     let ok = c.label()
     let r = c.result()
-    if c.x86() { c.zero(.Fp, at, 4) } else { str_w(mut c.a, .Xzr, .X29, at) }
+    let clear_word = c.machine.moves.clear_word
+    clear_word(mut c, .Fp, at)
     if bits < 64 { c.shl(r, (64 - bits).to_u32()) }
     c.zero_flags(r)
     c.branch(.Ge, ok)
-    c.call_c(b, if c.on is .Aarch64MacOs { "__error" } else { "__errno_location" })
+    let errno_function = target_hooks(c.on).errno_function
+    c.call_c(b, errno_function())
     c.read(.Acc, r, 0, 4)
     c.write(.Fp, at, .Acc, 4)
     c.jump(failed)
@@ -319,30 +306,23 @@ priv fn NativeCode.c_invoke(mut c: NativeCode, b: NativeBody, dst: u32, p: Nativ
         c.clear_reg(b, dst)
     }
     c.arguments(b, p, dst)
-    if c.x86() {
-        for a in p.args {
-            if a.shape.vector && a.memory is .None && a.lanes[0] is .Fp(i) {
-                begin_mem(mut c.x, .Rep, false, true, 0x6f, i.to_u8(), mem_operand(.Rsp, p.area().to_i32() + a.scratch))
-            }
-        }
-        if sig.variadic_from is .Some { c.imm(.Acc, p.fp) }
-    }
+    let before_c_call = c.machine.call_code.before_c_call
+    before_c_call(mut c, p, sig.variadic_from is .Some)
     if sig.kind is .Indirect {
         c.ld(.Ptr, .Sp, p.area().to_i32())
-        if c.x86() { call_r(mut c.x, .R11) } else { blr(mut c.a, .X11) }
-    } else if !c.x86() && b.dev { bl_sym(mut c.a, "${ARM64_C_IMPORT}_${sig.symbol}") }
-    else { c.call_c(b, sig.symbol) }
+        let through_ptr = c.machine.call_code.through_ptr
+        through_ptr(mut c)
+        return
+    }
+    let import_c = c.machine.symbols.import_c
+    import_c(mut c, b.dev, sig.symbol.clone())
 }
 fn NativeCode.ccall(mut c: NativeCode, b: NativeBody, dst: u32, errno: Option<u32>, sig: CSignature, args: Vec<BirCallArg>) fails { NativeGap } {
     if sig.callbacks.len() != 0 || sig.ctx_params.len() != 0 || (sig.target_mask & (1u8 << target_profile(c.on).os_tag())) == 0 { fail NativeGap.Call(.UnavailableCTargetOrCallback) }
     if errno is .Some && (!c_ret_supports_errno(sig.ret) || sig.kind is .Address) { fail NativeGap.Call(.NonIntegerCErrno) }
     if sig.kind is .Address {
-        if c.x86() { x64_mov_got(mut c.x, .Rax, if b.dev { "$X64_C_IMPORT${sig.symbol}" } else { sig.symbol.clone() }) }
-        else if !b.dev {
-            let name = if c.on is .Aarch64MacOs { "_${sig.symbol}" } else { sig.symbol.clone() }
-            adrp_sym(mut c.a, .X9, name.clone())
-            add_pageoff_sym(mut c.a, .X9, .X9, name)
-        } else { fail NativeGap.Call(.ImportedCAddress) }
+        let c_address = c.machine.symbols.c_address
+        if !c_address(mut c, b.dev, sig.symbol.clone()) { fail NativeGap.Call(.ImportedCAddress) }
         c.put(b, dst, .Acc)?
         return
     }

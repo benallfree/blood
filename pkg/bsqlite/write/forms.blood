@@ -1,0 +1,435 @@
+namespace bsqlite
+
+// Writes that SQLite accepts in a longer form are put in the form the engine
+// compiles, keeping the parameter numbers of the original text:
+//   WITH c AS (…) INSERT|UPDATE|DELETE …   the WITH goes into each query inside
+//   UPDATE t SET a = s.x FROM s WHERE …    one subquery per column, and EXISTS
+//   SET (a, b) = (SELECT x, y …)           one assignment per column
+
+priv fn plain_statement(mut s: Session, sql: str) -> Option<str> needs { std.sys.Fs } fails { Error } {
+    let quotes: Option<str> = resolve_quotes(mut s, sql)?
+    let form: Option<str> = change_form(quotes ?? sql, s.hash_key)?
+    if form is .Some { return form }
+    quotes
+}
+
+priv fn change_form(text: str, hash_key: std.crypto.SipKey) -> Option<str> fails { Error } {
+    let b: [u8] = text
+    let first = lex_at(b, 0)
+    let with: bool = tok_is(b, first, "WITH")
+    let update: bool = tok_is(b, first, "UPDATE")
+    let insert: bool = tok_is(b, first, "INSERT") || tok_is(b, first, "REPLACE")
+    if tok_is(b, first, "PRAGMA") { return listing_pragma(b, first) }
+    if !with && !update && !(insert && sets_a_row(b)) { return .None }
+    let toks = change_tokens(b)?
+    if with {
+        let .Some((from, names)) = with_end(b, toks.view_of()) else { return .None }
+        if !is_dml(b, toks[from]) { return .None }
+        let defs_at: u64 = if tok_is(b, toks[1], "RECURSIVE") { 2 } else { 1 }
+        let defs = numbered(b, toks[defs_at].off, tok_after(toks[from - 1]), hash_key)?
+        let body = numbered(b, toks[from].off, tok_after(toks[toks.len() - 1]), hash_key)?
+        let plain = change_form(body, hash_key)? ?? body
+        return .Some(with_inside(plain, defs, defs_at == 2, names.view_of())?)
+    }
+    let whole = numbered(b, first.off, tok_after(toks[toks.len() - 1]), hash_key)?
+    let wt = change_tokens(whole)?
+    split_update(whole, wt.view_of())?
+}
+
+/// PRAGMA collation_list as a query.
+priv fn listing_pragma(b: [u8], first: Token) -> Option<str> {
+    let name = lex_at(b, tok_after(first))
+    if tok_is(b, name, "collation_list") {
+        return .Some("SELECT 0 AS seq, 'RTRIM' AS name UNION ALL SELECT 1, 'NOCASE' UNION ALL SELECT 2, 'BINARY'")
+    }
+    .None
+}
+
+priv fn change_tokens(b: [u8]) -> Vec<Token> fails { Error } {
+    let toks: Vec<Token> = []
+    let t = lex_at(b, 0)
+    while t.kind != TK_END && !tok_punct(b, t, ';') {
+        if t.kind == TK_BAD { fail Error.Sql { at: t.off } }
+        toks.push(t)
+        t = lex_at(b, tok_after(t))
+    }
+    toks
+}
+
+/// Whether SET is followed by a list in parentheses.
+priv fn sets_a_row(b: [u8]) -> bool {
+    if b.len > 65536 { return false }
+    let i: u64 = 0
+    while i + 4 < b.len {
+        if (b[i] == 'S' || b[i] == 's') && ss_prefix_ci(b[i..b.len], "set") {
+            let j = i + 3
+            while j < b.len && is_space(b[j]) { j += 1 }
+            if j < b.len && b[j] == '(' { return true }
+        }
+        i += 1
+    }
+    false
+}
+
+/// `b[from..to]` with every parameter written as `?N`.
+priv fn numbered(b: [u8], from: u64, to: u64, hash_key: std.crypto.SipKey) -> str fails { Error } {
+    let slots = number_slots_with_key(b, hash_key)?
+    let out = std.bytes.Bytes.new()
+    let at = from
+    for u in slots.uses {
+        if u.at < from || u.end > to { continue }
+        out.push_bytes(b[at..u.at])
+        out.push_bytes("?${u.slot.raw + 1}")
+        at = u.end
+    }
+    out.push_bytes(b[at..to])
+    form_text(out)
+}
+
+priv fn form_text(out: std.bytes.Bytes) -> str {
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// The index of the closing parenthesis for the one at `open`.
+priv fn closing(b: [u8], toks: [Token], open: u64) -> Option<u64> {
+    let depth: u64 = 0
+    for i in open..toks.len {
+        if tok_punct(b, toks[i], '(') { depth += 1 }
+        if tok_punct(b, toks[i], ')') {
+            depth -= 1
+            if depth == 0 { return .Some(i) }
+        }
+    }
+    .None
+}
+
+/// The token after the WITH list, and the names it defines.
+priv fn with_end(b: [u8], toks: [Token]) -> Option<(u64, Vec<str>)> {
+    let names: Vec<str> = []
+    let i: u64 = 1
+    if i < toks.len && tok_is(b, toks[i], "RECURSIVE") { i += 1 }
+    loop {
+        if i + 2 >= toks.len || !is_ident_token(toks[i]) { return .None }
+        names.push(bare_name(b, toks[i]))
+        i += 1
+        if tok_punct(b, toks[i], '(') {
+            let .Some(end) = closing(b, toks, i) else { return .None }
+            i = end + 1
+        }
+        while i < toks.len && !tok_punct(b, toks[i], '(') { i += 1 }
+        if i >= toks.len { return .None }
+        let .Some(end) = closing(b, toks, i) else { return .None }
+        i = end + 1
+        if i >= toks.len { return .None }
+        if !tok_punct(b, toks[i], ',') { return .Some((i, names)) }
+        i += 1
+    }
+}
+
+/// Whether a statement changes rows: INSERT, REPLACE, UPDATE or DELETE, with or without a WITH list in front.
+priv fn changes_rows(b: [u8], t: Token) -> bool {
+    if !tok_is(b, t, "WITH") { return is_dml(b, t) }
+    let text = b[t.off..b.len]
+    let .Some(toks) = (try change_tokens(text)).ok() else { return false }
+    let .Some((from, _)) = with_end(text, toks.view_of()) else { return false }
+    is_dml(text, toks[from])
+}
+
+priv fn bare_name(b: [u8], t: Token) -> str {
+    let raw: [u8] = b[t.off..tok_after(t)]
+    let quoted = raw.len >= 2 && (raw[0] == '"' || raw[0] == '`' || raw[0] == '[')
+    std.text.from_utf8_lossy(if quoted { raw[1..(raw.len - 1)] } else { raw })
+}
+
+priv fn starts_query(b: [u8], t: Token) -> bool {
+    tok_is(b, t, "SELECT") || tok_is(b, t, "WITH") || tok_is(b, t, "VALUES")
+}
+
+/// Puts the WITH list in front of every outermost query of a change.
+priv fn with_inside(text: str, defs: str, recursive: bool, names: [str]) -> str fails { Error } {
+    let b: [u8] = text
+    let toks = change_tokens(b)?
+    let list = toks.view_of()
+    let head = if recursive { "WITH RECURSIVE ${defs}" } else { "WITH ${defs}" }
+    let out = std.bytes.Bytes.new()
+    let insert = !tok_is(b, list[0], "UPDATE") && !tok_is(b, list[0], "DELETE")
+    let at: u64 = 0
+    let i: u64 = 0
+    let sourced = false
+    while i < list.len {
+        let t = list[i]
+        let next = i + 1
+        if tok_punct(b, t, '(') && next < list.len && starts_query(b, list[next]) {
+            let .Some(end) = closing(b, list, i) else { fail Error.Sql { at: t.off } }
+            out.push_bytes(b[at..tok_after(t)])
+            at = join_with(b, list, next, head, mut out)
+            i = end + 1
+            continue
+        }
+        if insert && !sourced && (tok_is(b, t, "SELECT") || tok_is(b, t, "WITH")) {
+            sourced = true
+            out.push_bytes(b[at..t.off])
+            at = join_with(b, list, i, head, mut out)
+            while i < list.len {
+                if tok_punct(b, list[i], '(') {
+                    let .Some(end) = closing(b, list, i) else { fail Error.Sql { at: t.off } }
+                    i = end + 1
+                    continue
+                }
+                if tok_is(b, list[i], "RETURNING") { break }
+                if tok_is(b, list[i], "ON") && i + 1 < list.len && tok_is(b, list[i + 1], "CONFLICT") { break }
+                i += 1
+            }
+            continue
+        }
+        // VALUES (…), (…) becomes one SELECT per row, because only a query can have a WITH.
+        if insert && !sourced && tok_is(b, t, "VALUES") {
+            sourced = true
+            out.push_bytes(b[at..t.off])
+            out.push_bytes(head)
+            i = next
+            loop {
+                if i >= list.len || !tok_punct(b, list[i], '(') { fail Error.Sql { at: t.off } }
+                let .Some(end) = closing(b, list, i) else { fail Error.Sql { at: t.off } }
+                if end == i + 1 { fail Error.Sql { at: t.off } }
+                out.push_bytes(if i == next { " SELECT " } else { " UNION ALL SELECT " })
+                out.push_bytes(b[list[i + 1].off..list[end].off])
+                at = tok_after(list[end])
+                i = end + 1
+                if i >= list.len || !tok_punct(b, list[i], ',') { break }
+                i += 1
+            }
+            continue
+        }
+        // x IN name, where the name is one of the WITH list.
+        if tok_is(b, t, "IN") && next < list.len && is_ident_token(list[next]) {
+            let name = bare_name(b, list[next])
+            let ours = for n in names { if name_eq(n, name) { break true } } else { false }
+            if ours {
+                out.push_bytes(b[at..tok_after(t)])
+                out.push_bytes(" (${head} SELECT * FROM ")
+                out.push_bytes(b[list[next].off..tok_after(list[next])])
+                out.push_byte(')')
+                at = tok_after(list[next])
+                i = next + 1
+                continue
+            }
+        }
+        i += 1
+    }
+    out.push_bytes(b[at..b.len])
+    form_text(out)
+}
+
+/// Writes the WITH list before the query at `i` and returns where its own text goes on.
+priv fn join_with(b: [u8], toks: [Token], i: u64, head: str, mut out: std.bytes.Bytes) -> u64 {
+    out.push_bytes(head)
+    if !tok_is(b, toks[i], "WITH") {
+        out.push_byte(' ')
+        return toks[i].off
+    }
+    out.push_bytes(", ")
+    let own = if tok_is(b, toks[i + 1], "RECURSIVE") { i + 2 } else { i + 1 }
+    toks[own].off
+}
+
+/// One `name = expression` pair of a SET list.
+priv struct SetPair { priv name: str, priv value: str }
+
+/// Rewrites the SET list; `.None` when the engine reads it as it is.
+priv fn split_update(text: str, toks: [Token]) -> Option<str> fails { Error } {
+    let b: [u8] = text
+    let set: Option<u64> = .None
+    let depth: u64 = 0
+    for i in 0..toks.len {
+        if tok_punct(b, toks[i], '(') { depth += 1 }
+        if tok_punct(b, toks[i], ')') && depth > 0 { depth -= 1 }
+        if depth == 0 && i > 0 && tok_is(b, toks[i], "SET") { set = .Some(i); break }
+    }
+    let .Some(at) = set else { return .None }
+    let pairs: Vec<SetPair> = []
+    let rows = false
+    let i = at + 1
+    let stop = i
+    loop {
+        let from = i
+        depth = 0
+        while i < toks.len {
+            if tok_punct(b, toks[i], '(') { depth += 1 }
+            if tok_punct(b, toks[i], ')') && depth > 0 { depth -= 1 }
+            if depth == 0 && (tok_punct(b, toks[i], ',') || ends_set(b, toks, i)) { break }
+            i += 1
+        }
+        if tok_punct(b, toks[from], '(') { rows = true }
+        if !set_pairs(b, toks, from, i, mut pairs)? { return .None }
+        stop = i
+        if i >= toks.len || !tok_punct(b, toks[i], ',') { break }
+        i += 1
+        if i >= toks.len { return .None }
+    }
+    let sources: Option<str> = .None
+    let filter: Option<str> = .None
+    if stop < toks.len && tok_is(b, toks[stop], "FROM") {
+        let end = set_clause_end(b, toks, stop + 1)
+        if end == stop + 1 { return .None }
+        if names_target(b, toks, at, stop + 1, end) { fail Error.Sql { at: toks[stop + 1].off } }
+        sources = .Some(text_of(b, toks, stop + 1, end))
+        stop = end
+    }
+    if !rows && sources is .None { return .None }
+    if sources is .Some && stop < toks.len && tok_is(b, toks[stop], "WHERE") {
+        let end = set_clause_end(b, toks, stop + 1)
+        if end == stop + 1 { return .None }
+        filter = .Some(text_of(b, toks, stop + 1, end))
+        stop = end
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(b[0..tok_after(toks[at])])
+    let tail: str = match sources {
+        .Some(list) => match filter { .Some(f) => " FROM ${list} WHERE ${f}", .None => " FROM ${list}" },
+        .None => "",
+    }
+    for k in 0..pairs.len() {
+        out.push_bytes(if k == 0 { " " } else { ", " })
+        out.push_bytes(pairs[k].name)
+        out.push_bytes(" = ")
+        if sources is .Some { out.push_bytes("(SELECT "); out.push_bytes(pairs[k].value); out.push_bytes(tail); out.push_byte(')') }
+        else { out.push_bytes(pairs[k].value) }
+    }
+    if sources is .Some { out.push_bytes(" WHERE EXISTS (SELECT 1"); out.push_bytes(tail); out.push_byte(')') }
+    if stop < toks.len { out.push_byte(' '); out.push_bytes(b[toks[stop].off..b.len]) }
+    .Some(form_text(out))
+}
+
+/// Whether the FROM list in `from..end` holds the changed table with the alias it already has, or with none when it has none.
+priv fn names_target(b: [u8], toks: [Token], set: u64, from: u64, end: u64) -> bool {
+    let i: u64 = if tok_is(b, toks[1], "OR") { 3 } else { 1 }
+    if i + 2 < set && tok_punct(b, toks[i + 1], '.') { i += 2 }
+    let table = bare_name(b, toks[i])
+    let alias = if tok_is(b, toks[i + 1], "AS") { bare_name(b, toks[i + 2]) } else { "" }
+    let depth: u64 = 0
+    let source = true
+    for k in from..end {
+        let t = toks[k]
+        if tok_punct(b, t, ')') && depth > 0 { depth -= 1 }
+        if source && depth == 0 && is_ident_token(t) {
+            source = false
+            let n = k
+            if n + 2 < end && tok_punct(b, toks[n + 1], '.') { n += 2 }
+            let same = name_eq(bare_name(b, toks[n]), table)
+            let shown = ""
+            if n + 2 < end && tok_is(b, toks[n + 1], "AS") { shown = bare_name(b, toks[n + 2]) }
+            else if n + 1 < end && is_ident_token(toks[n + 1]) && !starts_join(b, toks[n + 1]) { shown = bare_name(b, toks[n + 1]) }
+            if same && name_eq(shown, alias) { return true }
+        }
+        if tok_punct(b, t, '(') { depth += 1; source = false }
+        if depth == 0 && (tok_punct(b, t, ',') || tok_is(b, t, "JOIN")) { source = true }
+    }
+    false
+}
+
+priv fn starts_join(b: [u8], t: Token) -> bool {
+    tok_is(b, t, "JOIN") || tok_is(b, t, "ON") || tok_is(b, t, "USING") || tok_is(b, t, "NATURAL") || tok_is(b, t, "LEFT") ||
+        tok_is(b, t, "RIGHT") || tok_is(b, t, "FULL") || tok_is(b, t, "INNER") || tok_is(b, t, "CROSS") || tok_is(b, t, "INDEXED") || tok_is(b, t, "NOT")
+}
+
+priv fn text_of(b: [u8], toks: [Token], from: u64, end: u64) -> str {
+    std.text.from_utf8_lossy(b[toks[from].off..tok_after(toks[end - 1])])
+}
+
+/// FROM, WHERE or RETURNING at `i`; the FROM of IS DISTINCT FROM is an operator.
+priv fn ends_set(b: [u8], toks: [Token], i: u64) -> bool {
+    if tok_is(b, toks[i], "FROM") { return !tok_is(b, toks[i - 1], "DISTINCT") }
+    tok_is(b, toks[i], "WHERE") || tok_is(b, toks[i], "RETURNING") || tok_is(b, toks[i], "ORDER") || tok_is(b, toks[i], "LIMIT")
+}
+
+priv fn set_clause_end(b: [u8], toks: [Token], from: u64) -> u64 {
+    let depth: u64 = 0
+    for i in from..toks.len {
+        if tok_punct(b, toks[i], '(') { depth += 1 }
+        if tok_punct(b, toks[i], ')') && depth > 0 { depth -= 1 }
+        if depth == 0 && ends_set(b, toks, i) { return i }
+    }
+    toks.len
+}
+
+/// Positions of the commas outside parentheses in `from..end`, then `end`.
+priv fn list_ends(b: [u8], toks: [Token], from: u64, end: u64) -> Vec<u64> {
+    let ends: Vec<u64> = []
+    let depth: u64 = 0
+    for i in from..end {
+        if tok_punct(b, toks[i], '(') { depth += 1 }
+        if tok_punct(b, toks[i], ')') && depth > 0 { depth -= 1 }
+        if depth == 0 && tok_punct(b, toks[i], ',') { ends.push(i) }
+    }
+    ends.push(end)
+    ends
+}
+
+priv fn set_pairs(b: [u8], toks: [Token], from: u64, end: u64, mut pairs: Vec<SetPair>) -> bool fails { Error } {
+    if end < from + 3 { return false }
+    if !tok_punct(b, toks[from], '(') {
+        if !tok_punct(b, toks[from + 1], '=') { return false }
+        pairs.push(SetPair { name: text_of(b, toks, from, from + 1), value: text_of(b, toks, from + 2, end) })
+        return true
+    }
+    let .Some(close) = closing(b, toks, from) else { return false }
+    let open = close + 2
+    if open >= end || !tok_punct(b, toks[close + 1], '=') || !tok_punct(b, toks[open], '(') { return false }
+    if closing(b, toks, open) != .Some(end - 1) { return false }
+    let names: Vec<str> = []
+    let one = from + 1
+    for comma in list_ends(b, toks, from + 1, close) {
+        if comma == one { return false }
+        names.push(text_of(b, toks, one, comma))
+        one = comma + 1
+    }
+    let inner = open + 1
+    if !starts_query(b, toks[inner]) {
+        let ends = list_ends(b, toks, inner, end - 1)
+        if ends.len() != names.len() { return false }
+        one = inner
+        for k in 0..names.len() {
+            if ends[k] == one { return false }
+            pairs.push(SetPair { name: names[k].clone(), value: text_of(b, toks, one, ends[k]) })
+            one = ends[k] + 1
+        }
+        return true
+    }
+    // The select list ends at the first clause; a compound or DISTINCT query is read through a subquery.
+    let depth: u64 = 0
+    let list_end = end - 1
+    let compound = !tok_is(b, toks[inner], "SELECT") || tok_is(b, toks[inner + 1], "DISTINCT") || tok_is(b, toks[inner + 1], "ALL")
+    for i in inner..(end - 1) {
+        if tok_punct(b, toks[i], '(') { depth += 1 }
+        if tok_punct(b, toks[i], ')') && depth > 0 { depth -= 1 }
+        if depth != 0 { continue }
+        let t = toks[i]
+        if tok_is(b, t, "UNION") || tok_is(b, t, "INTERSECT") || tok_is(b, t, "EXCEPT") { compound = true }
+        let clause = (tok_is(b, t, "FROM") && !tok_is(b, toks[i - 1], "DISTINCT")) || tok_is(b, t, "WHERE") || tok_is(b, t, "GROUP") ||
+            tok_is(b, t, "HAVING") || tok_is(b, t, "ORDER") || tok_is(b, t, "LIMIT")
+        if clause && list_end == end - 1 { list_end = i }
+        if tok_punct(b, t, '*') && list_end == end - 1 && (tok_punct(b, toks[i - 1], ',') || tok_punct(b, toks[i - 1], '.') || i == inner + 1) { compound = true }
+    }
+    if compound {
+        let inside = text_of(b, toks, inner, end - 1)
+        let labels = std.bytes.Bytes.new()
+        for k in 0..names.len() { labels.push_bytes(if k == 0 { "\"~${k}\"" } else { ", \"~${k}\"" }) }
+        let list = form_text(labels)
+        for k in 0..names.len() {
+            pairs.push(SetPair { name: names[k].clone(), value: "(WITH \"~row\"(${list}) AS (${inside}) SELECT \"~${k}\" FROM \"~row\" LIMIT 1)" })
+        }
+        return true
+    }
+    let ends = list_ends(b, toks, inner + 1, list_end)
+    if ends.len() != names.len() { return false }
+    let rest = if list_end < end - 1 { text_of(b, toks, list_end, end - 1) } else { "" }
+    one = inner + 1
+    for k in 0..names.len() {
+        if ends[k] == one { return false }
+        let value = text_of(b, toks, one, ends[k])
+        pairs.push(SetPair { name: names[k].clone(), value: "(SELECT ${value} ${rest})" })
+        one = ends[k] + 1
+    }
+    true
+}
