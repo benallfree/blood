@@ -38,6 +38,8 @@ enum PragmaOp {
     TempStore, SetTempStore(u8),
     MmapSize,
     Threads,
+    Optimize,
+    JournalSizeLimit, SetJournalSizeLimit(i64),
     TrustedSchema, SetTrustedSchema(bool),
     BsqliteFastPaths, SetBsqliteFastPaths(bool),
 }
@@ -101,6 +103,8 @@ priv fn parse_pragma_inner(sql: [u8]) -> PragmaOp fails { Error } {
         if name_eq(name, "temp_store") { return .TempStore }
         if name_eq(name, "mmap_size") { return .MmapSize }
         if name_eq(name, "threads") { return .Threads }
+        if name_eq(name, "optimize") { return .Optimize }
+        if name_eq(name, "journal_size_limit") { return .JournalSizeLimit }
         if name_eq(name, "trusted_schema") { return .TrustedSchema }
         if name_eq(name, "bsqlite_fast_paths") { return .BsqliteFastPaths }
         fail Error.Unsupported
@@ -164,6 +168,12 @@ priv fn parse_pragma_inner(sql: [u8]) -> PragmaOp fails { Error } {
         // SQLITE_MAX_WORKER_THREADS=0, any valid pragma argument leaves the
         // worker-thread limit at 0 and returns it without failing.
         return .Threads
+    } else if name_eq(name, "optimize") {
+        let _ = pragma_number(text, negative, tok.off)?
+        return .Optimize
+    } else if name_eq(name, "journal_size_limit") {
+        let n = pragma_number(text, negative, tok.off)?
+        return .SetJournalSizeLimit(if n < -1 { -1 } else { n })
     } else if name_eq(name, "temp_store") {
         // sqlite3 getTempStore: 0..2 by number or name; anything else is DEFAULT.
         // Large sorts spill to an unlinked file, so MEMORY would be a lie.
@@ -305,6 +315,8 @@ priv fn pragma_labels(op: PragmaOp) -> Vec<str> {
         .TempStore => ["temp_store"],
         .MmapSize => ["mmap_size"],
         .Threads => ["threads"],
+        .Optimize => [],
+        .JournalSizeLimit | .SetJournalSizeLimit => ["journal_size_limit"],
         .TrustedSchema => ["trusted_schema"],
         .BsqliteFastPaths | .SetBsqliteFastPaths => ["bsqlite_fast_paths"],
         .SetSynchronous | .SetUserVersion | .SetApplicationId | .SetPageSize | .SetCacheSize |
@@ -356,6 +368,11 @@ priv fn local_pragma(op: PragmaOp, h: DbHeader, pages: u64, mut cfg: Settings, h
         .LockingMode => .Text(std.bytes.of_str(if cfg.exclusive { "exclusive" } else { "normal" })),
         .MmapSize => .Int(0),
         .Threads => .Int(0),
+        // Plans come from the schema, not from stored statistics.
+        .Optimize => return,
+        // Kept and answered. The -wal file is reused from its start and is not cut to this size.
+        .SetJournalSizeLimit(n) => { cfg.journal_limit = n; OwnedVal.Int(n) }
+        .JournalSizeLimit => .Int(cfg.journal_limit),
         .SetWalAutocheckpoint(n) => { cfg.threshold = n; OwnedVal.Int(n.to_i64()) }
         .WalAutocheckpoint => .Int(cfg.threshold.to_i64()),
         .PageSize => .Int(h.page_size.to_i64()),

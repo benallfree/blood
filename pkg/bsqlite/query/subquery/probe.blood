@@ -104,7 +104,7 @@ priv fn apply_probe_using(
         if dup { continue }
         let found = false
         for ls in left {
-            match try { using_column(ls.cols.view_of(), uc, 0, ls.cols.len())? } {
+            match try { using_column(ls.cols.view_of(), uc, 0, ls.cols.len(), false)? } {
                 .Ok => {
                     if found { fail Error.Ambiguous }
                     found = true
@@ -114,7 +114,7 @@ priv fn apply_probe_using(
             }
         }
         if !found { fail Error.NotFound }
-        let ri = using_column(right.view_of(), uc, 0, right.len())?
+        let ri = using_column(right.view_of(), uc, 0, right.len(), false)?
         let hidden = right[ri].visibility is .Hidden | .MergedHidden
         right[ri].visibility = if hidden { .MergedHidden } else { .Merged }
     }

@@ -251,6 +251,7 @@ priv fn classify_arm_source(s: Schema, env: Scope, q: Query) -> ArmSource {
 /// equality pushdown without inspecting base tables, CTEs, FTS5, or TVFs.
 priv fn push_source_kind(s: Schema, env: Scope, src: Source) -> Option<PushSourceKind> {
     if !(src.tvf_kind is .None) { return .None }
+    if src.info is .Some { return .None }
     if src.sql.len() > 0 { return .Some(.Derived) }
     if src.name.len() > MAX_PUSH_IDENT_BYTES { return .None }
     if !src.in_main {

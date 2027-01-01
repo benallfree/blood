@@ -774,6 +774,14 @@ priv fn prepare_nested_mode(mut p: Pager, mut q: Query, s: Schema, mut env: Scop
             !q.defer_key_err &&
             !(kind is .Membership && child.distinct) &&
             !(child.limit == .Some(0) || child.bad_limit_zero || (kind is .Membership && child.bad_limit is .Some))
+        // A subquery used by WHERE alone can filter materialized rows one at a time,
+        // before any grouping, so aggregates don't rule it out.
+        let filter_per_row: bool = !in_empty_in && is_plain_sub && q.subqueries.len() <= 128 &&
+            q.arms.len() == 0 && q.sources.len() >= 1 && !q.subqueries[i].per_row &&
+            !has_win_syntax(q) && !q.defer_key_err &&
+            !(kind is .Membership && child.distinct) &&
+            !(child.limit == .Some(0) || child.bad_limit_zero || (kind is .Membership && child.bad_limit is .Some)) &&
+            sub_only_in_filter(q, target)
         let saved_lits_d: u64 = q.lits.len()
         let saved_sites_d: u64 = q.sites.len()
         let saved_probe_d: ExprNode = q.exprs[probe.raw]
@@ -788,8 +796,9 @@ priv fn prepare_nested_mode(mut p: Pager, mut q: Query, s: Schema, mut env: Scop
         let defer_proj: bool = checked_proj && sub_only_in_projection(mut p, q, target, false, s, mut env, depth)
         let extra_outer: bool = !defer_proj && lifted is .Some &&
             has_unqualified_outer_ref_mode(mut p, q, probe, mut child, s, mut env, depth, .None, true)?
-        if defer_proj || extra_outer {
-            if defer_proj || (can_per_row_base && !checked_proj && sub_only_in_projection(mut p, q, target, false, s, mut env, depth)) {
+        let nested_lift: bool = filter_per_row && lifted is .Some && env.outer is .Some
+        if defer_proj || extra_outer || nested_lift {
+            if defer_proj || filter_per_row || (can_per_row_base && !checked_proj && sub_only_in_projection(mut p, q, target, false, s, mut env, depth)) {
                 if saved_child_d is .Some(orig_child) {
                     q.lits.truncate(saved_lits_d)
                     q.sites.truncate(saved_sites_d)
@@ -801,8 +810,8 @@ priv fn prepare_nested_mode(mut p: Pager, mut q: Query, s: Schema, mut env: Scop
             } else { fail Error.Unsupported }
         }
         if lifted is .Some && env.outer is .Some { fail Error.Unsupported }
-        let can_per_row_shape: bool = lifted is .None && can_per_row_base &&
-            (per_row_proj_ok || sub_only_in_projection(mut p, q, target, false, s, mut env, depth))
+        let can_per_row_shape: bool = lifted is .None && (filter_per_row || (can_per_row_base &&
+            (per_row_proj_ok || sub_only_in_projection(mut p, q, target, false, s, mut env, depth))))
         let child_has_tvf: bool = for cs in child.sources { if !(cs.tvf_kind is .None) { break true } } else { false }
         let skip_tvf_lift: bool = can_per_row_shape && child.sources.len() == 1 && !(child.sources[0].tvf_kind is .None)
         let route_truth_per_row: bool = can_per_row_shape && (skip_tvf_lift || child_has_tvf)
@@ -862,8 +871,9 @@ priv fn prepare_nested_mode(mut p: Pager, mut q: Query, s: Schema, mut env: Scop
         }
         let can_defer_err: bool = lifted is .None && !outer && !in_empty_in && !unresolved_outer &&
             !(env.pass is .Describe) && (
-                (is_plain_sub && (sub_in_row_test(q, target) || sub_in_tvf_arg(q, target) || q.defer_key_err)) ||
-                (!is_plain_sub && sub_in_tvf_arg(q, target))
+                // The expression may never reach the subquery, as in an untaken CASE branch.
+                // A BETWEEN whose bound may fail is refused, so an error there is raised at once.
+                (is_plain_sub && (!sub_bounds_between(q, target) || sub_in_row_test(q, target) || q.defer_key_err)) || sub_in_tvf_arg(q, target)
             )
         if has_rand_bounds && !skip_exec && allow_per_row && !has_outer_ref &&
             !env.describe_only && !(env.pass is .Describe) {
@@ -1158,6 +1168,9 @@ priv fn source_data(mut p: Pager, s: Schema, mut env: Scope, src: Source, src_id
     if !(src.tvf_kind is .None) {
         return (store_table(mut env, j_tvf_describe_rel())?, false)
     }
+    if src.info is .Some(call) {
+        return (store_table(mut env, table_info_relation(call.xinfo, env.hash_key))?, false)
+    }
     let saved_nvm: bool = env.no_values_merge
     defer { env.no_values_merge = saved_nvm }
     if src.sql.len > 0 {
@@ -1386,6 +1399,19 @@ priv fn prepare_sources(mut p: Pager, mut q: Query, s: Schema, mut env: Scope, d
             q.sources[i].tvf_lateral = false
             q.sources[i].is_main_table = false
             store_table(mut env, j_tvf_describe_rel())?
+        } else if q.sources[i].info is .Some(call) {
+            q.sources[i].is_main_table = false
+            let rel = table_info_relation(call.xinfo, env.hash_key)
+            if call.arg is .Some(arg) && !(env.pass is .Describe) && !env.describe_only {
+                match q.exprs[arg.raw].kind {
+                    .Lit(v) => {
+                        let table = owned_of(v, Buf { row: b"", lits: q.lits.view_of(), agg: b"" })
+                        if table is .Text(t) { intro_table_info(mut p, s, t.to_str() ?? "", call.xinfo, mut rel)? }
+                    }
+                    _ => fail Error.Unsupported,
+                }
+            }
+            store_table(mut env, move rel)?
         } else {
             let items = collect_source_pushdown(q, s, mut env, i, depth)
             let (sid, is_main) = source_data(mut p, s, mut env, q.sources[i], i, depth, items.view_of())?
