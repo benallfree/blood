@@ -6,7 +6,7 @@ Enforce rules with types, `compiler/lint/`, `compiler/rewrite/`, and CI diff rat
 
 ## Where each rule lives
 
-Edit each rule in its single owner; never duplicate.
+Edit each rule in its owner; never duplicate.
 
 | Topic | Owner |
 |---|---|
