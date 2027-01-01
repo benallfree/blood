@@ -158,12 +158,12 @@ priv fn embed_fd_id(fd: std.os.Fd) -> i32 {
     match fd.borrow().virtual_id() { .Some(id) => id.to_i32(), .None => -1 }
 }
 
-/// Whether `raw` is the number of a descriptor this `Mount` handed out.
-priv fn embed_owns(t: EmbedTree, raw: i32) -> bool {
-    raw >= EMBED_FD_BASE && ((raw - EMBED_FD_BASE) >> EMBED_FD_SHIFT) == t.level
+/// Whether `id` is the number of a descriptor this `Mount` handed out.
+priv fn embed_owns(t: EmbedTree, id: i32) -> bool {
+    id >= EMBED_FD_BASE && ((id - EMBED_FD_BASE) >> EMBED_FD_SHIFT) == t.level
 }
 
-priv fn embed_slot(raw: i32) -> u64 { (raw - EMBED_FD_BASE).to_u64() % EMBED_FD_SLOTS }
+priv fn embed_slot(id: i32) -> u64 { (id - EMBED_FD_BASE).to_u64() % EMBED_FD_SLOTS }
 
 priv fn embed_bad_fd() -> std.sys.IoError { std.sys.io_of(std.os.EBADF, "") }
 
@@ -198,9 +198,9 @@ priv fn embed_open(
 /// moving it when `at` is `None`.
 priv fn embed_read(
     files: Vec<std.embed.File>, fds: std.sync.Shared<std.sync.Mutex<EmbedFds>>,
-    raw: i32, at: Option<u64>, max: u64, mut into: std.bytes.Bytes,
+    id: i32, at: Option<u64>, max: u64, mut into: std.bytes.Bytes,
 ) -> u64 fails { std.sys.IoError } {
-    let slot = embed_slot(raw)
+    let slot = embed_slot(id)
     let got: Option<u64> = .None
     std.sync.Shared.with_mutex<EmbedFds, ()>(fds, |mut m: EmbedFds| {
         if slot >= m.slots.len() { return }
@@ -224,9 +224,9 @@ priv fn embed_append(bytes: [u8], from: u64, max: u64, mut into: std.bytes.Bytes
     n
 }
 
-/// The file open as `raw`.
-priv fn embed_open_file(fds: std.sync.Shared<std.sync.Mutex<EmbedFds>>, raw: i32) -> u64 fails { std.sys.IoError } {
-    let slot = embed_slot(raw)
+/// The file open as number `id`.
+priv fn embed_open_file(fds: std.sync.Shared<std.sync.Mutex<EmbedFds>>, id: i32) -> u64 fails { std.sys.IoError } {
+    let slot = embed_slot(id)
     let got: Option<u64> = .None
     std.sync.Shared.with_mutex<EmbedFds, ()>(fds, |mut m: EmbedFds| {
         if slot < m.slots.len() && m.slots[slot] is .Some(f) { got = .Some(f.file) }
@@ -234,9 +234,9 @@ priv fn embed_open_file(fds: std.sync.Shared<std.sync.Mutex<EmbedFds>>, raw: i32
     got ?? fail embed_bad_fd()
 }
 
-priv fn embed_close(fds: std.sync.Shared<std.sync.Mutex<EmbedFds>>, raw: i32) fails { std.sys.IoError } {
-    let _ = embed_open_file(fds, raw)?
-    let slot = embed_slot(raw)
+priv fn embed_close(fds: std.sync.Shared<std.sync.Mutex<EmbedFds>>, id: i32) fails { std.sys.IoError } {
+    let _ = embed_open_file(fds, id)?
+    let slot = embed_slot(id)
     std.sync.Shared.with_mutex<EmbedFds, ()>(fds, |mut m: EmbedFds| { m.slots[slot] = .None })
 }
 
@@ -359,8 +359,10 @@ pub layer std.embed.Mount(root: str, files: Vec<std.embed.File>): std.sys.Fs nee
         if embed_owns(t, embed_fd_id(fd)) { .None } else { std.sys.Fs.native_fd(fd) }
     }
     fn close(move fd: std.os.Fd) fails { std.sys.IoError } {
-        if !embed_owns(t, embed_fd_id(fd)) { std.sys.Fs.close(move fd)?; return }
-        embed_close(fds, std.os.into_raw(move fd))?
+        let id = embed_fd_id(fd)
+        if !embed_owns(t, id) { std.sys.Fs.close(move fd)?; return }
+        let _ = std.os.into_raw(move fd)
+        embed_close(fds, id)?
     }
     fn copy_file_with(from: str, to: str, opts: std.sys.CopyOptions) -> u64 fails { std.sys.IoError } {
         embed_no_write(t, to)?

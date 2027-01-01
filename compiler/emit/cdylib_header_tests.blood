@@ -1470,7 +1470,7 @@ test "cdylib_header: record-level @align(N) uses BLOOD_ALIGN on the specifier an
             plan: compiler.ExportSigPlan { params: [], ret: compiler.ExportRet.StructVal { def: 1u32 } },
             sig_row: .None,
         }
-        let srendered = hdr_render_decls(phc.bundle, .Aarch64Linux, false, true, [], move ssh, [sexp])?
+        let srendered = hdr_render_decls(phc.bundle, .Aarch64Linux, false, false, [], move ssh, [sexp])?
         let sh = "#ifndef RS_H\n#define RS_H\n#include <stdint.h>\n#include <stddef.h>\n${srendered.decls}#endif\n"
         assert !sh.contains("blood_align_defined")
         assert std.text.count(sh, "#ifndef blood_alignas_defined\n") == 1
