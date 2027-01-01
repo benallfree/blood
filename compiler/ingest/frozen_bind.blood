@@ -163,8 +163,14 @@ pub struct ParBindOut {
 }
 
 priv fn cold_parse_unit(unit: SourceUnit) -> Result<blood.Surface, Vec<blood.Diag>> {
+    let s = try {
+        blood.resolve.parse_for_unit(unit.path, unit.batch, unit.text, unit.default_ns)?
+    } catch {
+        blood.Rejected { diags } => return .Err(diags)
+    }
     try {
-        .Ok(blood.resolve.parse_for_unit(unit.path, unit.batch, unit.text, unit.default_ns)?)
+        blood.ingest.apply_source_embeds(mut s, unit)?
+        .Ok(s)
     } catch {
         blood.Rejected { diags } => .Err(diags)
     }
@@ -182,8 +188,14 @@ priv fn cold_parse_unit_with_scratch(unit: SourceUnit, mut scratch: blood.ParseS
         scratch.keep_doc_text = prev_keep
         scratch.skip_bodies = prev_skip
     }
+    let s = try {
+        blood.resolve.parse_for_unit_with_scratch(unit.path, unit.batch, unit.text, mut scratch, unit.default_ns)?
+    } catch {
+        blood.Rejected { diags } => return .Err(diags)
+    }
     try {
-        .Ok(blood.resolve.parse_for_unit_with_scratch(unit.path, unit.batch, unit.text, mut scratch, unit.default_ns)?)
+        blood.ingest.apply_source_embeds(mut s, unit)?
+        .Ok(s)
     } catch {
         blood.Rejected { diags } => .Err(diags)
     }
