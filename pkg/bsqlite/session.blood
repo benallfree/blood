@@ -604,7 +604,6 @@ priv fn compile_change(sql: [u8], cat: Catalog, update: bool, slots: Option<Slot
     let policy: Option<ConflictPolicy> = if update { conflict_policy(mut p)? } else { .None }
     let name: str = main_name(mut p)?
     let dest = resolve_target(cat, name)?
-    if dest is .Virtual(vid) && update { fts_require_updatable(cat, vid)? }
     let alias: Option<str> = if p.consume("AS") {
         let tok: Token = p.peek()
         if ddl_word_in(p.b, tok, DDL_NAME_WORDS) { fail Error.Sql { at: tok.off } }
@@ -818,7 +817,6 @@ priv fn compile_insert(b: [u8], cat: Catalog, scanned: Option<InsertTail>, slots
     let tail: [u8] = b[ret..b.len]
     let rp = Parser { b: tail, toks: tokenize(tail)?, params: [], pos: 0, slots: slot_source(slots, ret) }
     let returning = returning_query(mut rp, table)?
-    if dest is .Virtual && returning is .Some { fail Error.Unsupported }
     let key = if slots is .Some || b.len > SS_KEY_TEXT { std.bytes.Bytes.new() } else { ss_insert_key(b) ?? ss_key(SS_INSERT, b) }
     let body: ProgramBody = .Insert(InsertProgram {
         target: dest, policy, targets, input, returning, tuples, upsert, suffix_bytes: b.len - stop,

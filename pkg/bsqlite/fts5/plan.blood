@@ -1,0 +1,591 @@
+/// Finds the MATCH terms of a statement and works out what each FTS5 source has to read.
+namespace bsqlite
+
+priv fn fts_neutralize_expr(mut q: Query, e: ExprId, depth: u32) {
+    if depth >= MAX_EXPR_DEPTH || e.raw.to_u64() >= q.exprs.len() { return }
+    let node = q.exprs[e.raw]
+    match node.kind {
+        .Neg(a) | .Not(a) | .Alias(a) | .Positive(a) => fts_neutralize_expr(mut q, a, depth + 1),
+        .Bin(bn) => {
+            fts_neutralize_expr(mut q, bn.lhs, depth + 1)
+            fts_neutralize_expr(mut q, bn.rhs, depth + 1)
+        }
+        .And(a, b) | .Or(a, b) => {
+            fts_neutralize_expr(mut q, a, depth + 1)
+            fts_neutralize_expr(mut q, b, depth + 1)
+        }
+        .IsNull(ba) => fts_neutralize_expr(mut q, ba.operand, depth + 1),
+        .Between(bt) => {
+            fts_neutralize_expr(mut q, bt.operand, depth + 1)
+            fts_neutralize_expr(mut q, bt.lo, depth + 1)
+            fts_neutralize_expr(mut q, bt.hi, depth + 1)
+        }
+        .Like(lk) => {
+            fts_neutralize_expr(mut q, lk.operand, depth + 1)
+            fts_neutralize_expr(mut q, lk.pattern, depth + 1)
+            if lk.escape is .Some(es) { fts_neutralize_expr(mut q, es, depth + 1) }
+        }
+        .InList(il) => {
+            fts_neutralize_expr(mut q, il.operand, depth + 1)
+            let k: u64 = 0
+            while k < il.count.to_u64() {
+                fts_neutralize_expr(mut q, q.args[il.first.to_u64() + k], depth + 1)
+                k += 1
+            }
+        }
+        .Call(c) => {
+            let k: u64 = 0
+            while k < c.count.to_u64() {
+                fts_neutralize_expr(mut q, q.args[c.first.to_u64() + k], depth + 1)
+                k += 1
+            }
+        }
+        _ => (),
+    }
+    q.exprs[e.raw].kind = .Truth(true)
+    q.exprs[e.raw].qualifier = .None
+}
+
+@derive(Copy, Eq)
+priv enum FtsTargetScope {
+    Any,
+    MainOnly,
+}
+
+/// What a query reads from one FTS5 source.
+priv struct FtsSourcePlan {
+    priv source_idx: u64,
+    /// One per column: the query uses it.
+    priv need_cols: Vec<bool>,
+    /// The MATCH terms joined by AND, or None when there are none.
+    priv expr: Option<FtsExpr> = .None,
+    /// Bytes charged to `Scope.retained` for the queries of all sources. Only the first plan has them.
+    priv query_retained: u64 = 0,
+    priv rowid_preds: Vec<FtsRowidPred> = [],
+    /// Pushed single-source `(offset, limit, desc)` slice in `rowid` order;
+    /// when set, `q.offset` is cleared to `0` so skipped rows are not projected.
+    priv rowid_slice: Option<(u64, Option<u64>, bool)> = .None,
+    /// Arguments that wait for the number of the column with the places.
+    priv slots: Vec<ExprId> = [],
+    priv aux: Option<FtsAuxSource> = .None,
+    /// Something reads where the phrases are.
+    priv want_places: bool = false,
+    /// Something reads the `rank` column.
+    priv want_rank: bool = false,
+    /// The function `rank` stands for in this query, from `rank MATCH '...'`.
+    priv rank: Option<str> = .None,
+}
+
+priv struct FtsSrcCols {
+    names: Vec<str>,
+    has_rowid: bool,
+    is_fts: bool,
+    priv is_main: bool,
+}
+
+priv fn fts_visible_col_names(mut p: Pager, s: Schema, mut env: Scope, src: Source, depth: u64) -> Option<FtsSrcCols> needs { std.sys.Fs } {
+    if src.sql.len == 0 && src.tvf_kind is .None && (src.in_main || lookup_cte(env, src.name) is .None) {
+        if is_schema_table(src.name) {
+            let names: Vec<str> = []
+            for c in schema_columns() {
+                if c.visibility is .Visible { names.push(c.name.clone()) }
+            }
+            return .Some(FtsSrcCols { names: move names, has_rowid: true, is_fts: false, is_main: true })
+        }
+        if s.table_index(src.name) is .Some(ti) {
+            let names: Vec<str> = []
+            for c in s.tables[ti].cols {
+                if c.visibility is .Visible { names.push(c.name.clone()) }
+            }
+            return .Some(FtsSrcCols { names: move names, has_rowid: !s.tables[ti].without_rowid, is_fts: false, is_main: true })
+        }
+        if s.fts_index(src.name) is .Some(fi) {
+            let names: Vec<str> = [s.fts[fi].name.clone()]
+            for cname in s.fts[fi].cols { names.push(cname.clone()) }
+            return .Some(FtsSrcCols { names: move names, has_rowid: true, is_fts: true, is_main: true })
+        }
+    }
+    if describe_source_cols(mut p, s, mut env, src, depth) is .Some((cols, is_main)) {
+        let names: Vec<str> = []
+        let has_rowid: bool = false
+        for c in cols {
+            if c.visibility is .Rowid {
+                has_rowid = true
+            } else if !(c.visibility is .Internal) {
+                names.push(c.name.clone())
+            }
+        }
+        return .Some(FtsSrcCols { names: move names, has_rowid, is_fts: false, is_main })
+    }
+    .None
+}
+
+/// Resolve an FTS5 target name (hidden table-name column or declared column)
+/// across `q.sources[0..vis_end]`, skipping right-hand `USING` columns for
+/// unqualified lookups (matching `lower_using`) and failing with
+/// `Error.Ambiguous` when more than one visible source exposes `name`.
+/// Returns `(plan_index, column_index)` when the unique match is an FTS5
+/// source, or `.None` otherwise.
+priv fn fts_resolve_target(
+    q: Query,
+    s: Schema,
+    fts_srcs: [(u64, u64)],
+    src_cols: [Option<FtsSrcCols>],
+    vis_end: u64,
+    name: str,
+    qual: Option<str>,
+    scope: FtsTargetScope,
+) -> Option<(u64, Option<u32>)> fails { Error } {
+    let hit_si: Option<u64> = .None
+    let hit_pi: Option<u64> = .None
+    let hit_col: Option<u32> = .None
+    let limit = std.num.min(vis_end, q.sources.len())
+    for si in 0..limit {
+        let src = q.sources[si]
+        if qual is .Some(qs) && !qualifier_matches(src, qs) { continue }
+        if qual is .None {
+            let merged = for uc in src.using_cols {
+                if name_eq(uc, name) { break true }
+            } else { false }
+            if merged { continue }
+        }
+        let fts_pi: Option<u64> = .None
+        for pi in 0..fts_srcs.len() {
+            if fts_srcs[pi].0 == si { fts_pi = .Some(pi); break }
+        }
+        if fts_pi is .Some(pi) {
+            let ft = s.fts[fts_srcs[pi].1]
+            let matched = false
+            let col_opt: Option<u32> = .None
+            if name_eq(name, ft.name) {
+                matched = true
+            } else {
+                for ci in 0..ft.cols.len() {
+                    if name_eq(name, ft.cols[ci]) {
+                        matched = true
+                        col_opt = .Some(ci.to_u32())
+                        break
+                    }
+                }
+            }
+            if matched {
+                if hit_si is .Some { fail .Ambiguous }
+                hit_si = .Some(si)
+                hit_pi = .Some(pi)
+                hit_col = col_opt
+            }
+        } else if si < src_cols.len() && src_cols[si] is .Some(sc) {
+            if scope is .MainOnly && !sc.is_main { continue }
+            let found = for cname in sc.names {
+                if name_eq(name, cname) { break true }
+            } else { false }
+            if found {
+                if hit_si is .Some { fail .Ambiguous }
+                hit_si = .Some(si)
+                hit_pi = .None
+                hit_col = .None
+            }
+        }
+    }
+    match hit_pi {
+        .Some(pi) => .Some((pi, hit_col)),
+        .None => .None,
+    }
+}
+
+priv fn fts_inner_has_col(q: Query, src_cols: [Option<FtsSrcCols>], name: str, qual: Option<StrSpan>, allow_rowid: bool) -> bool {
+    let qstr: Option<str> = match qual {
+        .Some(qs) => .Some(span_str(q.lits.view_of(), qs)),
+        .None => .None,
+    }
+    let magic = allow_rowid && is_rowid_alias(name)
+    let is_rank = name_eq(name, "rank")
+    let si: u64 = 0
+    while si < q.sources.len() && si < src_cols.len {
+        if qstr is .Some(qs) && !qualifier_matches(q.sources[si], qs) { si += 1; continue }
+        if src_cols[si] is .Some(sc) {
+            if (magic && sc.has_rowid) || (is_rank && sc.is_fts) { return true }
+            for cname in sc.names {
+                if name_eq(name, cname) { return true }
+            }
+        }
+        si += 1
+    }
+    false
+}
+
+priv fn fts_expr_has_bad_rhs(q: Query, src_cols: [Option<FtsSrcCols>], e: ExprId, depth: u32, mut used_outer: bool, mut min_non_trig: u32, mut min_outer_depth: u32, mut outer_refs: Vec<(u32, u32)>, mut outer_track: Vec<OuterTrackSite>) -> bool fails { Error } {
+    if depth >= MAX_EXPR_DEPTH || e.raw.to_u64() >= q.exprs.len() { return true }
+    let node = q.exprs[e.raw]
+    if (node.hint & EXPR_HINT_SCALAR_SUB) != 0 || find_sub_by_target(q, e) is .Some { return true }
+    match node.kind {
+        .Lit | .Truth | .Extension => false,
+        .Name(span) => {
+            let name = span_str(q.lits.view_of(), span)
+            let trig_qual = is_trigger_qual(q, node.qualifier, node.in_main)
+            if fts_inner_has_col(q, src_cols, name, node.qualifier, !trig_qual) { return true }
+            if outer_match_depth(q, name, node.qualifier, node.in_main)? is .Some(m) {
+                if trig_qual && !m.from_trigger {
+                    if m.implicit_rowid || (is_rowid_alias(name) && fts_inner_has_col(q, src_cols, name, node.qualifier, true)) {
+                        fail Error.Ambiguous
+                    }
+                    if fts_inner_has_col(q, src_cols, name, node.qualifier, true) { return true }
+                }
+                used_outer = true
+                if !m.from_trigger && m.depth < min_non_trig { min_non_trig = m.depth }
+                if m.depth < min_outer_depth { min_outer_depth = m.depth }
+                if m.parent_col != std.u32.MAX || q.lexical_probe {
+                    outer_refs.push((m.depth, m.parent_col))
+                }
+                if q.sites.len() > 0 && m.track_table is .Some(ti) {
+                    outer_track.push(OuterTrackSite { expr: e.raw, table: ti, col: m.track_col, aliased: m.track_aliased })
+                }
+                return false
+            }
+
+            if trig_qual && is_rowid_alias(name) && fts_inner_has_col(q, src_cols, name, node.qualifier, true) {
+                fail Error.Ambiguous
+            }
+            if node.qualifier is .None && !node.in_main && (node.hint & EXPR_HINT_QUOTED) == 0 &&
+                (name_eq(name, "true") || name_eq(name, "false")) { return false }
+            true
+        }
+        .Neg(a) | .Not(a) | .Alias(a) | .Positive(a) => fts_expr_has_bad_rhs(q, src_cols, a, depth + 1, mut used_outer, mut min_non_trig, mut min_outer_depth, mut outer_refs, mut outer_track)?,
+        .Bin(bn) => fts_expr_has_bad_rhs(q, src_cols, bn.lhs, depth + 1, mut used_outer, mut min_non_trig, mut min_outer_depth, mut outer_refs, mut outer_track)? ||
+            fts_expr_has_bad_rhs(q, src_cols, bn.rhs, depth + 1, mut used_outer, mut min_non_trig, mut min_outer_depth, mut outer_refs, mut outer_track)?,
+        .And(a, b) | .Or(a, b) => fts_expr_has_bad_rhs(q, src_cols, a, depth + 1, mut used_outer, mut min_non_trig, mut min_outer_depth, mut outer_refs, mut outer_track)? ||
+            fts_expr_has_bad_rhs(q, src_cols, b, depth + 1, mut used_outer, mut min_non_trig, mut min_outer_depth, mut outer_refs, mut outer_track)?,
+        .IsNull(ba) => fts_expr_has_bad_rhs(q, src_cols, ba.operand, depth + 1, mut used_outer, mut min_non_trig, mut min_outer_depth, mut outer_refs, mut outer_track)?,
+        .Call(c) => {
+            if c.func is .Core(.FtsMatch) { return true }
+            let k: u64 = 0
+            while k < c.count.to_u64() {
+                if fts_expr_has_bad_rhs(q, src_cols, q.args[c.first.to_u64() + k], depth + 1, mut used_outer, mut min_non_trig, mut min_outer_depth, mut outer_refs, mut outer_track)? { return true }
+                k += 1
+            }
+            false
+        }
+        _ => true,
+    }
+}
+
+/// Evaluates the right side of a MATCH, which can't depend on the sources of this query.
+priv fn fts_eval_rhs(
+    q: Query,
+    src_cols: [Option<FtsSrcCols>],
+    rhs: ExprId,
+    mut used_outer: bool,
+    mut min_non_trig: u32,
+    mut min_outer_depth: u32,
+    mut outer_refs: Vec<(u32, u32)>,
+    mut outer_track: Vec<OuterTrackSite>,
+    mut retained: u64,
+    limit: u64,
+    mut used_nondet: bool,
+) -> Vec<u8> fails { Error } {
+    if rhs.raw.to_u64() >= q.exprs.len() { fail Error.Corrupt }
+    let rhs_uses_outer: bool = false
+    if fts_expr_has_bad_rhs(q, src_cols, rhs, 0, mut rhs_uses_outer, mut min_non_trig, mut min_outer_depth, mut outer_refs, mut outer_track)? { fail Error.Unsupported }
+    if rhs_uses_outer { used_outer = true }
+    let node = q.exprs[rhs.raw]
+    if node.kind is .Lit(lv) {
+        let buf = Buf { row: b"", lits: q.lits.view_of(), agg: b"" }
+        fts_val_text_bytes(owned_of(lv, buf))
+    } else {
+        let eq = empty_query()
+        eq.exprs = q.exprs.clone()
+        eq.args = q.args.clone()
+        eq.lits = q.lits.clone()
+        let outer_charge: u64 = 0
+        defer { retained -= outer_charge }
+        if rhs_uses_outer {
+            let ob: u64 = outer_pair_bytes(q.outer, q.outer_extra.view_of())
+            if ob > limit || retained > limit - ob { fail Error.ResourceLimit }
+            retained += ob
+            outer_charge = ob
+            eq.outer = q.outer.clone()
+            eq.outer_extra = q.outer_extra.clone()
+        }
+        eq.sql = q.sql
+        // Replace unrelated nodes outside `rhs` so `bind_query` doesn't trip on table columns.
+        let reach = Vec.filled(eq.exprs.len(), false)
+        let stack: Vec<u64> = [rhs.raw.to_u64()]
+        while stack.len() > 0 {
+            let .Ok(idx) = try stack.pop() else { break }
+            if idx >= reach.len() || reach[idx] { continue }
+            reach[idx] = true
+            match eq.exprs[idx].kind {
+                .Neg(a) | .Not(a) | .Alias(a) | .Positive(a) => stack.push(a.raw.to_u64()),
+                .Bin(bn) => { stack.push(bn.lhs.raw.to_u64()); stack.push(bn.rhs.raw.to_u64()) }
+                .And(a, b) | .Or(a, b) => { stack.push(a.raw.to_u64()); stack.push(b.raw.to_u64()) }
+                .IsNull(ba) => stack.push(ba.operand.raw.to_u64()),
+                .Call(c) => {
+                    let k: u64 = 0
+                    while k < c.count.to_u64() {
+                        stack.push(eq.args[c.first.to_u64() + k].raw.to_u64())
+                        k += 1
+                    }
+                }
+                _ => (),
+            }
+        }
+        let ri: u64 = 0
+        while ri < reach.len() {
+            if !reach[ri] {
+                eq.exprs[ri].kind = .Truth(true)
+                eq.exprs[ri].qualifier = .None
+            }
+            ri += 1
+        }
+        eq.cols.push(ProjCol { expr: rhs, alias: .None, is_star: false })
+        eq.projected = eq.exprs.len()
+        let empty_t = TableRef { cols: [], rowid_alias: .None, root: 0 }
+        bind_query(mut eq, empty_t)?
+        if !used_nondet && query_exprs_nondet(eq) { used_nondet = true }
+        eq.outer = .None
+        eq.outer_extra = []
+        retained -= outer_charge
+        outer_charge = 0
+        let tmp = std.bytes.Bytes.new()
+        let empty_vals: [Val] = []
+        let row = RowView { table: empty_t, payload: b"", types: [], offsets: [], values: empty_vals, aggs: empty_vals, rowid: 0, sql: eq.sql }
+        let ev = eval_expr(eq, row, rhs, mut tmp)?
+        let buf = Buf { row: b"", lits: eq.lits.view_of(), agg: tmp.view_of() }
+        fts_val_text_bytes(owned_of(ev, buf))
+    }
+}
+
+
+/// Adds the query `text` to `found`. `column` is None when the whole table is searched.
+priv fn fts_add_match(mut p: Pager, ft: FtsTable, text: [u8], column: Option<u32>, mut found: Option<FtsExpr>, mut retained: u64) fails { Error } {
+    if column is .None && text.len > 0 && text[0] == '*' {
+        // `*reads` and `*id` report SQLite's own counters.
+        let from = fts_skip_blanks(text, 1)
+        let to = from
+        while to < text.len && text[to] != ' ' { to += 1 }
+        let word = std.text.from_utf8_slice(text[from..to]) ?? ""
+        if name_eq(word, "reads") || name_eq(word, "id") { fail Error.Unsupported }
+        fail fts_refuse(mut p, "unknown special query: $word")
+    }
+    let msg = ""
+    if (try fts_parse_query(ft, text, column, mut found, mut retained, mut msg)) is .Err(e) {
+        if msg.len != 0 { set_err_text(mut p, msg) }
+        fail e
+    }
+}
+
+/// What stays the same while the MATCH terms of a query are collected.
+priv struct FtsCollect {
+    priv fts_srcs: Vec<(u64, u64)>,
+    priv src_cols: Vec<Option<FtsSrcCols>>,
+    /// The source whose ON clause is read, or None for WHERE.
+    priv owner: Option<u64> = .None,
+    priv describe: bool,
+    priv retained: u64 = 0,
+    priv limit: u64,
+    priv used_nondet: bool = false,
+}
+
+/// The left side of a MATCH: a source and one of its columns, the table, or `rank`.
+@derive(Copy)
+priv enum FtsSide { Table, Column(u32), Rank }
+
+priv fn fts_match_side(q: Query, s: Schema, c: FtsCollect, e: ExprId) -> Option<(u64, FtsSide)> fails { Error } {
+    let node = q.exprs[e.raw]
+    let .Name(span) = node.kind else { return .None }
+    let name = span_str(q.lits.view_of(), span)
+    let qual: Option<str> = match node.qualifier {
+        .Some(qs) => .Some(span_str(q.lits.view_of(), qs)),
+        .None => .None,
+    }
+    // Resolve against all visible sources first (including earlier ON-clause
+    // sources, CTEs, derived tables, and views) before applying placement rules.
+    let vis_end = match c.owner { .Some(own) => own + 1, .None => q.sources.len() }
+    let scope: FtsTargetScope = if node.in_main { .MainOnly } else { .Any }
+    if fts_resolve_target(q, s, c.fts_srcs.view_of(), c.src_cols.view_of(), vis_end, name, qual, scope)? is .Some((pi, col)) {
+        return .Some((pi, match col { .Some(ci) => .Column(ci), .None => .Table }))
+    }
+    if !name_eq(name, "rank") { return .None }
+    let found: Option<u64> = .None
+    for pi in 0..c.fts_srcs.len() {
+        let si = c.fts_srcs[pi].0
+        if si >= vis_end || (qual is .Some(qs) && !qualifier_matches(q.sources[si], qs)) { continue }
+        for name_here in s.fts[c.fts_srcs[pi].1].cols { if name_eq(name_here, "rank") { return .None } }
+        if found is .Some { fail .Ambiguous }
+        found = .Some(pi)
+    }
+    if found is .Some(pi) { .Some((pi, .Rank)) } else { .None }
+}
+
+/// `a MATCH b`, or `t = b` and `rank = b` on an FTS5 table's hidden columns.
+priv fn fts_match_term(q: Query, s: Schema, c: FtsCollect, e: ExprId) -> Option<(u64, FtsSide, ExprId, ExprId)> fails { Error } {
+    match q.exprs[e.raw].kind {
+        .Call(call) => {
+            if !(call.func is .Core(.FtsMatch)) || call.count != 2u32 { return .None }
+            let lhs = q.args[call.first]
+            let .Some((pi, side)) = fts_match_side(q, s, c, lhs)? else { return .None }
+            .Some((pi, side, lhs, q.args[call.first.to_u64() + 1]))
+        }
+        .Bin(b) => {
+            if b.op != CMP_EQ { return .None }
+            if (q.exprs[b.lhs.raw].kind is .Name) && fts_match_side(q, s, c, b.lhs)? is .Some((pi, side)) && !(side is .Column) {
+                return .Some((pi, side, b.lhs, b.rhs))
+            }
+            if (q.exprs[b.rhs.raw].kind is .Name) && fts_match_side(q, s, c, b.rhs)? is .Some((pi, side)) && !(side is .Column) {
+                return .Some((pi, side, b.rhs, b.lhs))
+            }
+            .None
+        }
+        _ => .None,
+    }
+}
+
+/// The value on the right side of a MATCH, or None while the statement is only described.
+priv fn fts_match_text(mut q: Query, mut c: FtsCollect, rhs: ExprId) -> Option<Vec<u8>> fails { Error } {
+    let used_outer = false
+    let min_non_trig: u32 = std.u32.MAX
+    let min_outer_depth: u32 = std.u32.MAX
+    let orefs: Vec<(u32, u32)> = []
+    let otrack: Vec<OuterTrackSite> = []
+    let text: Option<Vec<u8>> = .None
+    if c.describe {
+        if fts_expr_has_bad_rhs(q, c.src_cols.view_of(), rhs, 0, mut used_outer, mut min_non_trig, mut min_outer_depth, mut orefs, mut otrack)? { fail Error.Unsupported }
+    } else {
+        text = .Some(fts_eval_rhs(q, c.src_cols.view_of(), rhs, mut used_outer, mut min_non_trig, mut min_outer_depth, mut orefs, mut otrack, mut c.retained, c.limit, mut c.used_nondet)?)
+    }
+    if used_outer {
+        q.uses_outer = true
+        if min_non_trig < q.min_non_trig_depth { q.min_non_trig_depth = min_non_trig }
+        if min_outer_depth < q.min_outer_depth { q.min_outer_depth = min_outer_depth }
+        for r in orefs { q.outer_refs.push(r) }
+        for ot in otrack { q.outer_track.push(ot) }
+    }
+    text
+}
+
+/// Makes `e` the name `rowid` of source `si`.
+priv fn fts_name_rowid(mut q: Query, e: ExprId, si: u64) {
+    let label = match q.sources[si].alias { .Some(a) => a.clone(), .None => q.sources[si].name.clone() }
+    let qspan = StrSpan { off: q.lits.len().to_u32(), len: label.len.to_u32() }
+    q.lits.push_bytes(label)
+    let rspan = StrSpan { off: q.lits.len().to_u32(), len: 5u32 }
+    q.lits.push_bytes("rowid")
+    q.exprs[e.raw].kind = .Name(rspan)
+    q.exprs[e.raw].qualifier = .Some(qspan)
+    q.exprs[e.raw].in_main = true
+}
+
+/// Takes the MATCH terms joined by AND out of `e` and adds them to the plans.
+priv fn fts_collect_matches(mut p: Pager, mut q: Query, s: Schema, mut c: FtsCollect, e: ExprId, depth: u32, mut plans: Vec<FtsSourcePlan>) needs { std.sys.Fs } fails { Error } {
+    if depth >= MAX_EXPR_DEPTH || e.raw.to_u64() >= q.exprs.len() { return }
+    match q.exprs[e.raw].kind {
+        .And(a, b) => {
+            fts_collect_matches(mut p, mut q, s, mut c, a, depth + 1, mut plans)?
+            return fts_collect_matches(mut p, mut q, s, mut c, b, depth + 1, mut plans)?
+        }
+        .Alias(inner) => return fts_collect_matches(mut p, mut q, s, mut c, inner, depth + 1, mut plans)?,
+        .Or => return fts_collect_either(mut p, mut q, s, mut c, e, depth, mut plans)?,
+        _ => (),
+    }
+    let .Some((pi, side, lhs, rhs)) = fts_match_term(q, s, c, e)? else { return }
+    let (si, fi) = c.fts_srcs[pi]
+    if c.owner is .Some(want) && si != want { return }
+    if fts_match_text(mut q, mut c, rhs)? is .Some(text) {
+        match side {
+            .Rank => plans[pi].rank = .Some(fts_words_of(text)),
+            .Table => fts_add_match(mut p, s.fts[fi], text.view_of(), .None, mut plans[pi].expr, mut c.retained)?,
+            .Column(ci) => fts_add_match(mut p, s.fts[fi], text.view_of(), .Some(ci), mut plans[pi].expr, mut c.retained)?,
+        }
+        if c.retained > c.limit { fail Error.ResourceLimit }
+    }
+    fts_neutralize_expr(mut q, lhs, 0)
+    fts_neutralize_expr(mut q, rhs, 0)
+    if c.owner is .None && (q.sources[si].join is .Left) {
+        fts_name_rowid(mut q, lhs, si)
+        q.exprs[e.raw].kind = .IsNull(BoolArg { operand: lhs, negated: true })
+    } else { q.exprs[e.raw].kind = .Truth(true) }
+    q.exprs[e.raw].qualifier = .None
+}
+
+/// Whether SQLite can look up the rows of every side of an OR, which it needs to allow MATCH there.
+priv fn fts_can_look_up(q: Query, s: Schema, c: FtsCollect, e: ExprId, depth: u32) -> bool fails { Error } {
+    if depth >= MAX_EXPR_DEPTH { return false }
+    match q.exprs[e.raw].kind {
+        .Or(a, b) => fts_can_look_up(q, s, c, a, depth + 1)? && fts_can_look_up(q, s, c, b, depth + 1)?,
+        .And(a, b) => fts_can_look_up(q, s, c, a, depth + 1)? || fts_can_look_up(q, s, c, b, depth + 1)?,
+        .Alias(a) => fts_can_look_up(q, s, c, a, depth + 1)?,
+        .Bin(b) => {
+            if fts_match_term(q, s, c, e)? is .Some { return true }
+            if b.op < CMP_EQ || b.op > CMP_GE || b.op == CMP_NE { return false }
+            for side in [b.lhs, b.rhs] {
+                if q.exprs[side.raw].kind is .Name(span) && is_rowid_alias(span_str(q.lits.view_of(), span)) { return true }
+            }
+            false
+        }
+        _ => fts_match_term(q, s, c, e)? is .Some,
+    }
+}
+
+/// Replaces the MATCH terms under an OR with tests of the rowid.
+priv fn fts_collect_either(mut p: Pager, mut q: Query, s: Schema, mut c: FtsCollect, e: ExprId, depth: u32, mut plans: Vec<FtsSourcePlan>) needs { std.sys.Fs } fails { Error } {
+    if !fts_can_look_up(q, s, c, e, depth)? { return }
+    let open: Vec<ExprId> = [e]
+    while open.len() != 0 {
+        let at = open[open.len() - 1]
+        open.truncate(open.len() - 1)
+        match q.exprs[at.raw].kind {
+            .Or(a, b) | .And(a, b) => { open.push(a); open.push(b); continue }
+            .Alias(a) => { open.push(a); continue }
+            _ => (),
+        }
+        let .Some((pi, side, lhs, rhs)) = fts_match_term(q, s, c, at)? else { continue }
+        if side is .Rank { continue }
+        let (si, fi) = c.fts_srcs[pi]
+        let ids: Vec<i64> = []
+        if fts_match_text(mut q, mut c, rhs)? is .Some(text) {
+            let one: Option<FtsExpr> = .None
+            let col: Option<u32> = if side is .Column(ci) { .Some(ci) } else { .None }
+            fts_add_match(mut p, s.fts[fi], text.view_of(), col, mut one, mut c.retained)?
+            let sh = fts_open_shadows_read(p, s, s.fts[fi])?
+            if one is .Some(x) { ids = fts_eval_expr(mut p, s.fts[fi], sh, x, c.retained, [], .None, false)?.ids }
+        }
+        fts_neutralize_expr(mut q, lhs, 0)
+        fts_neutralize_expr(mut q, rhs, 0)
+        fts_name_rowid(mut q, lhs, si)
+        charge(mut c.retained, 8 * ids.len())?
+        let off = q.lits.len().to_u32()
+        for id in ids {
+            let raw = std.bytes.Bytes.with_capacity(8)
+            raw.push_u64_le(id.to_u64())
+            q.lits.push_bytes(raw.view_of())
+        }
+        let first = q.args.len().to_u32()
+        q.args.push(lhs)
+        // A node's arguments have to come before it, so the old right side becomes the list.
+        q.exprs[rhs.raw].kind = .Lit(.LitBlob { off, len: (8 * ids.len()).to_u32() })
+        q.args.push(rhs)
+        q.exprs[at.raw].kind = .Call(Call { func: .Core(.FtsRowIn), first, count: 2u32 })
+        q.exprs[at.raw].qualifier = .None
+    }
+}
+
+/// Whether the sorted little-endian numbers in `raw` have `id`.
+priv fn fts_sorted_has(raw: [u8], id: i64) -> bool fails { Error } {
+    if raw.len % 8 != 0 { fail Error.Corrupt }
+    let lo: u64 = 0
+    let hi: u64 = raw.len / 8
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let here = std.bytes.load_u64_le(raw, mid * 8).to_i64()
+        if here == id { return true }
+        if here < id { lo = mid + 1 } else { hi = mid }
+    }
+    false
+}
+
+/// Evaluates an internal `FtsRowIn(rowid, sorted rowids)` call.
+priv fn fts_row_in(q: Query, row: RowView, args: [ExprId], mut tmp: std.bytes.Bytes) -> Val fails { Error } {
+    let .Int(id) = eval_expr(q, row, args[0], mut tmp)? else { return .Null }
+    let v = eval_expr(q, row, args[1], mut tmp)?
+    .Int(if fts_sorted_has(val_bytes(v, row.buf(q, tmp)), id)? { 1i64 } else { 0i64 })
+}

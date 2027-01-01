@@ -292,6 +292,8 @@ priv fn unknown_word(sql: str) -> (str, i32) {
     let p = 0u64
     let prev = Token { kind: TK_END, off: 0, len: 0 }
     let from = false
+    // Whether each open parenthesis is in a FROM list, where a comma comes before a table.
+    let lists: Vec<bool> = [false]
     loop {
         let t = lex_at(sql, p)
         if t.kind == TK_END || t.kind == TK_BAD { return ("", 0i32) }
@@ -314,7 +316,16 @@ priv fn unknown_word(sql: str) -> (str, i32) {
             let table = lex_at(sql, tok_after(next))
             if !listed(" main temp ", place) { return ("no such table: $place.${span_text(sql, table)}", 0i32) }
         }
-        from = tok_is(sql, t, "FROM") || tok_is(sql, t, "JOIN")
+        if tok_is(sql, t, "REGEXP") && !tok_punct(sql, next, '(') && !tok_punct(sql, prev, '.') && prev.kind != TK_END &&
+            !tok_is(sql, prev, "AS") && !tok_is(sql, prev, "SELECT") && !tok_punct(sql, prev, ',') && !tok_punct(sql, prev, '(') && next.kind != TK_END && !tok_punct(sql, next, ',') { return ("no such function: REGEXP", 0i32) }
+        let depth = lists.len() - 1
+        from = tok_is(sql, t, "FROM") || tok_is(sql, t, "JOIN") || (lists[depth] && tok_punct(sql, t, ','))
+        if from { lists[depth] = true }
+        for word in ["SELECT", "WHERE", "GROUP", "HAVING", "ORDER", "LIMIT", "SET", "UNION", "EXCEPT", "INTERSECT"] {
+            if tok_is(sql, t, word) { lists[depth] = false }
+        }
+        if tok_punct(sql, t, '(') { lists.push(lists[depth] && (tok_is(sql, prev, "FROM") || tok_is(sql, prev, "JOIN") || tok_punct(sql, prev, ',') || tok_punct(sql, prev, '('))) }
+        if tok_punct(sql, t, ')') && depth > 0 { let _ = try lists.pop() }
         prev = t
     }
 }
@@ -479,6 +490,9 @@ priv fn explain_change(x: Explain, mut w: Words) -> (str, i32) {
                     return ("table $name has no column named $col", 0i32)
                 }
                 if shown.len() != 0 && !shown.any(|c| name_eq(c, col)) { return ("table $name has no column named $col", 0i32) }
+                if s.fts_index(name) is .Some(i) && s.fts[i].shape.col_index(col) is .None && !is_rowid_name(col) {
+                    return ("table $name has no column named $col", 0i32)
+                }
             }
             w.at += 1
             wanted = .Some(n)
@@ -510,9 +524,20 @@ priv fn explain_change(x: Explain, mut w: Words) -> (str, i32) {
                 let n = 0u64
                 for c in s.tables[i].cols { if !c.generated { n += 1 } }
                 if n != names.len() { return ("table $name has $n columns but ${names.len()} values were supplied", 0i32) }
+            } else if s.fts_index(name) is .Some(i) {
+                let n = s.fts[i].cols.len()
+                if n != names.len() { return ("table $name has $n columns but ${names.len()} values were supplied", 0i32) }
             }
         }
+        if s.fts_index(name) is .Some && w.skip_to("ON") {
+            w.at += 1
+            if w.is("CONFLICT") { return ("UPSERT not implemented for virtual table \"$name\"", 0i32) }
+        }
         return ("", 0i32)
+    }
+    if s.fts_index(name) is .Some {
+        let tail = Words { sql: w.sql.clone(), toks: w.toks.clone(), at: w.at }
+        if tail.skip_to("RETURNING") { return ("${if update { "UPDATE" } else { "DELETE" }} RETURNING is not available on virtual tables", 0i32) }
     }
     let alias = ""
     if update && !w.is("SET") && !w.is("INDEXED") && !w.is("NOT") { alias = " ${w.name()}" }
@@ -542,6 +567,7 @@ priv fn explain_change(x: Explain, mut w: Words) -> (str, i32) {
         let col = w.name()
         if table is .Some(i) && s.tables[i].col_index(col) is .None && !is_rowid_name(col) { return ("no such column: $col", 0i32) }
         if shown.len() != 0 && !shown.any(|c| name_eq(c, col)) { return ("no such column: $col", 0i32) }
+        if s.fts_index(name) is .Some(i) && s.fts[i].shape.col_index(col) is .None && !is_rowid_name(col) { return ("no such column: $col", 0i32) }
         if !w.punct('=') { return (near_text(w.sql, w.off()), 0i32) }
         w.at += 1
         let from = w.off()
@@ -598,7 +624,15 @@ priv fn index_expr_fault(text: str) -> str {
 priv fn explain_create(x: Explain, mut w: Words, e: Error) -> (str, i32) {
     let s = x.schema
     w.at += 1
-    let _ = w.eat("TEMP") || w.eat("TEMPORARY") || w.eat("VIRTUAL")
+    if w.eat("VIRTUAL") {
+        let _ = w.eat("TABLE")
+        if w.eat("IF") { w.at += 2 }
+        let (_, name) = w.target()
+        if s.table_index(name) is .Some || s.fts_index(name) is .Some { return ("table $name already exists", 0i32) }
+        if s.view_index(name) is .Some { return ("view $name already exists", 0i32) }
+        return (fts_explain_ddl(w.sql), 0i32)
+    }
+    let _ = w.eat("TEMP") || w.eat("TEMPORARY")
     let unique = w.eat("UNIQUE")
     if w.is("INDEX") {
         w.at += 1
@@ -608,6 +642,7 @@ priv fn explain_create(x: Explain, mut w: Words, e: Error) -> (str, i32) {
         let (place, table) = w.target()
         let _ = (place, unique)
         if s.view_index(table) is .Some { return ("views may not be indexed", 0i32) }
+        if s.fts_index(table) is .Some { return ("virtual tables may not be indexed", 0i32) }
         if s.table_index(table) is .None { return ("no such table: main.$table", 0i32) }
         if has_table(s, name) { return ("there is already a table named $name", 0i32) }
         if has_index(s, name) { return ("index $name already exists", 0i32) }
@@ -881,6 +916,7 @@ priv fn mentions_json(sql: str) -> bool { std.text.contains(std.text.ascii_lower
 @cold
 priv fn word_failure(mut s: Session, sql: str, e: Error) {
     if s.pager.err_text.len() != 0 { return }
+    if e is .Sql(at) && at == MATCH_AT { set_err_text(mut s.pager, "unable to use function MATCH in the requested context"); return }
     let .Some(cat) = s.catalog else { return }
     let (text, code) = explain_failure(cat.schema, sql, e)
     if text.len() == 0 { return }
