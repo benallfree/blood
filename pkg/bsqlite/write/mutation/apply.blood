@@ -441,10 +441,10 @@ priv fn mu_defer_strict(t: Table, rules: Rules, primary: TreeSpec, mode: Conflic
 /// Row-width and `NOT NULL` checks shared by `mu_accepts` and `mu_precheck_row`.
 /// Callers that defer `strict_row` should go through `mu_precheck_row` so
 /// `rules.strict.len()` stays guarded structurally.
-priv fn mu_check_not_null(t: Table, rules: Rules, row: WriteRow) -> i32 fails { Error } {
+priv fn mu_check_not_null(mut p: Pager, t: Table, rules: Rules, row: WriteRow) -> i32 fails { Error } {
     if row.vals.len() != t.cols.len() { fail Error.Corrupt }
     for i in 0..row.vals.len() {
-        if rules.required[i] && row.vals[i] is .Null { return EXT_CONSTRAINT_NOTNULL }
+        if rules.required[i] && row.vals[i] is .Null { p.err_site = .Column(i.to_u32()); return EXT_CONSTRAINT_NOTNULL }
     }
     0
 }
@@ -455,7 +455,7 @@ priv fn mu_check_not_null(t: Table, rules: Rules, row: WriteRow) -> i32 fails { 
 priv fn mu_precheck_row(mut p: Pager, t: Table, rules: Rules, row: WriteRow, defer_strict: bool) -> i32 fails { Error } {
     if defer_strict {
         if rules.strict.len() != row.vals.len() { fail Error.Corrupt }
-        mu_check_not_null(t, rules, row)?
+        mu_check_not_null(mut p, t, rules, row)?
     } else {
         mu_accepts(mut p, t, rules, row, live_sql(p))?
     }
@@ -469,22 +469,22 @@ priv fn mu_check_row(mut p: Pager, cat: Catalog, table: TableId, indexes: IndexS
     let rej = mu_precheck_row(mut p, t, rules, row, defer_strict)?
     if rej != 0 {
         if mode == .Ignore { p.err_ext = rej; return .Skip }
-        fail_constraint(mut p, rej)?
+        fail_row(mut p, cat, table, rej)?
     }
     let d = decode_new()
     mu_locator(primary, row, mut buf)?
     let key = mu_key(primary, buf.view_of())?
     if !(old is .Some(own) && mu_same(primary, key, own, mut d)?) && mu_find(mut p, primary, key, mut d)? {
-        let pk_ext = key_conflict_ext(cat, table, primary)
-        if mu_conflict(mut p, pk_ext, primary, key, old, mode, mut victims, mut d)? is .Skip { return .Skip }
+        if mu_conflict(mut p, cat, table, primary, primary, key, old, mode, mut victims, mut d)? is .Skip { return .Skip }
     }
-    if defer_strict { strict_row(mut p, rules, row)? }
-    for tree in mu_indexes(rules, indexes) {
-        let ix = cat.trees[tree.raw]
+    if defer_strict { strict_row(mut p, t, rules, row)? }
+    // SQLite tries the newest index first, which decides the key an error names.
+    let trees = mu_indexes(rules, indexes)
+    for back in 1..trees.len + 1 {
+        let ix = cat.trees[trees[trees.len - back].raw]
         let .Some(victim) = mu_unique_hit(mut p, cat, table, ix, facts, row, mut d, mut buf)? else { continue }
         mu_locator(primary, victim, mut buf)?
-        let ix_ext = key_conflict_ext(cat, table, ix)
-        if mu_conflict(mut p, ix_ext, primary, mu_key(primary, buf.view_of())?, old, mode, mut victims, mut d)? is .Skip { return .Skip }
+        if mu_conflict(mut p, cat, table, ix, primary, mu_key(primary, buf.view_of())?, old, mode, mut victims, mut d)? is .Skip { return .Skip }
     }
     .Apply
 }
@@ -595,13 +595,12 @@ priv fn mu_check_insert_hinted(mut p: Pager, cat: Catalog, table: TableId, facts
     let rej = mu_precheck_row(mut p, t, rules, row, defer_strict)?
     if rej != 0 {
         if mode == .Ignore { p.err_ext = rej; return .Skip }
-        fail_constraint(mut p, rej)?
+        fail_row(mut p, cat, table, rej)?
     }
     if primary.kind is .Rowids {
         let (found, ln, lt) = tr_rowid_hit(mut p, primary, row.id, mut tmp.path)?
         if found is .Some {
-            let pk_ext = key_conflict_ext(cat, table, primary)
-            if mu_conflict(mut p, pk_ext, primary, .Rowid(row.id), .None, mode, mut work.conflicts, mut tmp.decode)? is .Skip { return .Skip }
+            if mu_conflict(mut p, cat, table, primary, primary, .Rowid(row.id), .None, mode, mut work.conflicts, mut tmp.decode)? is .Skip { return .Skip }
         } else {
             hint = tr_rowid_miss_hint(p, primary, row.id, ln, lt, tmp.path.view_of())
         }
@@ -611,23 +610,25 @@ priv fn mu_check_insert_hinted(mut p: Pager, cat: Catalog, table: TableId, facts
         encode_record_into(row, primary.slots.view_of(), mut work.val_buf)?
         let (hit, ln, lt) = tr_find_record(mut p, primary, work.val_buf.bytes.view_of(), terms, mut tmp)?
         if hit {
-            let pk_ext = key_conflict_ext(cat, table, primary)
-            if mode == .Ignore { p.err_ext = pk_ext; return .Skip }
-            if mode != .Replace { fail_constraint(mut p, pk_ext)? }
+            if mode != .Replace {
+                p.err_site = .Tree(primary.id)
+                let pk_ext = key_conflict_ext(cat, table, primary)
+                if mode == .Ignore { p.err_ext = pk_ext; return .Skip }
+                fail_row(mut p, cat, table, pk_ext)?
+            }
             mu_locator(primary, row, mut work.key_buf.bytes)?
-            if mu_conflict(mut p, pk_ext, primary, mu_key(primary, work.key_buf.bytes.view_of())?, .None, mode, mut work.conflicts, mut tmp.decode)? is .Skip { return .Skip }
+            if mu_conflict(mut p, cat, table, primary, primary, mu_key(primary, work.key_buf.bytes.view_of())?, .None, mode, mut work.conflicts, mut tmp.decode)? is .Skip { return .Skip }
         } else {
             hint = tr_record_hint_of(p, primary, false, ln, lt, tmp.path.view_of())
             primary_ready = hint is .Some
         }
     }
-    if defer_strict { strict_row(mut p, rules, row)? }
-    for tree in rules.secondaries {
-        let ix = cat.trees[tree.raw]
+    if defer_strict { strict_row(mut p, t, rules, row)? }
+    for back in 1..rules.secondaries.len() + 1 {
+        let ix = cat.trees[rules.secondaries[rules.secondaries.len() - back].raw]
         let .Some(victim) = mu_unique_hit(mut p, cat, table, ix, facts, row, mut tmp.decode, mut work.key_buf.bytes)? else { continue }
         mu_locator(primary, victim, mut work.key_buf.bytes)?
-        let ix_ext = key_conflict_ext(cat, table, ix)
-        if mu_conflict(mut p, ix_ext, primary, mu_key(primary, work.key_buf.bytes.view_of())?, .None, mode, mut work.conflicts, mut tmp.decode)? is .Skip { return .Skip }
+        if mu_conflict(mut p, cat, table, ix, primary, mu_key(primary, work.key_buf.bytes.view_of())?, .None, mode, mut work.conflicts, mut tmp.decode)? is .Skip { return .Skip }
     }
     if work.conflicts.len() != 0 {
         hint = .None

@@ -124,12 +124,11 @@ priv struct Session {
 }
 @derive(Copy, Eq)
 priv enum BeginMode { Deferred, Immediate, Exclusive }
-/// Parsed `REINDEX` operand; only an unqualified `Named` target consults
-/// collation names before table and index names.
-priv enum ReindexTarget { All, Named(str), Qualified(str) }
+/// Where VACUUM INTO writes: the file name itself, or the parameter that holds it.
+priv enum VacuumTarget { File(str), Bound }
 priv enum Control {
     Begin(BeginMode), Commit, Rollback, Save(str), Release(str), RollbackTo(str),
-    Pragma(PragmaOp), Schema(str), Vacuum, Reindex(ReindexTarget),
+    Pragma(PragmaOp), Schema(str), Vacuum, VacuumInto(VacuumTarget), Reindex(Option<str>),
 }
 @derive(Copy, Eq)
 priv enum SearchProof { Primary, Complete(TreeId), Bounded(TreeId, u64) }

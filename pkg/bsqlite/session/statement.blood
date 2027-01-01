@@ -599,6 +599,14 @@ priv fn select_program_body(epoch: Epoch, arity: u32, move query: Query) -> Prep
 }
 
 priv fn prepare_sql_checked(mut s: Session, text: str, form: ReadForm) -> PreparedSql needs { std.sys.Fs } fails { Error } {
+    let quotes: Option<str> = resolve_quotes(mut s, text)?
+    match move quotes {
+        .Some(changed) => prepare_sql_text(mut s, changed, form)?,
+        .None => prepare_sql_text(mut s, text, form)?,
+    }
+}
+
+priv fn prepare_sql_text(mut s: Session, text: str, form: ReadForm) -> PreparedSql needs { std.sys.Fs } fails { Error } {
     let saved_real_clock = s.pager.real_clock
     s.pager.real_clock = false
     defer { s.pager.real_clock = saved_real_clock }
@@ -787,7 +795,7 @@ priv fn prepare_sql_checked(mut s: Session, text: str, form: ReadForm) -> Prepar
         .Schema(Box.new(move edit))
     } else {
         let op = parse_control(sql)?
-        if params.count != 0 { fail Error.Usage }
+        if params.count != (if op is .VacuumInto(.Bound) { 1 } else { 0 }) { fail Error.Usage }
         page_access = ss_reads_pages(op, sql, first)
         uses_clock = op is .Reindex | .Schema | .Vacuum | .Commit | .Release | .Pragma(.ForeignKeyCheck | .ForeignKeyCheckTable | .IntegrityCheck)
         if op is .Pragma(request) {

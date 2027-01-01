@@ -1022,7 +1022,18 @@ priv fn parse_control(sql: [u8]) -> Control fails { Error } {
     if p.word("PRAGMA") { return .Pragma(parse_pragma(sql)?) }
     if p.consume("VACUUM") {
         let has_main = p.consume("MAIN")
-        if p.word("INTO") || (!has_main && is_ident_token(p.peek())) { fail Error.Unsupported }
+        if p.consume("INTO") {
+            let name = p.peek()
+            p.pos += 1
+            if name.kind == TK_STR || name.kind == TK_QUOTED {
+                end_statement(p)?
+                return .VacuumInto(.File(span_text(p.b, name)))
+            }
+            if sql[name.off] != '?' { fail Error.Unsupported }
+            end_statement(p)?
+            return .VacuumInto(.Bound)
+        }
+        if !has_main && is_ident_token(p.peek()) { fail Error.Unsupported }
         end_statement(p)?
         return .Vacuum
     }

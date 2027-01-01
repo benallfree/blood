@@ -109,18 +109,19 @@ priv fn run_child(mut c: AbiConnection, mut child: AbiPrepared, call: ChildCall)
 }
 
 priv fn record_child_err(mut c: AbiConnection, mut child: AbiPrepared, e: Error, was_failed: bool) -> i32 {
+    if !was_failed { word_failure(mut c.db.session, child.stmt.plan.source, e) }
     let meta = if was_failed && c.db.session.pager.err_primary == 0 && c.db.session.pager.err_ext == 0 {
         child.meta
     } else {
         meta_from_err(c.db.session.pager, e)
     }
     let active_busy = e is .Busy && meta.primary == ABI_BUSY
-    clear_pager_err(mut c.db.session.pager)
+    settle_pager_err(mut c.db.session.pager)
     child.last = .Error(e)
     child.meta = meta
     c.last = .Error(e)
     c.meta = meta
-    if active_busy { ABI_BUSY } else { abi_code(e) }
+    if active_busy { ABI_BUSY } else if meta.primary == ABI_SQL { ABI_SQL } else { abi_code(e) }
 }
 
 /// `statement_owner` without the family word's acquire load. The caller

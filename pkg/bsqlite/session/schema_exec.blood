@@ -398,7 +398,16 @@ priv fn apply_schema_edit(
                     (reloaded, oi, tid)
                 }
             }
-            ss_build_index(mut s.pager, now, owner_i, tree, mut s.work, mut s.tree)?
+            match (try ss_build_index(mut s.pager, now, owner_i, tree, mut s.work, mut s.tree)) {
+                .Ok => ()
+                .Err(e) => {
+                    if e is .Constraint {
+                        let owner = TableId { raw: owner_i.to_u32() }
+                        set_err_text(mut s.pager, constraint_text(now, owner, .Tree(tree), EXT_CONSTRAINT_UNIQUE))
+                    }
+                    fail e
+                }
+            }
             .Ready(move now)
         }
         .CreateFts(ft) => {
@@ -907,6 +916,14 @@ priv fn ss_execute(
         ensure_fresh_session_in(mut s, maps)?
     }
     stamp_sql_clock(mut s.pager)
+    if resolve_quotes(mut s, sql)? is .Some(changed) {
+        fts_flush(mut s)?
+        if is_dml(b, t) { ss_page_access(mut s); return dml_statement(mut s, changed, header, mut out, .None)? }
+        let done = read_statement(mut s, changed, header, mut out)?
+        finish_read_rules(mut s, done)
+        if !(done.plan is .NoTable) { ss_page_access(mut s) }
+        return done
+    }
     if is_read(b, t) {
         fts_flush(mut s)?
         let done = read_statement(mut s, sql, header, mut out)?
@@ -1104,7 +1121,9 @@ priv fn run_statements_in(
         if start.kind == TK_END { break }
         if tok_punct(b, start, ';') { at = tok_after(start); continue }
         ran = true
-        let extent = sql_extent(b, start.off)?
+        let extent = try { sql_extent(b, start.off)? } catch {
+            e => { word_failure(mut s, sql[start.off..b.len], e); fail e }
+        }
         let end = extent.end
         clear_pager_err(mut s.pager)
         let tail: Option<InsertTail> = .Some(insert_tail(extent, start.off))

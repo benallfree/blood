@@ -1000,7 +1000,6 @@ priv fn table_definition_with_key_in(
 }
 
 /// Parses and validates CREATE [UNIQUE] INDEX [IF NOT EXISTS] [main.]name ON table (...) [WHERE predicate].
-/// Expression index keys are refused (only table columns with optional COLLATE and ASC/DESC are accepted).
 /// Partial-index `WHERE` predicates are accepted when non-empty and validated by `bind_partial_expr`
 /// (a single scalar expression over `table`; qualified columns and `rowid` are permitted, while
 /// parameters, subqueries, aggregates, window functions, non-deterministic functions (including
@@ -1010,7 +1009,18 @@ priv fn table_definition_with_key_in(
 /// `LIMIT`/`OFFSET` clauses are refused),
 /// stored in `DbIndex.predicate`, and maintained on writes. The planner uses a partial index only for
 /// explicit `INDEXED BY` on a direct single-table query whose `WHERE` syntactically implies its predicate.
+/// An expression key names the hidden column that computes it (`missing_index_columns`), at the
+/// position it has once the owner of `table` adds it too.
 priv fn write_index(sql: str, table: Table) -> DbIndex fails { Error } {
+    if find_open_paren(sql, 0) is .Some && (try index_items(sql)) is .Ok && missing_index_columns(table, sql)?.len() != 0 {
+        let wide = table.clone()
+        let _ = add_index_columns(mut wide, sql)?
+        return write_index_on(sql, wide)?
+    }
+    write_index_on(sql, table)?
+}
+
+priv fn write_index_on(sql: str, table: Table) -> DbIndex fails { Error } {
     let b: [u8] = sql
     if sql.len() == 0 { fail Error.Sql { at: 0 } }
     if sql.len() > MAX_SQL_BYTES { fail Error.Unsupported }
@@ -1041,36 +1051,9 @@ priv fn write_index(sql: str, table: Table) -> DbIndex fails { Error } {
     if items.len() == 0 { fail Error.Unsupported }
     let keys: Vec<IndexKey> = []
     for item in items {
-        let kd: Ddl = Ddl { b, at: item.0 }
-        let t: Token = kd.peek()
-        if !index_column_token(b, t) || tok_after(t) > item.1 { fail Error.Unsupported }
-        let .Some(ci) = table.col_index(span_text(b, t)) else {
-            // This may be a function or a literal, not a broken column reference.
-            // SQLite can store a double-quoted string when no column matches.
-            if tok_punct(b, lex_at(b, tok_after(t)), '(') ||
-                tok_is(b, t, "TRUE") || tok_is(b, t, "FALSE") ||
-                (t.kind == TK_QUOTED && b[t.off] == '"') { fail Error.Unsupported }
-            fail Error.Sql { at: t.off }
-        }
-        kd.take()
-        let coll: Collation = table.cols[ci].coll
-        if kd.is_word("COLLATE") {
-            kd.take()
-            let n: Token = kd.take_name()?
-            let c: Collation = collation(span_text(b, n))
-            if c is .Unknown { fail Error.Unsupported }
-            coll = c
-        }
-        let desc: bool = false
-        if kd.is_word("DESC") {
-            kd.take()
-            desc = true
-        } else if kd.is_word("ASC") {
-            kd.take()
-        }
-        let rest: Token = kd.peek()
-        if rest.kind != TK_END && rest.off < item.1 { fail Error.Unsupported }
-        keys.push(IndexKey { column: ci.to_u32(), coll, desc })
+        let term = index_term(b, item, table)?
+        let .Some(ci) = (if term.column is .Some { term.column } else { index_expr_column(table, term.text) }) else { fail Error.Corrupt }
+        keys.push(IndexKey { column: ci, coll: term.coll ?? table.cols[ci].coll, desc: term.desc })
     }
     let rest_end: u64 = close + 1
     let after: Ddl = Ddl { b, at: rest_end }

@@ -342,6 +342,7 @@ priv fn catalog_append_index(
     let .Some(owner_i) = cat.schema.table_index(stored.table) else { fail Error.Corrupt }
     // Reparse only the stored canonical SQL so reload-invalid definitions fail now.
     let ix = try {
+        add_index_rules(mut cat.schema.tables[owner_i], sql, mut cat.tables[owner_i].required, mut cat.tables[owner_i].strict)?
         write_index(sql, cat.schema.tables[owner_i])?
     } catch { e => fail catalog_error(e) }
     if !name_eq(ix.name, stored.name) { fail Error.Corrupt }

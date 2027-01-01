@@ -107,7 +107,7 @@ priv fn validate_existing(mut p: Pager, before: Catalog, after: Catalog, table: 
         }
         if rej != 0 {
             if adding { p.err_ext = 0; fail Error.Sql { at: 0 } }
-            fail_constraint(mut p, rej)?
+            fail_row(mut p, after, table, rej)?
         }
         at = advance(mut p, primary, mut c, mut d)?
     }
@@ -134,7 +134,7 @@ priv fn alter_rows(mut p: Pager, before: Catalog, after: Catalog, how: RowRewrit
                 let row = WriteRow { id: old.id, vals: [] }
                 for col in mapping { row.vals.push(old.vals[col.raw].clone()) }
                 let rej = mu_accepts(mut p, next, after.tables[table.raw], row, live_sql(p))?
-                if rej != 0 { fail_constraint(mut p, rej)? }
+                if rej != 0 { fail_row(mut p, after, table, rej)? }
                 record_budget(row.vals.view_of(), row.id, destination.slots.view_of())?
                 put_record(row.vals.view_of(), row.id, destination.slots.view_of(), mut e.result)?
                 change_cell(mut p, destination, .Replace(key, e.result.view_of()), mut tmp)?

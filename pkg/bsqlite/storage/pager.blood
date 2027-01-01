@@ -301,6 +301,10 @@ pub struct Pager {
     pub err_primary: i32 = 0,
     /// Optional SQLite extended error code recorded right before failing (e.g. UNIQUE = 2067).
     pub err_ext: i32 = 0,
+    /// Which part of the table rejected the row, recorded with `err_ext`.
+    priv err_site: ErrSite = .Whole,
+    /// SQLite's wording of the last failure, empty when the error has only its generic text.
+    priv err_text: str = "",
     /// PRAGMA busy_timeout in milliseconds (0..2^31-1).
     pub busy_timeout_ms: i64 = 0,
     /// The last published WAL index header this connection's snapshot follows.
