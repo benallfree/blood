@@ -36,18 +36,13 @@ SQL. Each one builds on the one above it, and its diff shows only that step.
 |---|---|---|
 | File embedding | `@embed` puts a file or a folder in the program at compile time, optionally compressed. [`std.embed.Mount`](std/embed_fs.blood) shows those files to code that reads through `std.sys.Fs`. | [diff](https://github.com/bloodhq/plasma/compare/c3b7430d145ebedb7248e0b92a86780d14c8c211...diff/embed) |
 | Interpreter loops | Gives each case of a large interpreter loop its own jump to the next opcode. On an Apple M1 Max with Blood 0.0.25, six QuickJS benchmarks took 24% fewer CPU cycles. | [diff](https://github.com/bloodhq/plasma/compare/c3b7430d145ebedb7248e0b92a86780d14c8c211...diff/dispatch) |
+| Targets and nRF52 | Each build target supplies its own CPU, operating system, code generator and linker settings, and a [package can describe a Cortex-M4 chip or a board](docs/microcontrollers.md). Builds firmware for seven Nordic nRF52 chips. It has run on a RAK4631 (nRF52840). | [diff](https://github.com/bloodhq/plasma/compare/c3b7430d145ebedb7248e0b92a86780d14c8c211...diff/targets) |
 
 ### Plasma's own command and releases
 
 | Change | What it does | Diff |
 |---|---|---|
 | Name, installers and release build | Names the command `plasma`, gives it its own version, cache and toolchain folder, and builds and installs its releases. | [diff](https://github.com/bloodhq/plasma/compare/c3b7430d145ebedb7248e0b92a86780d14c8c211...diff/plasma) |
-
-### Not in `main` yet
-
-| Change | What it does | Diff |
-|---|---|---|
-| nRF52 | Builds firmware for seven Nordic nRF52 chips. It has been tested in the QEMU emulator and has not run on a real chip. Blood 0.0.28 has the code it needs, and it will be merged separately. | [diff](https://github.com/bloodhq/plasma/compare/5ce8e6972c17a5113bc293486fed8177785ccb75...mod/nrf52) |
 
 ## Install
 

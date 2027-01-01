@@ -38,6 +38,7 @@ bsqlite-limits      bsqlite-fts5
 bsqlite-crash-check bsqlite-limits
 embed               release
 dispatch            release
+targets             release
 plasma              release
 '
 
