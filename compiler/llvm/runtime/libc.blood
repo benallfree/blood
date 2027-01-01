@@ -35,10 +35,25 @@ pub fn target_c_symbol_alias(t: LlvmTarget, symbol: str) -> Option<str> {
     match alias(symbol) { .Some(name) => .Some(name.clone()), .None => .None }
 }
 
-/// Whether `t`'s C library has no function `symbol` because it belongs to another system: the head
-/// defines it as a trap instead of declaring it, so the link succeeds and a call that does run stops
-/// loudly.
+/// Whether `symbol` is an x86_64-macOS-only Objective-C struct-return dispatch entry point.
+priv fn is_objc_msg_send_stret_symbol(symbol: str) -> bool {
+    symbol == "objc_msgSend_stret" || symbol == "objc_msgSendSuper2_stret"
+}
+
+/// Whether `symbol` is a polymorphic Objective-C `objc_msgSend`-family dispatch entry point
+/// declared as `void ()` with no parameter attributes (shared by [[is_darwin_only]] and
+/// [[collect_ccall_decls]]).
+pub fn is_objc_msg_send_symbol(symbol: str) -> bool {
+    symbol == "objc_msgSend"
+        || symbol == "objc_msgSendSuper2"
+        || is_objc_msg_send_stret_symbol(symbol)
+}
+
+/// Whether `t`'s C library has no function `symbol` because it belongs to another system, or is an
+/// Objective-C `stret` entry point and `t` returns records another way: the head defines it as a trap
+/// instead of declaring it, so the link succeeds and a call that does run stops loudly.
 pub fn target_lacks_c_symbol(t: LlvmTarget, symbol: str) -> bool {
+    if is_objc_msg_send_stret_symbol(symbol) { return !target_definition(t).objc_stret }
     let lacks = target_hooks(t).lacks_c_function
     lacks(symbol)
 }

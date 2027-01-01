@@ -31,10 +31,6 @@ pub struct TargetCpu {
     pub vec16: Vec16Align,
     /// Whether `f16` arithmetic has to be widened to `f32` and rounded back explicitly.
     pub widens_f16: bool,
-    /// Whether LLVM before 23.1.1 may read the sums instead of the overflow flags of a checked vector
-    /// `add`, `sub` or `mul` (llvm/llvm-project#218717, fixing #218668). It happens at `-O1` and above when
-    /// a `bitcast <W x i1>` reaches `replaceBoolVectorBitcast`, so these operations avoid the flags.
-    pub miscompiles_overflow_masks: bool,
     /// Whether two divisions by one divisor in a loop share its reciprocal.
     pub shares_loop_divisors: bool,
     /// Whether code can jump to an address it reads from a table. WebAssembly names every jump's blocks.
@@ -115,8 +111,8 @@ pub struct TargetSystem {
     pub links_reached_c_only: bool,
     /// Whether a release build removes branches that constants decide before it writes the objects.
     pub prunes_dead_branches: bool,
-    /// Which section of a package's `ffi` applies besides `common`.
-    pub ffi_section: FfiSection,
+    /// The word for this system in the `target` of a package's `Link`.
+    pub link_os: blood.drive_core.LinkOs,
 }
 
 /// How an exported symbol is marked: not at all, as COFF's `dllexport`, or with a WebAssembly export
@@ -143,10 +139,6 @@ pub struct TargetChip {
     /// The id that marks UF2 files for this chip, on the chips with USB.
     pub uf2_family: Option<u32>,
 }
-
-/// A section of a package's `ffi` settings that applies on some systems only.
-@derive(std.Eq, Copy)
-pub enum FfiSection { None, Linux, MacOs, Windows, BareMetal }
 
 /// One build target. Every field is required, so a new target states each fact or takes it from the
 /// definition it is based on.

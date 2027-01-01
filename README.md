@@ -6,12 +6,12 @@ is still Blood: the files, packages and `BLOOD_` settings keep their names, and 
 Everything below the line is Blood's own README, and its install commands install Blood without these changes. Plasma is
 not affiliated with or endorsed by the Blood project.
 
-`main` is [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28) and the changes below.
+`main` is [Blood 0.0.30](https://github.com/anomalyco/blood/releases/tag/v0.0.30) and the changes below.
 
 ## Changes we made to Blood
 
-[This diff](https://github.com/bloodhq/plasma/compare/c3b7430d145ebedb7248e0b92a86780d14c8c211...diff/all)
-shows Blood 0.0.28 plus all our changes and nothing else. The diffs leave out the tests, which are on `main`.
+[This diff](https://github.com/bloodhq/plasma/compare/c28f09053cb2fdabfd3bd6ee6aa8222ad3614309...diff/all)
+shows Blood 0.0.30 plus all our changes and nothing else. The diffs leave out the tests, which are on `main`.
 
 ### SQLite
 
@@ -20,7 +20,7 @@ SQL. Each one builds on the one above it, and its diff shows only that step.
 
 | Change | What it does | Diff |
 |---|---|---|
-| Subqueries | Runs subqueries in `WHERE` that depend on the outer row, `pragma_table_info` in `FROM`, and joins on `json_each`. | [diff](https://github.com/bloodhq/plasma/compare/c3b7430d145ebedb7248e0b92a86780d14c8c211...diff/bsqlite-subqueries) |
+| Subqueries | Runs subqueries in `WHERE` that depend on the outer row, `pragma_table_info` in `FROM`, and joins on `json_each`. | [diff](https://github.com/bloodhq/plasma/compare/c28f09053cb2fdabfd3bd6ee6aa8222ad3614309...diff/bsqlite-subqueries) |
 | Error messages, expression indexes, `VACUUM INTO` | Gives SQLite's own error messages, indexes expressions, copies a database with `VACUUM INTO`, and reads a quoted word that names no column as text. | [diff](https://github.com/bloodhq/plasma/compare/diff/bsqlite-subqueries...diff/bsqlite-errors) |
 | Recursive `WITH` | Runs recursive common table expressions. | [diff](https://github.com/bloodhq/plasma/compare/diff/bsqlite-errors...diff/bsqlite-recursive) |
 | Joins, aggregates, `UPDATE FROM` | Adds `RIGHT`, `FULL` and `NATURAL` joins, ordered and JSON aggregates, `UPDATE FROM`, `CREATE TABLE AS`, more pragmas, and stopping a long query. | [diff](https://github.com/bloodhq/plasma/compare/diff/bsqlite-recursive...diff/bsqlite-joins) |
@@ -34,15 +34,15 @@ SQL. Each one builds on the one above it, and its diff shows only that step.
 
 | Change | What it does | Diff |
 |---|---|---|
-| File embedding | `@embed` puts a file or a folder in the program at compile time, optionally compressed. [`std.embed.Mount`](std/embed_fs.blood) shows those files to code that reads through `std.sys.Fs`. | [diff](https://github.com/bloodhq/plasma/compare/c3b7430d145ebedb7248e0b92a86780d14c8c211...diff/embed) |
-| Interpreter loops | Gives each case of a large interpreter loop its own jump to the next opcode. On an Apple M1 Max with Blood 0.0.25, six QuickJS benchmarks took 24% fewer CPU cycles. | [diff](https://github.com/bloodhq/plasma/compare/c3b7430d145ebedb7248e0b92a86780d14c8c211...diff/dispatch) |
-| Targets and nRF52 | Each build target supplies its own CPU, operating system, code generator and linker settings, and a [package can describe a Cortex-M4 chip or a board](docs/microcontrollers.md). Builds firmware for seven Nordic nRF52 chips. It has run on a RAK4631 (nRF52840). | [diff](https://github.com/bloodhq/plasma/compare/c3b7430d145ebedb7248e0b92a86780d14c8c211...diff/targets) |
+| File embedding | `@embed` puts a file or a folder in the program at compile time, optionally compressed. [`std.embed.Mount`](std/embed_fs.blood) shows those files to code that reads through `std.sys.Fs`. | [diff](https://github.com/bloodhq/plasma/compare/c28f09053cb2fdabfd3bd6ee6aa8222ad3614309...diff/embed) |
+| Interpreter loops | Gives each case of a large interpreter loop its own jump to the next opcode. On an Apple M1 Max with Blood 0.0.25, six QuickJS benchmarks took 24% fewer CPU cycles. | [diff](https://github.com/bloodhq/plasma/compare/c28f09053cb2fdabfd3bd6ee6aa8222ad3614309...diff/dispatch) |
+| Targets and nRF52 | Each build target supplies its own CPU, operating system, code generator and linker settings, and a [package can describe a Cortex-M4 chip or a board](docs/microcontrollers.md). Builds firmware for seven Nordic nRF52 chips. It has run on a RAK4631 (nRF52840). | [diff](https://github.com/bloodhq/plasma/compare/c28f09053cb2fdabfd3bd6ee6aa8222ad3614309...diff/targets) |
 
 ### Plasma's own command and releases
 
 | Change | What it does | Diff |
 |---|---|---|
-| Name, installers and release build | Names the command `plasma`, gives it its own version, cache and toolchain folder, and builds and installs its releases. | [diff](https://github.com/bloodhq/plasma/compare/c3b7430d145ebedb7248e0b92a86780d14c8c211...diff/plasma) |
+| Name, installers and release build | Names the command `plasma`, gives it its own version, cache and toolchain folder, and builds and installs its releases. | [diff](https://github.com/bloodhq/plasma/compare/c28f09053cb2fdabfd3bd6ee6aa8222ad3614309...diff/plasma) |
 
 ## Install
 
@@ -66,14 +66,14 @@ Invoke-WebRequest https://raw.githubusercontent.com/bloodhq/plasma/main/tools/in
 powershell -ExecutionPolicy Bypass -File install.ps1
 ```
 
-Building programs needs Clang 16 or later. On Windows it also needs `lld-link`, the MSVC C++ build tools and the
-Windows SDK.
+Building programs needs Clang 16 or later, and for arm64 Macs and arm64 Linux it needs Clang 18 or Apple Clang 17. On
+Windows it also needs `lld-link`, the MSVC C++ build tools and the Windows SDK.
 
 Plasma installs next to Blood without replacing it. It has its own command, toolchain folder (`~/.plasma`) and cache
 (`~/.cache/plasma`); on Windows both folders are in `%LOCALAPPDATA%\Plasma`. Where Blood's documentation or a compiler
-message says to run `blood`, run `plasma`. `plasma --version` prints a version such as `0.0.28-plasma.1`, and
+message says to run `blood`, run `plasma`. `plasma --version` prints a version such as `0.0.30-plasma.1`, and
 `plasma pkg add` fetches Blood's own packages from this repository at the same tag. A project whose `toolchain` is
-`0.0.28` runs on it unchanged.
+`0.0.30` runs on it unchanged. It refuses a project pinned to an older release.
 
 ## How it follows Blood
 
@@ -84,7 +84,7 @@ message says to run `blood`, run `plasma`. `plasma --version` prints a version s
 - The `diff/` branches are only for reading. We rebuild them with [`tools/fork-diffs.sh`](tools/fork-diffs.sh)
   and force-push them after each change and each Blood release. The script checks that together they equal the diff of
   everything.
-- A release has a tag such as `v0.0.28-plasma.1`: the Blood release, then our own number.
+- A release has a tag such as `v0.0.30-plasma.1`: the Blood release, then our own number.
   [`releases/plasma`](releases/plasma/README.md) has the release steps.
 
 ---
@@ -109,7 +109,7 @@ https://github.com/user-attachments/assets/57507bdd-90f0-4909-9957-9301376fa681
 
 > [!WARNING]
 > **Blood is early pre-alpha and will change a lot, with no backward compatibility before 1.0.**
-> The ownership checker has [known gaps](.github/SECURITY.md#what-blood-does-and-doesnt-protect). The cryptography and TLS are unaudited. **Do not use them in production.**
+> The ownership checker has [known gaps](.github/SECURITY.md#what-blood-does-and-doesnt-protect). For cryptography and TLS, see [Cryptography and TLS](#cryptography-and-tls).
 
 Blood is a general-purpose programming language. It compiles to native code and WebAssembly.
 
@@ -144,9 +144,9 @@ Set up Blood from https://github.com/anomalyco/blood and read its skill.
 
 | Platform | Needs |
 |---|---|
-| macOS 15+ on Apple Silicon | Xcode Command Line Tools |
+| macOS 15+ on Apple Silicon | Xcode Command Line Tools (Apple Clang 17+ or Clang 18+) |
 | Linux x86-64 | glibc 2.27+, Clang 16+, an Intel Haswell or AMD Zen CPU or newer |
-| Linux arm64 | glibc 2.27+, Clang 16+, an AWS Graviton2 or Raspberry Pi 5 CPU or newer |
+| Linux arm64 | glibc 2.27+, Clang 18+, an AWS Graviton2 or Raspberry Pi 5 CPU or newer |
 | Windows 10/11 x86-64 | Experimental, see the [Windows guide](docs/windows-bootstrap.md) |
 
 To build for older CPUs, set `BLOOD_CPU=generic`. WebAssembly builds need `wasm-ld`. See [`docs/targets.md`](docs/targets.md) for all `--target` values.
@@ -303,6 +303,7 @@ test "get a user" {
 | Apps and terminals | [`ui`](pkg/ui/), [`tui`](pkg/tui/), [`terminal`](pkg/terminal/), [`vt`](pkg/vt/), [`motion`](pkg/motion/) |
 | Databases | [`sql`](pkg/sql/), [`bsqlite`](pkg/bsqlite/), [`pg`](pkg/pg/), [`redis`](pkg/redis/), [`kv`](pkg/kv/) |
 | Networking and monitoring | [`http`](pkg/http/), [`grpc`](pkg/grpc/), [`jsonrpc`](pkg/jsonrpc/), [`otel`](pkg/otel/), [`metrics`](pkg/metrics/) |
+| Cryptography and TLS | [`crypto`](pkg/crypto/), [`crypto.awslc`](pkg/crypto/awslc/), [`tls`](pkg/tls/), [`tls.awslc`](pkg/tls/awslc/), [`jwt`](pkg/jwt/) |
 | Data formats | [`toml`](pkg/toml/), [`yaml`](pkg/yaml/), [`csv`](pkg/csv/), [`cbor`](pkg/cbor/), [`msgpack`](pkg/msgpack/), [`proto`](pkg/proto/), [`md`](pkg/md/) |
 | Compression and archives | [`std.compress`](std/compress/) (deflate, gzip, zstd), [`lz4`](pkg/lz4/), [`xz`](pkg/xz/), [`snappy`](pkg/snappy/), [`zip`](pkg/zip/), [`tar`](pkg/tar/) |
 | Text | [`regex`](pkg/regex/), [`diff`](pkg/diff/), [`fuzzy`](pkg/fuzzy/), [`syntax`](pkg/syntax/) |
@@ -311,6 +312,20 @@ test "get a user" {
 ### Tools
 
 The `blood` command builds, checks, lints, tests, benchmarks and profiles code. It also manages packages and includes a language server. [Editor support](editors/README.md) covers VS Code, Zed, Neovim and Sublime Text.
+
+## Cryptography and TLS
+
+Blood doesn't pick a crypto or TLS library for you. Packages like `http`, `grpc`, `pg`, `redis` and `jwt` ask for `crypto.Crypto` or `tls.Tls`, and you provide one in `main`:
+
+- **AWS-LC (use this for real apps):** [`crypto.awslc`](pkg/crypto/awslc/) and [`tls.awslc`](pkg/tls/awslc/) wrap [AWS-LC](https://github.com/aws/aws-lc), an audited, production-proven fork of BoringSSL, plus the reference Argon2 library. Blood downloads it automatically and links it into your single binary, with nothing extra to install. Add them with `allow_ffi: true` in `package.blood`. (Our thin wrapper around them is new and hasn't been audited separately.)
+- **Native Blood (in progress, unaudited):** `crypto.Unaudited` and `tls.Unaudited` are our own pure-Blood versions, with no C code. They're still in progress and haven't been audited yet, so use them for tests and experiments only (same for `std.crypto`, BLAKE3, `bls`, `kzg`, `merkle` and `secp256k1`).
+- **No TLS:** `tls.Disabled` turns TLS off and rejects any TLS connection, for apps that only talk plain local `http://` or to an unencrypted database.
+
+```rust
+provide { crypto.awslc.Sys, crypto.awslc.Live, tls.awslc.Sys, tls.awslc.Live } {
+    // http, grpc, pg, redis and jwt all use AWS-LC here
+}
+```
 
 ## Repository
 

@@ -499,7 +499,7 @@ main() {
     ver=$(resolve_latest_version "$repo")
   fi
   ver=${ver#v}
-  is_semver "$ver" || die "invalid version '$ver': expected X.Y.Z-plasma.N (e.g. 0.0.28-plasma.1)"
+  is_semver "$ver" || die "invalid version '$ver': expected X.Y.Z-plasma.N (e.g. 0.0.30-plasma.1)"
 
   case "$ver" in
     *-plasma.*) program=plasma ;;
@@ -795,18 +795,26 @@ main() {
     fi
   fi
 
-  if [ -n "${HOME:-}" ] && [ -f "$HOME/.local/bin/$program" ] && [ ! -L "$HOME/.local/bin/$program" ]; then
-    say "Note: $HOME/.local/bin/$program already exists and may shadow this install; remove it or put $root/bin first in PATH."
+  if [ "$set_default" -eq 1 ]; then
+    if [ -n "${HOME:-}" ] && [ -f "$HOME/.local/bin/$program" ] &&
+      [ ! -L "$HOME/.local/bin/$program" ]; then
+      printf 'Note: %s already exists and may shadow this install; ' "$HOME/.local/bin/$program"
+      say "remove it or put $root/bin first in PATH."
+    fi
+    case ":${PATH:-}:" in
+      *":$root/bin:"*) ;;
+      *) printf '\nAdd Plasma to your PATH:\n  export PATH="%s:%s"\n' "$root/bin" "\$PATH" ;;
+    esac
+  else
+    _q_rest="$target_dir/$program"; _q_out=""; _sq="'"
+    while :; do
+      case "$_q_rest" in
+        *"$_sq"*) _q_out=$_q_out${_q_rest%%"$_sq"*}$_sq\\$_sq$_sq; _q_rest=${_q_rest#*"$_sq"} ;;
+        *) _q_out=$_sq$_q_out$_q_rest$_sq; break ;;
+      esac
+    done
+    printf '\nRun this toolchain directly:\n  BLOOD_TOOLCHAIN=local %s\n' "$_q_out"
   fi
-
-  case ":${PATH:-}:" in
-    *":$root/bin:"*) ;;
-    *)
-      say ""
-      say "Add Plasma to your PATH:"
-      say "  export PATH=\"$root/bin:\$PATH\""
-      ;;
-  esac
 }
 
 main "$@"

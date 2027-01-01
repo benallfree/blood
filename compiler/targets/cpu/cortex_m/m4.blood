@@ -4,7 +4,7 @@ namespace compiler;
 pub const CPU_CORTEX_M4: TargetCpu = TargetCpu {
     arch: .Thumbv7em, ptr_width: .B32, endian: .Little,
     frame_address: false, call_tail_bytes: 2,
-    volatile_u64: false, vec16: .Eight, widens_f16: false, miscompiles_overflow_masks: false, shares_loop_divisors: true, jumps_to_addresses: true,
+    volatile_u64: false, vec16: .Eight, widens_f16: false, shares_loop_divisors: true, jumps_to_addresses: true,
 }
 
 pub const CORTEX_M4_NAME: ChipCoreName =

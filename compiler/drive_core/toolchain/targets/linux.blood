@@ -16,11 +16,8 @@ pub fn linux_musl_toolchain() -> Toolchain {
 priv fn linux_toolchain() -> Toolchain {
     Toolchain {
         in_process_llvm: true, release_in_process_llvm: true, distribution_clang: true, links_directly: found_lld,
-        direct_command: elf_direct_command,
-        archive: .Some(ArchiveWriter {
-            limit: elf_archive_limit, refuse: elf_archive_refuse, write: elf_archive_write,
-            objects_command: elf_archive_objects_command,
-        }),
+        direct_command: elf_direct_command, gnu_binutils: true,
+        archive: .Some(elf_archive_writer()),
         ..elf_toolchain()
     }
 }
@@ -45,25 +42,4 @@ priv fn musl_prepare(start: LinkStart) -> Result<PreparedLink, LinkStop> {
         let first_args = try { musl_link_args(start.plan.target, start.plan.kind)? } catch { fault => return .Err(.Fault { fault }) }
         elf_prepare_with(start, first_args, false)
     }
-}
-
-priv fn elf_archive_limit(target: Target) -> Option<str> { .None }
-priv fn elf_archive_refuse(plan: LinkPlan) -> Option<str> { .None }
-
-priv fn elf_archive_write(plan: LinkPlan, inputs: LinkInputs, cc_path: str, scratch: LinkScratch, started_ns: u64) -> Result<LinkReceipt, LinkStop> {
-    provide { std.os.Libc } {
-        try { .Ok(link_elf_static_archive(plan, inputs, cc_path, scratch, started_ns)?) } catch {
-            std.os.Errno { code } => .Err(.Io { code })
-            fault => .Err(.Fault { fault })
-        }
-    }
-}
-
-priv fn elf_archive_objects_command(cc_path: str, rsp: str, out: str) -> std.sys.Command {
-    let ar = provide { std.os.Libc } {
-        find_host_tool_for_cc("llvm-ar", .Llvm, cc_path) ?? (find_host_tool("ar", .Plain) ?? "ar")
-    }
-    let cmd = std.sys.command(ar)
-    for a in ["rcsD", out.clone(), "@$rsp"] { std.sys.arg(mut cmd, a) }
-    cmd
 }

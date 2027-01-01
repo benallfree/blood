@@ -4,7 +4,7 @@ namespace compiler;
 pub const CPU_ARM64: TargetCpu = TargetCpu {
     arch: .Aarch64, ptr_width: .B64, endian: .Little,
     frame_address: true, call_tail_bytes: 4,
-    volatile_u64: true, vec16: .Sixteen, widens_f16: false, miscompiles_overflow_masks: true, shares_loop_divisors: true, jumps_to_addresses: true,
+    volatile_u64: true, vec16: .Sixteen, widens_f16: false, shares_loop_divisors: true, jumps_to_addresses: true,
 }
 
 pub fn arm64_tools() -> CpuTools {
@@ -14,6 +14,7 @@ pub fn arm64_tools() -> CpuTools {
         windows_build_tools: .Some(blood.drive_core.windows_arm64_build_tools),
         is_other_elf: arm64_is_other_elf, mca_cpu: arm64_mca_cpu, hash_comments: false,
         rosetta: false, ms_asm_blocks: false, splits_functions: false, musl_tls_descriptors: false,
+        inline_probes_need_llvm18: true,
     }
 }
 
@@ -83,8 +84,9 @@ pub fn arm64_cpu_hooks() -> CpuHooks {
     CpuHooks {
         spin_hint: arm64_spin_hint, sha1: arm64_sha1_probed, sha256: arm64_sha256, sha512: arm64_sha512_probed,
         crc32: arm64_crc32, aes_ctr: arm64_aes_ctr, ghash: arm64_ghash, clmul: arm64_clmul,
-        lane_op: arm64_lane_op, f32_to_int: no_float_to_int_code, crc32c: arm64_crc32c,
-        bit_permute: no_bit_permute_instructions, features: no_cpu_features(), flags: arm64_cpu_flags(),
+        lane_op: arm64_lane_op, checked_lanes: arm64_checked_lanes, f32_to_int: no_float_to_int_code, crc32c: arm64_crc32c,
+        bit_permute: no_bit_permute_instructions, carry_intrinsic: no_carry_intrinsic,
+        features: no_cpu_features(), flags: arm64_cpu_flags(),
     }
 }
 

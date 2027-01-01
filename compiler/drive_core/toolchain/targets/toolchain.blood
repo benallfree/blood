@@ -82,6 +82,9 @@ pub struct DirectLinkPaths {
     pub ver_path: str,
     pub link_out: str,
     pub cc_prog: str,
+    /// The folder the build runs in, when the linker runs in another
+    /// ([[Toolchain.links_in_empty_folder]]).
+    pub caller_cwd: Option<str> = .None,
 }
 
 /// What [[Toolchain.finish]] made from a linked image, for publishing beside it.
@@ -117,6 +120,14 @@ pub struct LtoLinker {
     pub slash_options: bool = false
     /// Whether a link may share the cache only if a package's linker flags are all `-L` or `-l`.
     pub library_flags_only: bool = false
+}
+
+/// How a linker takes a file that lists functions in the order to place them.
+pub struct SymbolOrder {
+    /// Whether a link with this `ld.lld` choice and these package flags reads the file.
+    pub reads: fn(LinkLld, Vec<str>) -> bool
+    /// The arguments for the file's path.
+    pub args: fn(str) -> Vec<str>
 }
 
 /// The linkers whose options, inputs and output Blood knows. A target names the one it uses.
@@ -202,6 +213,12 @@ pub struct Toolchain {
     /// Finds the `ld.lld` that comes with the SDK, given the compiler that was asked for and the one
     /// that was found. `None` searches the machine.
     pub sdk_lld: Option<fn(str, str) -> SdkLld>,
+    /// What an SDK without its `ld.lld` needs, for the message about a static library that can't be
+    /// linked. `None` asks for the machine's own.
+    pub sdk_lld_hint: Option<str>,
+    /// Whether the GNU `ld` and `objcopy` of a host with the same CPU work on this target's files, and
+    /// a host of this system has them.
+    pub gnu_binutils: bool,
     /// Whether Blood can work out the linker's own command line, given the `ld.lld` choice.
     pub links_directly: fn(LinkLld) -> bool,
     /// Whether a shared library for this CPU finds its thread-locals through TLS descriptors.
@@ -226,6 +243,8 @@ pub struct Toolchain {
     /// C functions that a library keeps when the program defines them, because the system calls them.
     pub library_entry_points: fn() -> Vec<str>,
     pub lto: LtoLinker,
+    /// How functions are placed in the order a program first calls them, or `None` where they aren't.
+    pub symbol_order: Option<SymbolOrder>,
     /// Splits cold code out of hot functions in a profiled build.
     pub split_cold_args: fn(compiler.TargetArch) -> Vec<str>,
     /// Whether clang's profiling and sanitizer libraries can be linked.
@@ -250,6 +269,9 @@ pub struct Toolchain {
     /// The command that runs the linker itself, and whether it names every object on its command
     /// line. `None` links through the C compiler.
     pub direct_command: fn(PreparedLink, DirectLinkPaths) -> Option<(std.sys.Command, bool)>,
+    /// Whether the linker runs in an empty folder with every path made absolute, because it reads a
+    /// name with `@` as a file of arguments and looks for it in its own folder.
+    pub links_in_empty_folder: bool,
     /// The arguments for [[PreparedLink.program]].
     pub driver_args: fn(PreparedLink, DirectLinkPaths) -> Vec<str>,
     /// Signs a linked image, or makes the files published beside it. It gets the image's path and a
@@ -282,7 +304,8 @@ pub struct ArchiveWriter {
     pub limit: fn(Target) -> Option<str>
     /// Why this plan can't become a static library.
     pub refuse: fn(LinkPlan) -> Option<str>
-    pub write: fn(LinkPlan, LinkInputs, str, LinkScratch, u64) -> Result<LinkReceipt, LinkStop>
+    /// Writes the library. The list has the static libraries of packages that go into it.
+    pub write: fn(LinkPlan, LinkInputs, Vec<str>, str, LinkScratch, u64) -> Result<LinkReceipt, LinkStop>
     /// The command that archives the objects a response file lists, given the C compiler, the
     /// response file and the library to write.
     pub objects_command: fn(str, str, str) -> std.sys.Command
@@ -303,14 +326,15 @@ pub fn plain_toolchain(linker: LinkerFamily) -> Toolchain {
         c_flags: reproducible_c_flags, ms_extensions: false, in_process_llvm: false, release_in_process_llvm: false,
         distribution_clang: false, unsupported_compiler: .None, failure_hint: .None, library_hint: no_library_hint,
         build_tools: false,
-        own_linker: .None, link_driver: same_link_driver, sdk_lld: .None,
+        own_linker: .None, link_driver: same_link_driver, sdk_lld: .None, sdk_lld_hint: .None,
+        gnu_binutils: false,
         links_directly: no_direct_link, tls_descriptors: no_tls_descriptors, mold: false,
         platform_args: no_platform_args, image_args: no_image_args, kind_args: no_kind_args,
         alias_args: no_alias_args, system_libs: no_system_libs, library_files: elf_library_files, library_entry_points: no_entry_points,
-        lto: no_lto_linker(), split_cold_args: no_split_cold_args, clang_runtime: true,
+        lto: no_lto_linker(), symbol_order: .None, split_cold_args: no_split_cold_args, clang_runtime: true,
         shared_sanitizer: false, keeps_relocations: false, loader_packs_relocations: .None,
         refuse: refuse_token_rpath, prepare: prepare_plain, script: no_script, stage_out: stage_beside_scratch,
-        direct_command: no_direct_command, driver_args: clang_driver_args, finish: finish_plain,
+        direct_command: no_direct_command, links_in_empty_folder: false, driver_args: clang_driver_args, finish: finish_plain,
         archive: .None,
         resources: false, output_stage: .None, companion_paths: no_companion_paths, dsym: false, program_suffix: "",
         powershell_bootstrap: false, link_proof: false,

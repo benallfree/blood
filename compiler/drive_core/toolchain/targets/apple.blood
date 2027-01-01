@@ -11,7 +11,8 @@ pub fn apple_toolchain() -> Toolchain {
             cache_dir: apple_lto_cache_dir, cpu: driver_lto_cpu, features: driver_lto_features,
             ..no_lto_linker()
         },
-        refuse: apple_refuse, script: apple_script, stage_out: apple_stage_out,
+        symbol_order: .Some(SymbolOrder { reads: apple_reads_symbol_order, args: apple_symbol_order_args }),
+        links_in_empty_folder: true, refuse: apple_refuse, script: apple_script, stage_out: apple_stage_out,
         direct_command: apple_direct_command, driver_args: apple_driver_args, finish: apple_finish,
         archive: .Some(ArchiveWriter {
             limit: apple_archive_limit, refuse: apple_archive_refuse, write: apple_archive_write,
@@ -110,6 +111,9 @@ priv fn apple_kind_args(plan: LinkPlan, tmp: str, script: str, lld: LinkLld) -> 
 
 priv fn apple_alias_args(old: str, new: str) -> Vec<str> { ["-Wl,-alias,_${old},_${new}"] }
 
+priv fn apple_reads_symbol_order(lld: LinkLld, ld_flags: Vec<str>) -> bool { true }
+priv fn apple_symbol_order_args(path: str) -> Vec<str> { ["-Xlinker", "-order_file", "-Xlinker", path.clone()] }
+
 priv fn apple_lto_cache_dir(dir: str) -> Vec<str> { ["-Xlinker", "-cache_path_lto", "-Xlinker", safe_arg_path(dir)] }
 
 /// Refuses frameworks from outside the system's folders, and names that clang would expand or split.
@@ -155,15 +159,23 @@ priv fn apple_direct_command(link: PreparedLink, paths: DirectLinkPaths) -> Opti
         let filelist = "${paths.rsp}.filelist"
         if !(std.os.target() is .MacOs) || !write_darwin_filelist(filelist, link.plan, link.inputs) { return .None }
         let .Some(tc) = discover_darwin_ld_toolchain_cached(toolchain_cache_dir(), paths.cc_prog, target) else { return .None }
-        let .Some(argv) = darwin_direct_ld_argv(tc, link.plan, link.inputs, filelist, paths.link_out, paths.ver_path) else { return .None }
-        .Some((link_cc_command(tc.ld, argv, false), false))
+        let .Some(rebased) = darwin_ld_rebase_toolchain(tc, paths.caller_cwd) else { return .None }
+        let .Some(argv) = darwin_direct_ld_argv(rebased, link.plan, link.inputs, filelist, paths.link_out, paths.ver_path) else { return .None }
+        .Some((link_cc_command(rebased.ld, argv, false), false))
     }
 }
 
+/// `ld` reports an SDK it can't open, so a relative path that has no folder to go under stays as it is.
 priv fn apple_driver_args(link: PreparedLink, paths: DirectLinkPaths) -> Vec<str> {
     let argv = clang_driver_args(link, paths)
     if !link_cc_is_clang(link.program) || !link.plan.target.uses_macos_sdk() || cc_flags_have_apple_sysroot(link.inputs.ld_flags) { return argv }
-    provide { std.os.Libc } { cc_flags_with_apple_sysroot(move argv, macos_link_sdk_for(link.program)) }
+    provide { std.os.Libc } {
+        let sdk: Option<str> = match macos_link_sdk_for(link.program) {
+            .Some(root) => .Some(link_rebase_path(root.trim(), paths.caller_cwd) ?? root)
+            .None => .None
+        }
+        cc_flags_with_apple_sysroot(move argv, sdk)
+    }
 }
 
 priv fn apple_companion_paths(out_path: str, kind: LinkKind) -> Vec<str> { ["$out_path.dSYM"] }
@@ -192,14 +204,14 @@ priv fn apple_archive_refuse(plan: LinkPlan) -> Option<str> {
 }
 
 priv fn apple_archive_objects_command(cc_path: str, rsp: str, out: str) -> std.sys.Command {
-    let cmd = provide { std.os.Libc } { std.sys.command(apple_xcrun_find("libtool", "/usr/bin/libtool")) }
+    let cmd = provide { std.os.Libc } { std.sys.command(apple_libtool_program()) }
     for a in ["-static", "-D", "-no_warning_for_no_symbols", "-filelist", rsp.clone(), "-o", out.clone()] { std.sys.arg(mut cmd, a) }
     cmd
 }
 
-priv fn apple_archive_write(plan: LinkPlan, inputs: LinkInputs, cc_path: str, scratch: LinkScratch, started_ns: u64) -> Result<LinkReceipt, LinkStop> {
+priv fn apple_archive_write(plan: LinkPlan, inputs: LinkInputs, bundled: Vec<str>, cc_path: str, scratch: LinkScratch, started_ns: u64) -> Result<LinkReceipt, LinkStop> {
     provide { std.os.Libc } {
-        try { .Ok(link_apple_static_archive(plan, inputs, cc_path, scratch, started_ns)?) } catch {
+        try { .Ok(link_apple_static_archive(plan, inputs, bundled.view_of(), cc_path, scratch, started_ns)?) } catch {
             std.os.Errno { code } => .Err(.Io { code })
             fault => .Err(.Fault { fault })
         }

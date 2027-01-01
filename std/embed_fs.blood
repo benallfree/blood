@@ -4,8 +4,9 @@
 /// below `/app`, for code that knows nothing of embedding. Every other path goes to the layer below.
 namespace std;
 
-/// The number of a virtual descriptor is `EMBED_FD_BASE | level << EMBED_FD_SHIFT | slot`: far above
-/// any the system hands out, and with its own `level` for each `Mount` inside another.
+/// An open file's [[std.os.Fd.virtual]] number is `EMBED_FD_BASE | level << EMBED_FD_SHIFT | slot`: far
+/// above those the in-memory file systems count up from 0, and with its own `level` for each `Mount`
+/// inside another.
 priv const EMBED_FD_BASE: i32 = 1073741824;
 priv const EMBED_FD_SHIFT: i32 = 20;
 priv const EMBED_FD_SLOTS: u64 = 1048576;
@@ -152,7 +153,12 @@ priv fn embed_bytes(f: std.embed.File, path: str) -> Vec<u8> fails { std.sys.IoE
     try { std.embed.File.bytes(f)? } catch { std.Malformed { .. } => fail std.sys.io(.Invalid, path) }
 }
 
-/// Whether `raw` is a descriptor this `Mount` handed out.
+/// The number of a virtual descriptor, or -1 for one of the system's.
+priv fn embed_fd_id(fd: std.os.Fd) -> i32 {
+    match fd.borrow().virtual_id() { .Some(id) => id.to_i32(), .None => -1 }
+}
+
+/// Whether `raw` is the number of a descriptor this `Mount` handed out.
 priv fn embed_owns(t: EmbedTree, raw: i32) -> bool {
     raw >= EMBED_FD_BASE && ((raw - EMBED_FD_BASE) >> EMBED_FD_SHIFT) == t.level
 }
@@ -185,7 +191,7 @@ priv fn embed_open(
         }
     })
     if slot == EMBED_FD_SLOTS { fail std.sys.io_of(std.os.EMFILE, path) }
-    std.os.from_raw(EMBED_FD_BASE + (t.level << EMBED_FD_SHIFT) + slot.to_i32())
+    std.os.Fd.virtual((EMBED_FD_BASE + (t.level << EMBED_FD_SHIFT) + slot.to_i32()).to_u32()) ?? fail embed_bad_fd()
 }
 
 /// Appends at most `max` bytes of the open file to `into`, from `at`, or from the read position and
@@ -321,24 +327,24 @@ pub layer std.embed.Mount(root: str, files: Vec<std.embed.File>): std.sys.Fs nee
         embed_open(t, files, fds, name, path.display_safe(), how)?
     }
     fn stat_fd(fd: std.os.Fd) -> std.sys.Stat fails { std.sys.IoError } {
-        if !embed_owns(t, fd.raw) { return std.sys.Fs.stat_fd(fd)? }
-        embed_stat(t, files, .File { index: embed_open_file(fds, fd.raw)? })
+        if !embed_owns(t, embed_fd_id(fd)) { return std.sys.Fs.stat_fd(fd)? }
+        embed_stat(t, files, .File { index: embed_open_file(fds, embed_fd_id(fd))? })
     }
     fn size(fd: std.os.Fd) -> u64 fails { std.sys.IoError } {
-        if !embed_owns(t, fd.raw) { return std.sys.Fs.size(fd)? }
-        files[embed_open_file(fds, fd.raw)?].size
+        if !embed_owns(t, embed_fd_id(fd)) { return std.sys.Fs.size(fd)? }
+        files[embed_open_file(fds, embed_fd_id(fd))?].size
     }
     fn read_some(fd: std.os.Fd, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
-        if !embed_owns(t, fd.raw) { return std.sys.Fs.read_some(fd, mut into)? }
-        embed_read(files, fds, fd.raw, .None, std.sys.READ_SPARE, mut into)?
+        if !embed_owns(t, embed_fd_id(fd)) { return std.sys.Fs.read_some(fd, mut into)? }
+        embed_read(files, fds, embed_fd_id(fd), .None, std.sys.READ_SPARE, mut into)?
     }
     fn read_some_max(fd: std.os.Fd, mut into: std.bytes.Bytes, max_bytes: u64) -> u64 fails { std.sys.IoError } {
-        if !embed_owns(t, fd.raw) { return std.sys.Fs.read_some_max(fd, mut into, max_bytes)? }
-        embed_read(files, fds, fd.raw, .None, std.num.min(max_bytes, std.sys.READ_SPARE), mut into)?
+        if !embed_owns(t, embed_fd_id(fd)) { return std.sys.Fs.read_some_max(fd, mut into, max_bytes)? }
+        embed_read(files, fds, embed_fd_id(fd), .None, std.num.min(max_bytes, std.sys.READ_SPARE), mut into)?
     }
     fn read_at(fd: std.os.Fd, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
-        if !embed_owns(t, fd.raw) { return std.sys.Fs.read_at(fd, at, len, mut into)? }
-        embed_read(files, fds, fd.raw, .Some(at), len, mut into)?
+        if !embed_owns(t, embed_fd_id(fd)) { return std.sys.Fs.read_at(fd, at, len, mut into)? }
+        embed_read(files, fds, embed_fd_id(fd), .Some(at), len, mut into)?
     }
     fn mmap_ro_os(path: std.path.OsPath) -> std.ReadMap fails { std.sys.IoError } {
         let .Some(name) = embed_inside_os(t, path) else { return std.sys.Fs.mmap_ro_os(path)? }
@@ -346,14 +352,14 @@ pub layer std.embed.Mount(root: str, files: Vec<std.embed.File>): std.sys.Fs nee
         std.ReadMap.from_vec(embed_bytes(files[embed_index(t, name, shown)?], shown)?)
     }
     fn mmap_ro_fd(fd: std.os.Fd) -> std.ReadMap fails { std.sys.IoError } {
-        if !embed_owns(t, fd.raw) { return std.sys.Fs.mmap_ro_fd(fd)? }
-        std.ReadMap.from_vec(embed_bytes(files[embed_open_file(fds, fd.raw)?], "")?)
+        if !embed_owns(t, embed_fd_id(fd)) { return std.sys.Fs.mmap_ro_fd(fd)? }
+        std.ReadMap.from_vec(embed_bytes(files[embed_open_file(fds, embed_fd_id(fd))?], "")?)
     }
     fn native_fd(fd: std.os.Fd) -> Option<std.sys.NativeFileFd> {
-        if embed_owns(t, fd.raw) { .None } else { std.sys.Fs.native_fd(fd) }
+        if embed_owns(t, embed_fd_id(fd)) { .None } else { std.sys.Fs.native_fd(fd) }
     }
     fn close(move fd: std.os.Fd) fails { std.sys.IoError } {
-        if !embed_owns(t, fd.raw) { std.sys.Fs.close(move fd)?; return }
+        if !embed_owns(t, embed_fd_id(fd)) { std.sys.Fs.close(move fd)?; return }
         embed_close(fds, std.os.into_raw(move fd))?
     }
     fn copy_file_with(from: str, to: str, opts: std.sys.CopyOptions) -> u64 fails { std.sys.IoError } {

@@ -11,7 +11,7 @@ pub const SYSTEM_WINDOWS: TargetSystem = TargetSystem {
     dso_local_data: true, small_memory: false,
     tls_by_accessor: false, initial_exec_tls: false, export_mark: .DllExport, runs_test_batches: true,
     std_os: .Windows, freestanding: false, apple_sdk: .None, macho_platform: 0, runs_on_mac: false,
-    ffi_section: .Windows, links_reached_c_only: false, prunes_dead_branches: false,
+    link_os: .Windows, links_reached_c_only: false, prunes_dead_branches: false,
 }
 
 priv const DECL_WAKE_BY_ADDRESS_ALL_LINE: str = base_c_decl_line("WakeByAddressAll", PtrWidth.B64)

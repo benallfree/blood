@@ -9,6 +9,12 @@ pub fn x64_lane_op(cpu: CpuBuild, shape: LaneShape) -> Option<LaneCode> {
         .Swizzle => if shuffles && shape.width >= 16 { .Some(LaneCode { declare: declare_x64_swizzle, write: write_x64_swizzle }) } else { .None }
         .Alignr => if shuffles && shape.width == 16 && shape.scalar is .U8 { .Some(LaneCode { declare: declare_x64_shuffle, write: write_x64_alignr }) } else { .None }
         .Madd => if x64_pairs(level, shape.width).is_some() { .Some(LaneCode { declare: declare_x64_pairs, write: write_x64_madd }) } else { .None }
+        .SatUsMadd => if x64_byte_pairs(level, shape).is_some() {
+            .Some(LaneCode { declare: declare_x64_byte_pairs, write: write_x64_byte_pairs })
+        } else { .None }
+        .MulQ15 | .WrappingMulQ15 => if x64_q15(level, shape).is_some() {
+            .Some(LaneCode { declare: declare_x64_q15, write: write_x64_q15 })
+        } else { .None }
         .UsDot if (cpu.features & TARGET_FEATURE_AVX512_VNNI) != 0 || x64_has_avx512_vnni(cpu.attrs, bytes) =>
             .Some(LaneCode { declare: declare_x64_pairs, write: write_x64_vpdpbusd })
         .UDot | .SDot | .UsDot => if shuffles { .Some(LaneCode { declare: declare_x64_pairs, write: write_x64_dot }) } else { .None }
@@ -101,8 +107,52 @@ priv fn declare_x64_pairs(cpu: CpuBuild, shape: LaneShape, mut set: Vec<EmitRow>
 priv fn write_x64_madd(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, d: u32, n: u64, v: [str]) -> str {
     let cpu = ctx.c.cpu()
     let .Some(pairs) = x64_pairs(x64_function_level(cpu), ctx.w) else { return "" }
-    emit_lane_madd_chunks(mut out, fe, n, "lmadd", pairs, ctx.w, v[0], v[1])
+    emit_lane_madd_chunks(mut out, fe, n, "lmadd", pairs, ctx.w, (v[0].clone(), v[1].clone()), ("i16", "i32"))
     "%lmadd_r_$n"
+}
+
+/// The instruction that multiplies `u8` by `i8` lanes, adds neighbors with saturation and returns `i16`
+/// lanes, and how many it returns. LLVM 23 doesn't make it from the portable version.
+priv fn x64_byte_pairs(level: X64Level, shape: LaneShape) -> Option<(str, u64)> {
+    if level is .Baseline || !(shape.scalar is .I16) { return .None }
+    match shape.width {
+        8 => .Some(("llvm.x86.ssse3.pmadd.ub.sw.128", 8))
+        16 => if level is .Ssse3 { .Some(("llvm.x86.ssse3.pmadd.ub.sw.128", 8)) } else { .Some(("llvm.x86.avx2.pmadd.ub.sw", 16)) }
+        _ => .None
+    }
+}
+
+priv fn declare_x64_byte_pairs(cpu: CpuBuild, shape: LaneShape, mut set: Vec<EmitRow>) {
+    let .Some((name, lanes)) = x64_byte_pairs(x64_function_level(cpu), shape) else { return }
+    push_madd_decl(mut set, name, lanes, "i8", "i16")
+}
+
+priv fn write_x64_byte_pairs(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, d: u32, n: u64, v: [str]) -> str {
+    let shape = LaneShape { kind: ctx.kind, scalar: ctx.parts.scalar, width: ctx.w }
+    let .Some(pairs) = x64_byte_pairs(x64_function_level(ctx.c.cpu()), shape) else { return "" }
+    emit_lane_madd_chunks(mut out, fe, n, "lsm", pairs, ctx.w, (v[0].clone(), v[1].clone()), ("i8", "i16"))
+    "%lsm_r_$n"
+}
+
+/// The Q0.15 multiply instruction for `shape` and the lanes it works on.
+priv fn x64_q15(level: X64Level, shape: LaneShape) -> Option<(str, u64)> {
+    if level is .Baseline || !(shape.scalar is .I16) { return .None }
+    match shape.width {
+        8 => .Some(("llvm.x86.ssse3.pmul.hr.sw.128", 8))
+        16 => if level is .Ssse3 { .Some(("llvm.x86.ssse3.pmul.hr.sw.128", 8)) } else { .Some(("llvm.x86.avx2.pmul.hr.sw", 16)) }
+        _ => .None
+    }
+}
+
+priv fn declare_x64_q15(cpu: CpuBuild, shape: LaneShape, mut set: Vec<EmitRow>) {
+    if x64_q15(x64_function_level(cpu), shape) is .Some(intr) { declare_lane_q15(mut set, shape.kind, intr) }
+}
+
+priv fn write_x64_q15(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, d: u32, n: u64, v: [str]) -> str {
+    let shape = LaneShape { kind: ctx.kind, scalar: ctx.parts.scalar, width: ctx.w }
+    let .Some(intr) = x64_q15(x64_function_level(ctx.c.cpu()), shape) else { return "" }
+    let r = emit_lane_q15_intr(mut out, mut fe, ctx, n, v, intr)
+    if ctx.kind is .MulQ15 { emit_lane_q15_sat_fix(mut out, mut fe, ctx, n, r) } else { r }
 }
 
 priv fn write_x64_dot(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, d: u32, n: u64, v: [str]) -> str {
@@ -148,7 +198,7 @@ priv fn write_x64_vpcompress(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, d:
 }
 
 priv fn write_x64_table_compress(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, d: u32, n: u64, v: [str]) -> str {
-    compress_by_table(mut out, mut fe, ctx, d, n, v, X64_SHUFFLE_16)
+    compress_by_table(mut out, mut fe, ctx, d, n, v, X64_SHUFFLE_16, compress_mask_by_bitcast)
 }
 
 /// The code has no calls.

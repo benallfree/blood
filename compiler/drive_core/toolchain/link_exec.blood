@@ -793,7 +793,11 @@ priv fn link_objects_staged(
     let stage_out = toolchain.stage_out
     let link_out: str = link_step(stage_out(scratch, scratch_dir, plan.out_path))?
     let linked = prepared.plan.clone()
+    let eff_inputs = prepared.inputs.clone()
     let lld = prepared.lld.clone()
+    if link_symbol_order_text_for(linked, eff_inputs.ld_flags, lld, linked.knobs) is .Some(order_text) {
+        write_rsp_exclusive(link_symbol_order_path(scratch.ver), order_text)?
+    }
     // Only ThinLTO keeps a backend cache; a full-LTO link names none (including wasm-ld).
     // Shared partitions are already created and verified under an exclusive flock by the caller.
     let thinlto_shared = linked.knobs.thinlto_cache_shared
@@ -830,25 +834,46 @@ priv fn link_objects_staged(
         }
         defer link_close_opt_fd(move thinlto_lock)
         let active_thinlto_cache = link_thinlto_cache_dir(linked, lld, linked.knobs)
-        let outcome: LinkRunOutcome = {
-            let attempt = PreparedLink { plan: linked.clone(), ..prepared.clone() }
-            let paths = DirectLinkPaths { rsp: scratch.rsp.clone(), ver_path: scratch.ver.clone(), link_out: link_out.clone(), cc_prog: attempt.program.clone() }
+        let outcome: LinkRunOutcome = try {
+            let moves = toolchain.links_in_empty_folder
+            let caller_cwd: Option<str> = if moves { call_cwd() } else { .None }
+            let (exec_rsp, exec_ver, exec_out) = if moves {
+                link_rebase_macho_staged(mut linked, mut eff_inputs, scratch.rsp, scratch.ver, link_out, caller_cwd)?
+            } else {
+                (scratch.rsp.clone(), scratch.ver.clone(), link_out.clone())
+            }
+            let attempt = PreparedLink { plan: linked.clone(), inputs: eff_inputs.clone(), ..prepared.clone() }
+            let paths = DirectLinkPaths {
+                rsp: exec_rsp, ver_path: exec_ver, link_out: exec_out,
+                cc_prog: attempt.program.clone(), caller_cwd: caller_cwd.clone(),
+            }
             let direct_command = toolchain.direct_command
             let direct: Option<(std.sys.Command, bool)> = if attempt.direct { direct_command(attempt, paths).clone() } else { .None }
             let (cmd, used_inline_objs) = match direct {
                 .Some((command, inlined)) => (command, inlined)
                 .None => (link_driver_command(toolchain, attempt, paths), false)
             }
-            try {
-                if !used_inline_objs {
+            if !used_inline_objs {
+                if moves {
+                    link_stage_response(linked, eff_inputs, scratch)?
+                } else {
                     link_stage_response(linked, inputs, scratch)?
                 }
-                run_link_command(cmd, target, plan.out_path)?
-                LinkRunOutcome.Ok
-            } catch {
-                std.os.Errno { code } => LinkRunOutcome.Io { code }
-                fault => LinkRunOutcome.Fault { fault }
             }
+            if moves {
+                let empty_cwd = link_create_empty_cwd()?
+                defer link_pinned_stage_cleanup(move empty_cwd)
+                let env = cc_scrubbed_env()
+                link_command_in_empty_cwd(mut cmd, empty_cwd.path, env.view_of(), caller_cwd)?
+                run_link_command(cmd, target, plan.out_path)?
+            } else {
+                run_link_command(cmd, target, plan.out_path)?
+            }
+            LinkRunOutcome.Ok
+        } catch {
+            std.os.Errno { code } => LinkRunOutcome.Io { code }
+            LinkRebaseError { detail } => LinkRunOutcome.Fault { fault: link_rebase_fault(plan.out_path, detail) }
+            fault => LinkRunOutcome.Fault { fault }
         }
         (outcome, active_thinlto_cache)
     }

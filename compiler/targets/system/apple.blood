@@ -19,17 +19,17 @@ pub const SYSTEM_MACOS: TargetSystem = TargetSystem {
     dso_local_data: true, small_memory: false,
     tls_by_accessor: true, initial_exec_tls: true, export_mark: .None, runs_test_batches: true,
     std_os: .MacOs, freestanding: false, apple_sdk: .Some(.MacOsx), macho_platform: 1, runs_on_mac: true,
-    ffi_section: .MacOs, links_reached_c_only: false, prunes_dead_branches: false,
+    link_os: .MacOs, links_reached_c_only: false, prunes_dead_branches: false,
 }
-pub const SYSTEM_IOS: TargetSystem = TargetSystem { os: .Ios, ffi_section: .None, apple_sdk: .Some(.IphoneOs), macho_platform: 2, runs_on_mac: false, ..SYSTEM_MACOS }
-pub const SYSTEM_IOS_SIMULATOR: TargetSystem = TargetSystem { os: .IosSimulator, ffi_section: .None, apple_sdk: .Some(.IphoneSimulator), macho_platform: 7, runs_on_mac: true, ..SYSTEM_MACOS }
-pub const SYSTEM_MAC_CATALYST: TargetSystem = TargetSystem { os: .MacCatalyst, ffi_section: .None, apple_sdk: .Some(.MacCatalyst), macho_platform: 6, runs_on_mac: true, ..SYSTEM_MACOS }
-pub const SYSTEM_TVOS: TargetSystem = TargetSystem { os: .Tvos, ffi_section: .None, apple_sdk: .Some(.AppleTvOs), macho_platform: 3, runs_on_mac: false, ..SYSTEM_MACOS }
-pub const SYSTEM_TVOS_SIMULATOR: TargetSystem = TargetSystem { os: .TvosSimulator, ffi_section: .None, apple_sdk: .Some(.AppleTvSimulator), macho_platform: 8, runs_on_mac: true, ..SYSTEM_MACOS }
-pub const SYSTEM_VISIONOS: TargetSystem = TargetSystem { os: .VisionOs, ffi_section: .None, apple_sdk: .Some(.Xros), macho_platform: 11, runs_on_mac: false, ..SYSTEM_MACOS }
-pub const SYSTEM_VISIONOS_SIMULATOR: TargetSystem = TargetSystem { os: .VisionOsSimulator, ffi_section: .None, apple_sdk: .Some(.XrSimulator), macho_platform: 12, runs_on_mac: true, ..SYSTEM_MACOS }
-pub const SYSTEM_WATCHOS: TargetSystem = TargetSystem { os: .WatchOs, ffi_section: .None, apple_sdk: .Some(.WatchOs), macho_platform: 4, runs_on_mac: false, ..SYSTEM_MACOS }
-pub const SYSTEM_WATCHOS_SIMULATOR: TargetSystem = TargetSystem { os: .WatchOsSimulator, ffi_section: .None, apple_sdk: .Some(.WatchSimulator), macho_platform: 9, runs_on_mac: true, ..SYSTEM_MACOS }
+pub const SYSTEM_IOS: TargetSystem = TargetSystem { os: .Ios, link_os: .Ios, apple_sdk: .Some(.IphoneOs), macho_platform: 2, runs_on_mac: false, ..SYSTEM_MACOS }
+pub const SYSTEM_IOS_SIMULATOR: TargetSystem = TargetSystem { os: .IosSimulator, link_os: .Ios, apple_sdk: .Some(.IphoneSimulator), macho_platform: 7, runs_on_mac: true, ..SYSTEM_MACOS }
+pub const SYSTEM_MAC_CATALYST: TargetSystem = TargetSystem { os: .MacCatalyst, link_os: .MacCatalyst, apple_sdk: .Some(.MacCatalyst), macho_platform: 6, runs_on_mac: true, ..SYSTEM_MACOS }
+pub const SYSTEM_TVOS: TargetSystem = TargetSystem { os: .Tvos, link_os: .Tvos, apple_sdk: .Some(.AppleTvOs), macho_platform: 3, runs_on_mac: false, ..SYSTEM_MACOS }
+pub const SYSTEM_TVOS_SIMULATOR: TargetSystem = TargetSystem { os: .TvosSimulator, link_os: .Tvos, apple_sdk: .Some(.AppleTvSimulator), macho_platform: 8, runs_on_mac: true, ..SYSTEM_MACOS }
+pub const SYSTEM_VISIONOS: TargetSystem = TargetSystem { os: .VisionOs, link_os: .VisionOs, apple_sdk: .Some(.Xros), macho_platform: 11, runs_on_mac: false, ..SYSTEM_MACOS }
+pub const SYSTEM_VISIONOS_SIMULATOR: TargetSystem = TargetSystem { os: .VisionOsSimulator, link_os: .VisionOs, apple_sdk: .Some(.XrSimulator), macho_platform: 12, runs_on_mac: true, ..SYSTEM_MACOS }
+pub const SYSTEM_WATCHOS: TargetSystem = TargetSystem { os: .WatchOs, link_os: .WatchOs, apple_sdk: .Some(.WatchOs), macho_platform: 4, runs_on_mac: false, ..SYSTEM_MACOS }
+pub const SYSTEM_WATCHOS_SIMULATOR: TargetSystem = TargetSystem { os: .WatchOsSimulator, link_os: .WatchOs, apple_sdk: .Some(.WatchSimulator), macho_platform: 9, runs_on_mac: true, ..SYSTEM_MACOS }
 
 priv const DECL_OS_SYNC_WAKE_ALL_LINE: str = base_c_decl_line("os_sync_wake_by_address_all", PtrWidth.B64)
 
@@ -41,17 +41,19 @@ priv fn apple_futex_wake_all(mut out: str) {
     out.push("  ret void\n}\n\n")
 }
 
-/// Darwin's own entry points (XNU/libSystem and Objective-C runtime). The emitter stubs each of
+/// Darwin's own symbols (XNU/libSystem and Objective-C runtime). The emitter stubs each of
 /// these on non-Darwin targets so a declaration reached only behind a Darwin target guard links.
 pub fn is_darwin_only(symbol: str) -> bool {
     symbol == "kqueue" || symbol == "kevent64" || symbol == "__getdirentries64" || symbol == "_NSGetExecutablePath" || symbol == "_NSGetEnviron" || symbol == "clock_gettime_nsec_np" || symbol == "mach_msg" || symbol == "pthread_main_np" || symbol == "issetugid"
-        || symbol == "objc_msgSend" || symbol == "objc_msgSendSuper2" || symbol == "objc_autoreleasePoolPush" || symbol == "objc_autoreleasePoolPop" || symbol == "objc_getClass" || symbol == "objc_retain" || symbol == "objc_release"
+        || is_objc_msg_send_symbol(symbol)
+        || symbol == "objc_autoreleasePoolPush" || symbol == "objc_autoreleasePoolPop" || symbol == "objc_getClass" || symbol == "objc_retain" || symbol == "objc_release"
         || symbol == "objc_allocateClassPair" || symbol == "objc_registerClassPair" || symbol == "objc_disposeClassPair" || symbol == "objc_getProtocol"
         || symbol == "sel_registerName" || symbol == "sel_getName"
         || symbol == "class_addMethod" || symbol == "class_addProtocol" || symbol == "class_getInstanceMethod" || symbol == "class_getClassMethod" || symbol == "class_conformsToProtocol" || symbol == "class_respondsToSelector" || symbol == "class_getName" || symbol == "class_copyProtocolList"
         || symbol == "class_addIvar" || symbol == "class_getInstanceVariable" || symbol == "class_getInstanceSize" || symbol == "object_getClass" || symbol == "ivar_getOffset"
         || symbol == "protocol_copyMethodDescriptionList" || symbol == "protocol_getName"
         || symbol == "_Block_copy" || symbol == "_Block_release"
+        || symbol == "_NSConcreteStackBlock"
         || symbol == "objc_exception_throw" || is_objc_try_symbol(symbol)
 }
 

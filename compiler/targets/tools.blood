@@ -36,6 +36,8 @@ pub struct CpuTools {
     pub splits_functions: bool
     /// Whether a shared library for the CPU can use TLS descriptors with musl.
     pub musl_tls_descriptors: bool
+    /// Whether LLVM writes the CPU's stack probes inline only since version 18.
+    pub inline_probes_need_llvm18: bool
 }
 
 /// The tools of a CPU that no computer running Blood has.
@@ -44,6 +46,7 @@ pub fn embedded_cpu_tools(move name: str, move llvm_backend: str, llvm_backend_b
         name, llvm_backend, llvm_backend_bit, host: .None, elf_machine: .None, macho_cpu: .None, pe_machine: .None,
         windows_build_tools: .None, is_other_elf: never_other_elf, mca_cpu: generic_mca_cpu, hash_comments: true,
         rosetta: false, ms_asm_blocks: false, splits_functions: false, musl_tls_descriptors: false,
+        inline_probes_need_llvm18: false,
     }
 }
 

@@ -3,5 +3,5 @@ namespace compiler;
 
 pub const SYSTEM_ANDROID: TargetSystem = TargetSystem {
     os: .Android, env: .Android, nonlazy_c_calls: false, nfds_bits: 32,
-    ffi_section: .None, ..SYSTEM_LINUX_GNU
+    link_os: .Android, ..SYSTEM_LINUX_GNU
 }

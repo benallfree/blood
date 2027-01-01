@@ -33,3 +33,8 @@ priv fn write_x64_bit_permute(mut out: str, fe: FnEmitter, op: BirBinOp, bits: u
     out.push("  ${d} = call i${bits} @llvm.x86.bmi.${x64_bit_permute_name(op)}.${bits}(i${bits} ${x}, i${bits} ${mask})")
     push_inst_end(mut out, fe)
 }
+
+/// Every x86-64 CPU has `adc` and `sbb`.
+pub fn x64_carry_intrinsic(op: BirCarryOp) -> Option<str> {
+    .Some(match op { .Add => "@llvm.x86.addcarry", .Sub => "@llvm.x86.subborrow" })
+}

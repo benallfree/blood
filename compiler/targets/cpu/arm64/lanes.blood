@@ -7,6 +7,9 @@ pub fn arm64_lane_op(cpu: CpuBuild, shape: LaneShape) -> Option<LaneCode> {
         .Swizzle => if neon && shape.width >= 16 { .Some(LaneCode { declare: declare_arm64_table, write: write_arm64_swizzle }) } else { .None }
         .UDot | .SDot => if arm64_has_dotprod(cpu.attrs) { .Some(LaneCode { declare: declare_arm64_dot, write: write_arm64_dot }) } else { .None }
         .Compress => if neon && shape.scalar is .U8 { .Some(LaneCode { declare: declare_arm64_compress, write: write_arm64_compress }) } else { .None }
+        .MulQ15 | .WrappingMulQ15 | .MulQ15Add | .MulQ15Sub => if neon && arm64_q15(cpu, shape).is_some() {
+            .Some(LaneCode { declare: declare_arm64_q15, write: write_arm64_q15 })
+        } else { .None }
         .Fma => if shape.scalar is .F16 && arm64_has_f16_fma(cpu.attrs) { .Some(native_fma()) } else { .None }
         .Movemask => if neon && (shape.width == 16 || shape.width == 32 || shape.width == 64) { .Some(LaneCode { declare: declare_neon_mask, write: write_neon_mask }) } else { .None }
         _ => .None
@@ -41,10 +44,42 @@ priv fn write_arm64_dot(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, d: u32,
     "%ldot_r_$n"
 }
 
+/// The Q0.15 instruction for `shape` and the lanes it works on. Only some CPUs have the ones that also
+/// add or subtract.
+priv fn arm64_q15(cpu: CpuBuild, shape: LaneShape) -> Option<(str, u64)> {
+    if !(shape.scalar is .I16) || !(shape.width == 8 || shape.width == 16) { return .None }
+    match shape.kind {
+        .MulQ15 | .WrappingMulQ15 => .Some(("llvm.aarch64.neon.sqrdmulh.v8i16", 8))
+        .MulQ15Add if arm64_has_rdm(cpu.attrs) => .Some(("llvm.aarch64.neon.sqrdmlah.v8i16", 8))
+        .MulQ15Sub if arm64_has_rdm(cpu.attrs) => .Some(("llvm.aarch64.neon.sqrdmlsh.v8i16", 8))
+        _ => .None
+    }
+}
+
+priv fn declare_arm64_q15(cpu: CpuBuild, shape: LaneShape, mut set: Vec<EmitRow>) {
+    if arm64_q15(cpu, shape) is .Some(intr) { declare_lane_q15(mut set, shape.kind, intr) }
+}
+
+priv fn write_arm64_q15(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, d: u32, n: u64, v: [str]) -> str {
+    let shape = LaneShape { kind: ctx.kind, scalar: ctx.parts.scalar, width: ctx.w }
+    let .Some(intr) = arm64_q15(ctx.c.cpu(), shape) else { return "" }
+    let r = emit_lane_q15_intr(mut out, mut fe, ctx, n, v, intr)
+    if ctx.kind is .WrappingMulQ15 { emit_lane_q15_wrap_fix(mut out, mut fe, ctx, n, v[0], v[1], r) } else { r }
+}
+
+/// LLVM's AArch64 backend before 23.1.1 passes an `SDNode*` instead of an `SDValue` to
+/// `vectorToScalarBitmask` (llvm/llvm-project#218717, fixing #218668), so it reads result 0
+/// (the arithmetic value) instead of result 1 (the overflow mask) whenever a
+/// `bitcast <W x i1>` reaches `replaceBoolVectorBitcast`. That miscompiles `v32i8`/`v64i8`
+/// directly at `-O1+` and also hits legal 64/128-bit vectors (`v8i8`..`v2i64`) when
+/// `SimplifyCFG`/`DAGCombiner` merges the check with a sibling `iW != 0` branch.
+/// Remove once the minimum supported Clang is >= 23.1.1.
+pub fn arm64_checked_lanes(cpu: CpuBuild, op: BirBinOp, lane: BirScalar, width: u32) -> LaneCheckedArith { .WideLaneReduce }
+
 priv fn declare_arm64_compress(cpu: CpuBuild, shape: LaneShape, mut set: Vec<EmitRow>) { declare_compress_by_table(mut set, ARM64_TABLE) }
 
 priv fn write_arm64_compress(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, d: u32, n: u64, v: [str]) -> str {
-    compress_by_table(mut out, mut fe, ctx, d, n, v, ARM64_TABLE)
+    compress_by_table(mut out, mut fe, ctx, d, n, v, ARM64_TABLE, compress_mask_by_bitcast)
 }
 
 /// The bit each byte of a compare's mask contributes: lane `i` moves to bit `i % 8` of its byte,

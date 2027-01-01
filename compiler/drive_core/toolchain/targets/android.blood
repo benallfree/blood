@@ -5,9 +5,10 @@ pub fn android_toolchain() -> Toolchain {
     Toolchain {
         find_compiler: .Some(android_find_compiler), missing_sdk: android_missing_sdk, sdk_flags: android_sdk_flags,
         failure_hint: .Some(android_failure_hint), sdk_lld: .Some(android_sdk_lld),
+        sdk_lld_hint: .Some("Android requires a sibling `ld.lld` beside the NDK / `BLOOD_CC` `clang`"),
         platform_args: android_platform_args, kind_args: android_kind_args,
         library_entry_points: android_library_entry_points,
-        prepare: android_prepare, driver_args: android_driver_args,
+        prepare: android_prepare, driver_args: android_driver_args, archive: .Some(elf_archive_writer()),
         ..elf_toolchain()
     }
 }
@@ -63,11 +64,14 @@ priv fn android_failure_hint(cc_prog: str, os: std.os.Os, target: Target, failur
             .Some("hint: `$cc_prog` was not found while building for Android (`${target.triple()}`). Install the Android NDK (API 28+) and set `ANDROID_NDK_HOME` or `ANDROID_HOME`, or point `BLOOD_CC` at the NDK `clang`.")
         }
         .Exit { stderr, clang_major, resolved_cc, cc_is_apple, .. } => {
-            if clang_major is .Some(major) && major < MIN_CLANG_MAJOR {
-                return .Some("hint: found Clang $major (`$cc_prog`), but Blood requires Clang $MIN_CLANG_MAJOR+. Install a current Android NDK (API 28+) and set `ANDROID_NDK_HOME` or `ANDROID_HOME`, or set `BLOOD_CC=/path/to/ndk/clang`.")
+            let ndk_min = min_clang_major_for(target)
+            let ndk_how = "Install a current Android NDK (API 28+) and set `ANDROID_NDK_HOME`"
+            let ndk_tail = "or `ANDROID_HOME`, or set `BLOOD_CC=/path/to/ndk/clang`."
+            if clang_major is .Some(major) && major < ndk_min {
+                return .Some("hint: found Clang $major (`$cc_prog`), but Blood requires Clang $ndk_min+. $ndk_how $ndk_tail")
             }
             if stderr_is_old_clang_ir(stderr) {
-                return .Some("hint: `$cc_prog` rejected modern LLVM IR while building for Android (`${target.triple()}`), which requires Clang $MIN_CLANG_MAJOR+. Install a current Android NDK (API 28+) and set `ANDROID_NDK_HOME` or `ANDROID_HOME`, or set `BLOOD_CC=/path/to/ndk/clang`.")
+                return .Some("hint: `$cc_prog` rejected modern LLVM IR while building for Android (`${target.triple()}`), which requires Clang $ndk_min+. $ndk_how $ndk_tail")
             }
             if stderr_is_missing_android_ndk(stderr) {
                 return .Some("hint: building for Android (`${target.triple()}`) requires the Android NDK (API 28+ Clang and `ld.lld`). Install the Android NDK and set `ANDROID_NDK_HOME` or `ANDROID_HOME`, or point `BLOOD_CC` at the NDK `clang`.")

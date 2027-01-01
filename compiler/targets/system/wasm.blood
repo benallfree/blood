@@ -12,7 +12,7 @@ pub const SYSTEM_WASM_FREESTANDING: TargetSystem = TargetSystem {
     dso_local_data: false, small_memory: false,
     tls_by_accessor: false, initial_exec_tls: false, export_mark: .WasmName, runs_test_batches: false,
     std_os: .Wasm, freestanding: true, apple_sdk: .None, macho_platform: 0, runs_on_mac: false,
-    ffi_section: .None, links_reached_c_only: true, prunes_dead_branches: true,
+    link_os: .Wasm, links_reached_c_only: true, prunes_dead_branches: true,
 }
 pub const SYSTEM_WASI: TargetSystem = TargetSystem {
     os: .Wasi, blame_section: .DotBloodBlame, starts_at_start: true, freestanding: false, compact_traps: false, ..SYSTEM_WASM_FREESTANDING

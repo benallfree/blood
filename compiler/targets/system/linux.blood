@@ -18,7 +18,7 @@ pub const SYSTEM_LINUX_GNU: TargetSystem = TargetSystem {
     dso_local_data: true, small_memory: false,
     tls_by_accessor: false, initial_exec_tls: true, export_mark: .None, runs_test_batches: true,
     std_os: .Linux, freestanding: false, apple_sdk: .None, macho_platform: 0, runs_on_mac: false,
-    ffi_section: .Linux, links_reached_c_only: false, prunes_dead_branches: false,
+    link_os: .Linux, links_reached_c_only: false, prunes_dead_branches: false,
 }
 pub const SYSTEM_LINUX_MUSL: TargetSystem = TargetSystem { env: .Musl, ..SYSTEM_LINUX_GNU }
 

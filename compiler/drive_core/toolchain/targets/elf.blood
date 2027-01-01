@@ -11,6 +11,7 @@ pub fn elf_toolchain() -> Toolchain {
             cpu: driver_lto_cpu, features: driver_lto_features, shared_cache: true,
             ..no_lto_linker()
         },
+        symbol_order: .Some(SymbolOrder { reads: elf_reads_symbol_order, args: elf_symbol_order_args }),
         split_cold_args: elf_split_cold_args, shared_sanitizer: true, keeps_relocations: true,
         prepare: elf_prepare, script: elf_script,
         pic_flag: true, hides_c_symbols: true, line_tables: true, profiles_asm: true,
@@ -30,6 +31,14 @@ priv fn driver_lto_features(features: str) -> Vec<str> { ["-Xlinker", "-mllvm", 
 priv fn elf_lto_cache_dir(dir: str) -> Vec<str> { ["-Xlinker", "--thinlto-cache-dir=$dir"] }
 priv fn elf_lto_cache_policy(policy: str) -> Vec<str> { ["-Xlinker", "--thinlto-cache-policy=$policy"] }
 priv fn elf_lto_jobs(jobs: u64) -> Vec<str> { ["-Xlinker", "--thinlto-jobs=$jobs"] }
+
+/// GNU `ld` and mold don't take the file.
+priv fn elf_reads_symbol_order(lld: LinkLld, ld_flags: Vec<str>) -> bool {
+    !(lld is .Absent) && !(ld_flags_linker_non_lld(ld_flags) is .Some(true))
+}
+priv fn elf_symbol_order_args(path: str) -> Vec<str> {
+    ["-Xlinker", "--symbol-ordering-file=$path", "-Xlinker", "--no-warn-symbol-ordering"]
+}
 
 /// See [[link_pgo_layout_args_for]] for why these are the only layout flags.
 priv fn elf_split_cold_args(arch: compiler.TargetArch) -> Vec<str> {
@@ -214,4 +223,33 @@ pub fn elf_direct_command(link: PreparedLink, paths: DirectLinkPaths) -> Option<
             .None => .None
         }
     }
+}
+
+/// Static libraries, which `llvm-ar` or GNU `ar` writes.
+pub fn elf_archive_writer() -> ArchiveWriter {
+    ArchiveWriter {
+        limit: elf_archive_limit, refuse: elf_archive_refuse, write: elf_archive_write,
+        objects_command: elf_archive_objects_command,
+    }
+}
+
+priv fn elf_archive_limit(target: Target) -> Option<str> { .None }
+priv fn elf_archive_refuse(plan: LinkPlan) -> Option<str> { .None }
+
+priv fn elf_archive_write(plan: LinkPlan, inputs: LinkInputs, bundled: Vec<str>, cc_path: str, scratch: LinkScratch, started_ns: u64) -> Result<LinkReceipt, LinkStop> {
+    provide { std.os.Libc } {
+        try { .Ok(link_elf_static_archive(plan, inputs, bundled.view_of(), cc_path, scratch, started_ns)?) } catch {
+            std.os.Errno { code } => .Err(.Io { code })
+            fault => .Err(.Fault { fault })
+        }
+    }
+}
+
+priv fn elf_archive_objects_command(cc_path: str, rsp: str, out: str) -> std.sys.Command {
+    let ar = provide { std.os.Libc } {
+        find_host_tool_for_cc("llvm-ar", .Llvm, cc_path) ?? (find_host_tool("ar", .Plain) ?? "ar")
+    }
+    let cmd = std.sys.command(ar)
+    for a in ["rcsD", out.clone(), "@$rsp"] { std.sys.arg(mut cmd, a) }
+    cmd
 }

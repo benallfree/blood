@@ -206,6 +206,17 @@ pub struct LaneCode {
     pub write: fn(mut str, mut FnEmitter, LaneOpCtx, u32, u64, [str]) -> str
 }
 
+/// How a checked vector `add`, `sub` or `mul` finds an overflow.
+@derive(Copy)
+pub enum LaneCheckedArith {
+    /// With the flags of `@llvm.*.with.overflow`.
+    Intrinsic,
+    /// By combining whole lanes, without a vector of flags.
+    WideLaneReduce,
+    /// By combining groups of `chunk` lanes, then the flags of one group.
+    WideMaskReduce { chunk: u32 },
+}
+
 /// `f32` lanes to round toward zero into 32-bit integers.
 @derive(Copy)
 pub struct FloatLanes {
@@ -295,10 +306,16 @@ pub struct CpuHooks {
     pub ghash: fn(CpuBuild) -> Option<GhashRoutine>
     pub clmul: fn(CpuBuild) -> Option<ClmulInstructions>
     pub lane_op: fn(CpuBuild, LaneShape) -> Option<LaneCode>
+    /// How a checked vector `add`, `sub` or `mul` finds an overflow. Gets the lane type and the number
+    /// of lanes.
+    pub checked_lanes: fn(CpuBuild, BirBinOp, BirScalar, u32) -> LaneCheckedArith
     /// Gets the number of lanes.
     pub f32_to_int: fn(CpuBuild, u32) -> Option<FloatToIntCode>
     pub crc32c: fn(CpuBuild) -> Option<Crc32cInstruction>
     pub bit_permute: fn(CpuBuild) -> Option<BitPermuteInstructions>
+    /// LLVM's intrinsic for adding or subtracting with a carry, without the width that ends its name.
+    /// It takes an `i8` carry and two numbers, and returns an `i8` carry and a number.
+    pub carry_intrinsic: fn(BirCarryOp) -> Option<str>
     pub features: CpuFeatureHooks
     pub flags: CpuFlagHooks
 }
@@ -398,8 +415,10 @@ pub fn software_cpu_hooks() -> CpuHooks {
     CpuHooks {
         spin_hint: no_spin_hint, sha1: no_routine, sha256: no_routine, sha512: no_routine,
         crc32: no_routine, aes_ctr: no_routine, ghash: no_ghash_routine, clmul: no_clmul_instructions,
-        lane_op: no_lane_code, f32_to_int: no_float_to_int_code, crc32c: no_crc32c_instruction,
-        bit_permute: no_bit_permute_instructions, features: no_cpu_features(), flags: plain_cpu_flags(),
+        lane_op: no_lane_code, checked_lanes: checked_lanes_by_intrinsic,
+        f32_to_int: no_float_to_int_code, crc32c: no_crc32c_instruction,
+        bit_permute: no_bit_permute_instructions, carry_intrinsic: no_carry_intrinsic,
+        features: no_cpu_features(), flags: plain_cpu_flags(),
     }
 }
 
@@ -414,6 +433,9 @@ pub fn no_float_to_int_code(cpu: CpuBuild, lanes: u32) -> Option<FloatToIntCode>
 priv fn no_crc32c_instruction(cpu: CpuBuild) -> Option<Crc32cInstruction> { .None }
 
 pub fn no_bit_permute_instructions(cpu: CpuBuild) -> Option<BitPermuteInstructions> { .None }
+
+/// LLVM picks good code for two overflow checks.
+pub fn no_carry_intrinsic(op: BirCarryOp) -> Option<str> { .None }
 
 /// For a CPU that programs can't ask about its features.
 pub fn no_cpu_features() -> CpuFeatureHooks {
@@ -474,6 +496,15 @@ pub fn function_features(cpu: CpuBuild, requested: u16) -> u16 {
     let with_implied = target_hooks(cpu.target).cpu.features.with_implied
     let all = with_implied(requested)
     if (all & askable_features(cpu)) == all { all } else { 0 }
+}
+
+/// The overflow flags of `@llvm.*.with.overflow` are right on this CPU.
+pub fn checked_lanes_by_intrinsic(cpu: CpuBuild, op: BirBinOp, lane: BirScalar, width: u32) -> LaneCheckedArith { .Intrinsic }
+
+/// How `cpu` finds an overflow in a checked vector `op`.
+pub fn compiler.target_checked_lanes(cpu: CpuBuild, op: BirBinOp, lane: BirScalar, width: u32) -> LaneCheckedArith {
+    let checked_lanes = target_hooks(cpu.target).cpu.checked_lanes
+    checked_lanes(cpu, op, lane, width)
 }
 
 priv fn no_lane_code(cpu: CpuBuild, shape: LaneShape) -> Option<LaneCode> { .None }

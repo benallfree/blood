@@ -398,6 +398,7 @@ test "proves native inputs with zero double probes, optional= libs, ld_flags -lf
         } catch {
             blood.drive_core.IoFailed { .. } => true
             NotFound { .. } => true
+            NativeExternalRefusal { .. } => false
         }
         assert strict_failed
         lpt_write(log_path.clone(), "")?
@@ -2018,86 +2019,86 @@ priv fn lpt_expect_mem_finish(mut m: std.bytes.Bytes, eff_spec: NativeLinkSpec) 
     blood.digest(NATIVE_INPUTS_DOMAIN, m.view_of())
 }
 
-test "lp_classify_ld_flag gates platforms, argument arity, and fails closed" {
+test "link_classify_ld_flag gates platforms, argument arity, and fails closed" {
     // 2-token flags consume 2 and reject missing trailing arguments.
-    assert lp_classify_ld_flag("-L", .Some("/a"), .Elf) == .Some(.LibDir(.Next))
-    assert lp_ld_tok_step(.LibDir(.Next)) == 2u64
-    assert lp_classify_ld_flag("-L", .None, .Elf) is .None
-    assert lp_classify_ld_flag("-L/a", .None, .Elf) == .Some(.LibDir(.Inline(2u64)))
-    assert lp_ld_tok_step(.LibDir(.Inline(2u64))) == 1u64
+    assert blood.drive_core.link_classify_ld_flag("-L", .Some("/a"), .Elf) == .Some(.LibDir(.Next))
+    assert blood.drive_core.link_ld_tok_step(.LibDir(.Next)) == 2u64
+    assert blood.drive_core.link_classify_ld_flag("-L", .None, .Elf) is .None
+    assert blood.drive_core.link_classify_ld_flag("-L/a", .None, .Elf) == .Some(.LibDir(.Inline(2u64)))
+    assert blood.drive_core.link_ld_tok_step(.LibDir(.Inline(2u64))) == 1u64
 
-    assert lp_classify_ld_flag("-F", .Some("/f"), .AppleLd) == .Some(.FrameworkDir(.Next))
-    assert lp_classify_ld_flag("-F", .None, .AppleLd) is .None
-    assert lp_classify_ld_flag("-F/f", .None, .AppleLd) == .Some(.FrameworkDir(.Inline(2u64)))
-    assert lp_classify_ld_flag("-F", .Some("/f"), .Elf) is .None
-    assert lp_classify_ld_flag("-F", .Some("/f"), .WasmLd) is .None
-    assert lp_classify_ld_flag("-F", .Some("/f"), .LldLink) is .None
-    assert lp_classify_ld_flag("-F/f", .None, .Elf) is .None
-    assert lp_classify_ld_flag("-F/f", .None, .WasmLd) is .None
-    assert lp_classify_ld_flag("-F/f", .None, .LldLink) is .None
+    assert blood.drive_core.link_classify_ld_flag("-F", .Some("/f"), .AppleLd) == .Some(.FrameworkDir(.Next))
+    assert blood.drive_core.link_classify_ld_flag("-F", .None, .AppleLd) is .None
+    assert blood.drive_core.link_classify_ld_flag("-F/f", .None, .AppleLd) == .Some(.FrameworkDir(.Inline(2u64)))
+    assert blood.drive_core.link_classify_ld_flag("-F", .Some("/f"), .Elf) is .None
+    assert blood.drive_core.link_classify_ld_flag("-F", .Some("/f"), .WasmLd) is .None
+    assert blood.drive_core.link_classify_ld_flag("-F", .Some("/f"), .LldLink) is .None
+    assert blood.drive_core.link_classify_ld_flag("-F/f", .None, .Elf) is .None
+    assert blood.drive_core.link_classify_ld_flag("-F/f", .None, .WasmLd) is .None
+    assert blood.drive_core.link_classify_ld_flag("-F/f", .None, .LldLink) is .None
 
-    assert lp_classify_ld_flag("-l", .Some("z"), .Elf) == .Some(.Lib(.Next))
-    assert lp_classify_ld_flag("-l", .None, .Elf) is .None
-    assert lp_classify_ld_flag("-lz", .None, .Elf) == .Some(.Lib(.Inline(2u64)))
+    assert blood.drive_core.link_classify_ld_flag("-l", .Some("z"), .Elf) == .Some(.Lib(.Next))
+    assert blood.drive_core.link_classify_ld_flag("-l", .None, .Elf) is .None
+    assert blood.drive_core.link_classify_ld_flag("-lz", .None, .Elf) == .Some(.Lib(.Inline(2u64)))
     for bad_lib in ["", "to_library", "oad_hidden", "azy_library", "d_classic", "ibrary-path=/x", ":libfoo.a", "optional=z", "@rsp", "-z", "a/b", "a=b"] {
-        assert lp_classify_ld_flag("-l", .Some(bad_lib.clone()), .Elf) is .None
-        assert lp_classify_ld_flag("-l$bad_lib", .None, .Elf) is .None
+        assert blood.drive_core.link_classify_ld_flag("-l", .Some(bad_lib.clone()), .Elf) is .None
+        assert blood.drive_core.link_classify_ld_flag("-l$bad_lib", .None, .Elf) is .None
     }
 
-    assert lp_classify_ld_flag("-isysroot", .Some("/sdk"), .AppleLd) == .Some(.Sysroot(.Next))
-    assert lp_classify_ld_flag("-isysroot", .None, .AppleLd) is .None
-    assert lp_classify_ld_flag("-isysroot/sdk", .None, .AppleLd) == .Some(.Sysroot(.Inline(9u64)))
-    assert lp_classify_ld_flag("-syslibroot", .Some("/sr"), .AppleLd) == .Some(.Sysroot(.Next))
-    assert lp_classify_ld_flag("-syslibroot", .None, .AppleLd) is .None
-    assert lp_classify_ld_flag("-syslibroot/sr", .None, .AppleLd) is .None
-    assert lp_classify_ld_flag("-isysroot", .Some("/sdk"), .Elf) is .None
-    assert lp_classify_ld_flag("-isysroot", .Some("/sdk"), .WasmLd) is .None
-    assert lp_classify_ld_flag("-isysroot", .Some("/sdk"), .LldLink) is .None
-    assert lp_classify_ld_flag("-isysroot/sdk", .None, .Elf) is .None
-    assert lp_classify_ld_flag("-isysroot/sdk", .None, .WasmLd) is .None
-    assert lp_classify_ld_flag("-isysroot/sdk", .None, .LldLink) is .None
-    assert lp_classify_ld_flag("-syslibroot", .Some("/sr"), .Elf) is .None
-    assert lp_classify_ld_flag("-syslibroot", .Some("/sr"), .WasmLd) is .None
-    assert lp_classify_ld_flag("-syslibroot", .Some("/sr"), .LldLink) is .None
+    assert blood.drive_core.link_classify_ld_flag("-isysroot", .Some("/sdk"), .AppleLd) == .Some(.Sysroot(.Next))
+    assert blood.drive_core.link_classify_ld_flag("-isysroot", .None, .AppleLd) is .None
+    assert blood.drive_core.link_classify_ld_flag("-isysroot/sdk", .None, .AppleLd) == .Some(.Sysroot(.Inline(9u64)))
+    assert blood.drive_core.link_classify_ld_flag("-syslibroot", .Some("/sr"), .AppleLd) == .Some(.Sysroot(.Next))
+    assert blood.drive_core.link_classify_ld_flag("-syslibroot", .None, .AppleLd) is .None
+    assert blood.drive_core.link_classify_ld_flag("-syslibroot/sr", .None, .AppleLd) is .None
+    assert blood.drive_core.link_classify_ld_flag("-isysroot", .Some("/sdk"), .Elf) is .None
+    assert blood.drive_core.link_classify_ld_flag("-isysroot", .Some("/sdk"), .WasmLd) is .None
+    assert blood.drive_core.link_classify_ld_flag("-isysroot", .Some("/sdk"), .LldLink) is .None
+    assert blood.drive_core.link_classify_ld_flag("-isysroot/sdk", .None, .Elf) is .None
+    assert blood.drive_core.link_classify_ld_flag("-isysroot/sdk", .None, .WasmLd) is .None
+    assert blood.drive_core.link_classify_ld_flag("-isysroot/sdk", .None, .LldLink) is .None
+    assert blood.drive_core.link_classify_ld_flag("-syslibroot", .Some("/sr"), .Elf) is .None
+    assert blood.drive_core.link_classify_ld_flag("-syslibroot", .Some("/sr"), .WasmLd) is .None
+    assert blood.drive_core.link_classify_ld_flag("-syslibroot", .Some("/sr"), .LldLink) is .None
 
     // `-framework` / `-weak_framework` require Apple and a following token.
-    assert lp_classify_ld_flag("-framework", .Some("Metal"), .AppleLd) == .Some(.Framework)
-    assert lp_classify_ld_flag("-weak_framework", .Some("Metal"), .AppleLd) == .Some(.Framework)
-    assert lp_ld_tok_step(.Framework) == 2u64
-    assert lp_classify_ld_flag("-framework", .None, .AppleLd) is .None
-    assert lp_classify_ld_flag("-framework", .Some("Metal"), .Elf) is .None
-    assert lp_classify_ld_flag("-weak_framework", .Some("Metal"), .WasmLd) is .None
-    assert lp_classify_ld_flag("-framework", .Some("Metal"), .LldLink) is .None
+    assert blood.drive_core.link_classify_ld_flag("-framework", .Some("Metal"), .AppleLd) == .Some(.Framework)
+    assert blood.drive_core.link_classify_ld_flag("-weak_framework", .Some("Metal"), .AppleLd) == .Some(.Framework)
+    assert blood.drive_core.link_ld_tok_step(.Framework) == 2u64
+    assert blood.drive_core.link_classify_ld_flag("-framework", .None, .AppleLd) is .None
+    assert blood.drive_core.link_classify_ld_flag("-framework", .Some("Metal"), .Elf) is .None
+    assert blood.drive_core.link_classify_ld_flag("-weak_framework", .Some("Metal"), .WasmLd) is .None
+    assert blood.drive_core.link_classify_ld_flag("-framework", .Some("Metal"), .LldLink) is .None
 
     // Windows `/libpath:` / `-libpath:` (empty rejects) and leading-`/` rejection.
-    assert lp_classify_ld_flag("/LIBPATH:/w", .None, .LldLink) == .Some(.LibDir(.Inline(9u64)))
-    assert lp_classify_ld_flag("/libpath:/w", .None, .LldLink) == .Some(.LibDir(.Inline(9u64)))
-    assert lp_classify_ld_flag("-libpath:/w", .None, .LldLink) == .Some(.LibDir(.Inline(9u64)))
-    assert lp_classify_ld_flag("/LIBPATH:", .None, .LldLink) is .None
-    assert lp_classify_ld_flag("-libpath:", .None, .LldLink) is .None
-    assert lp_classify_ld_flag("/abs.obj", .None, .LldLink) is .None
-    assert lp_classify_ld_flag("/abs.obj", .None, .Elf) == .Some(.InputFile)
-    assert lp_classify_ld_flag("rel.obj", .None, .LldLink) == .Some(.InputFile)
-    assert lp_classify_ld_flag("/libpath:/w", .None, .Elf) == .Some(.InputFile)
-    assert lp_classify_ld_flag("-libpath:/w", .None, .Elf) is .None
+    assert blood.drive_core.link_classify_ld_flag("/LIBPATH:/w", .None, .LldLink) == .Some(.LibDir(.Inline(9u64)))
+    assert blood.drive_core.link_classify_ld_flag("/libpath:/w", .None, .LldLink) == .Some(.LibDir(.Inline(9u64)))
+    assert blood.drive_core.link_classify_ld_flag("-libpath:/w", .None, .LldLink) == .Some(.LibDir(.Inline(9u64)))
+    assert blood.drive_core.link_classify_ld_flag("/LIBPATH:", .None, .LldLink) is .None
+    assert blood.drive_core.link_classify_ld_flag("-libpath:", .None, .LldLink) is .None
+    assert blood.drive_core.link_classify_ld_flag("/abs.obj", .None, .LldLink) is .None
+    assert blood.drive_core.link_classify_ld_flag("/abs.obj", .None, .Elf) == .Some(.InputFile)
+    assert blood.drive_core.link_classify_ld_flag("rel.obj", .None, .LldLink) == .Some(.InputFile)
+    assert blood.drive_core.link_classify_ld_flag("/libpath:/w", .None, .Elf) == .Some(.InputFile)
+    assert blood.drive_core.link_classify_ld_flag("-libpath:/w", .None, .Elf) is .None
 
     // Wasm `-z stack-size=<n>` and Wasm-only pure flags.
-    assert lp_classify_ld_flag("-z", .Some("stack-size=65536"), .WasmLd) == .Some(.WasmStackSize)
-    assert lp_ld_tok_step(.WasmStackSize) == 2u64
-    assert lp_classify_ld_flag("-z", .Some("stack-size=65536"), .Elf) is .None
-    assert lp_classify_ld_flag("-z", .Some("relro"), .WasmLd) is .None
-    assert lp_classify_ld_flag("-z", .None, .WasmLd) is .None
-    assert lp_classify_ld_flag("--export-all", .None, .WasmLd) == .Some(.Pure)
-    assert lp_classify_ld_flag("--export=run", .None, .WasmLd) == .Some(.Pure)
-    assert lp_classify_ld_flag("--export-all", .None, .Elf) is .None
+    assert blood.drive_core.link_classify_ld_flag("-z", .Some("stack-size=65536"), .WasmLd) == .Some(.WasmStackSize)
+    assert blood.drive_core.link_ld_tok_step(.WasmStackSize) == 2u64
+    assert blood.drive_core.link_classify_ld_flag("-z", .Some("stack-size=65536"), .Elf) is .None
+    assert blood.drive_core.link_classify_ld_flag("-z", .Some("relro"), .WasmLd) is .None
+    assert blood.drive_core.link_classify_ld_flag("-z", .None, .WasmLd) is .None
+    assert blood.drive_core.link_classify_ld_flag("--export-all", .None, .WasmLd) == .Some(.Pure)
+    assert blood.drive_core.link_classify_ld_flag("--export=run", .None, .WasmLd) == .Some(.Pure)
+    assert blood.drive_core.link_classify_ld_flag("--export-all", .None, .Elf) is .None
 
     // Safe pure flags, response files, and unknown flags.
-    assert lp_classify_ld_flag("-pthread", .None, .Elf) == .Some(.Pure)
-    assert lp_classify_ld_flag("-Wl,-rpath,@loader_path/../lib", .None, .AppleLd) == .Some(.Pure)
+    assert blood.drive_core.link_classify_ld_flag("-pthread", .None, .Elf) == .Some(.Pure)
+    assert blood.drive_core.link_classify_ld_flag("-Wl,-rpath,@loader_path/../lib", .None, .AppleLd) == .Some(.Pure)
     let lp_at = "-Wl,-rpath,@loader_path/../lib"
-    assert lp_classify_ld_flag(lp_at, .None, .Elf) is .None
-    assert lp_classify_ld_flag("-Wl,-rpath,@rpath", .None, .Elf) is .None
-    assert lp_classify_ld_flag("-Wl,-rpath,@executable_path", .None, .Elf) is .None
+    assert blood.drive_core.link_classify_ld_flag(lp_at, .None, .Elf) is .None
+    assert blood.drive_core.link_classify_ld_flag("-Wl,-rpath,@rpath", .None, .Elf) is .None
+    assert blood.drive_core.link_classify_ld_flag("-Wl,-rpath,@executable_path", .None, .Elf) is .None
     for bad_rpath in [
         "-Wl,-rpath",
         "-Wl,-rpath,",
@@ -2113,23 +2114,23 @@ test "lp_classify_ld_flag gates platforms, argument arity, and fails closed" {
         "-Wl,-rpath,@rpath:sub",
         "-Wl,-rpath,/usr/lib,--whole-archive",
     ] {
-        assert lp_classify_ld_flag(bad_rpath, .None, .Elf) is .None
-        assert lp_classify_ld_flag(bad_rpath, .None, .AppleLd) is .None
+        assert blood.drive_core.link_classify_ld_flag(bad_rpath, .None, .Elf) is .None
+        assert blood.drive_core.link_classify_ld_flag(bad_rpath, .None, .AppleLd) is .None
     }
     for origin_rpath in [r"-Wl,-rpath,$ORIGIN", r"-Wl,-rpath,$ORIGIN/../lib"] {
-        assert lp_classify_ld_flag(origin_rpath, .None, .Elf) == .Some(.Pure)
-        assert lp_classify_ld_flag(origin_rpath, .None, .AppleLd) is .None
+        assert blood.drive_core.link_classify_ld_flag(origin_rpath, .None, .Elf) == .Some(.Pure)
+        assert blood.drive_core.link_classify_ld_flag(origin_rpath, .None, .AppleLd) is .None
     }
-    assert lp_classify_ld_flag("-Wl,-rpath,/a:/b", .None, .Elf) == .Some(.Pure)
-    assert lp_classify_ld_flag("-Wl,-rpath,/a:/b", .None, .AppleLd) == .Some(.Pure)
-    assert lp_classify_ld_flag("-Wl,-rpath=/usr/lib", .None, .Elf) is .None
-    assert lp_classify_ld_flag("@rsp.txt", .None, .Elf) is .None
-    assert lp_classify_ld_flag("@rsp.txt", .None, .WasmLd) is .None
-    assert lp_classify_ld_flag("-static", .None, .Elf) is .None
-    assert lp_classify_ld_flag("-Wl,--whole-archive", .None, .Elf) is .None
-    assert lp_classify_ld_flag("-Xlinker", .Some("x"), .Elf) is .None
-    assert lp_classify_ld_flag("-Tfoo.ld", .None, .Elf) is .None
-    assert lp_classify_ld_flag("--unknown", .None, .Elf) is .None
+    assert blood.drive_core.link_classify_ld_flag("-Wl,-rpath,/a:/b", .None, .Elf) == .Some(.Pure)
+    assert blood.drive_core.link_classify_ld_flag("-Wl,-rpath,/a:/b", .None, .AppleLd) == .Some(.Pure)
+    assert blood.drive_core.link_classify_ld_flag("-Wl,-rpath=/usr/lib", .None, .Elf) is .None
+    assert blood.drive_core.link_classify_ld_flag("@rsp.txt", .None, .Elf) is .None
+    assert blood.drive_core.link_classify_ld_flag("@rsp.txt", .None, .WasmLd) is .None
+    assert blood.drive_core.link_classify_ld_flag("-static", .None, .Elf) is .None
+    assert blood.drive_core.link_classify_ld_flag("-Wl,--whole-archive", .None, .Elf) is .None
+    assert blood.drive_core.link_classify_ld_flag("-Xlinker", .Some("x"), .Elf) is .None
+    assert blood.drive_core.link_classify_ld_flag("-Tfoo.ld", .None, .Elf) is .None
+    assert blood.drive_core.link_classify_ld_flag("--unknown", .None, .Elf) is .None
 
     // Preflight skips the 2nd token of 2-token flags (even if it starts with `-`) and rejects bad ones.
     assert lp_preflight_ld_flags(["-L", "-not-a-flag", "-framework", "Metal", "-pthread"], .AppleLd)
@@ -2141,12 +2142,12 @@ test "lp_classify_ld_flag gates platforms, argument arity, and fails closed" {
     assert !lp_preflight_ld_flags(["-syslibroot", "/sr"], .Elf)
 }
 
-test "lp_classify_ld_flag and prove_native_inputs admit exact -Wl,/SUBSYSTEM:WINDOWS only on Windows" {
+test "link_classify_ld_flag and prove_native_inputs admit exact -Wl,/SUBSYSTEM:WINDOWS only on Windows" {
     let flag = blood.drive_core.WINDOWS_GUI_SUBSYSTEM_FLAG
-    assert lp_classify_ld_flag(flag, .None, .LldLink) == .Some(.Pure)
-    assert lp_classify_ld_flag(flag, .None, .Elf) is .None
-    assert lp_classify_ld_flag(flag, .None, .AppleLd) is .None
-    assert lp_classify_ld_flag(flag, .None, .WasmLd) is .None
+    assert blood.drive_core.link_classify_ld_flag(flag, .None, .LldLink) == .Some(.Pure)
+    assert blood.drive_core.link_classify_ld_flag(flag, .None, .Elf) is .None
+    assert blood.drive_core.link_classify_ld_flag(flag, .None, .AppleLd) is .None
+    assert blood.drive_core.link_classify_ld_flag(flag, .None, .WasmLd) is .None
     for bad in [
         "-Wl,/subsystem:windows",
         "/SUBSYSTEM:WINDOWS",
@@ -2154,7 +2155,7 @@ test "lp_classify_ld_flag and prove_native_inputs admit exact -Wl,/SUBSYSTEM:WIN
         "-Wl,/SUBSYSTEM:WINDOWS,--plugin,x.so",
         "-Wl,/SUBSYSTEM:CONSOLE",
     ] {
-        assert lp_classify_ld_flag(bad, .None, .LldLink) is .None
+        assert blood.drive_core.link_classify_ld_flag(bad, .None, .LldLink) is .None
     }
     provide { std.os.Libc } {
         let old_lib = provide { std.sys.SystemEnv } { std.sys.Env.var("LIB") }
@@ -2180,13 +2181,13 @@ test "lp_classify_ld_flag and prove_native_inputs admit exact -Wl,/SUBSYSTEM:WIN
     }
 }
 
-test "lp_classify_ld_flag and prove_native_inputs admit strict -Wl,/DELAYLOAD:<name>.dll only on Windows" {
+test "link_classify_ld_flag and prove_native_inputs admit strict -Wl,/DELAYLOAD:<name>.dll only on Windows" {
     let vk_flag = "-Wl,/DELAYLOAD:vulkan-1.dll"
-    assert lp_classify_ld_flag(vk_flag, .None, .LldLink) == .Some(.Pure)
-    assert lp_classify_ld_flag("-Wl,/DELAYLOAD:USER32.DLL", .None, .LldLink) == .Some(.Pure)
-    assert lp_classify_ld_flag(vk_flag, .None, .Elf) is .None
-    assert lp_classify_ld_flag(vk_flag, .None, .AppleLd) is .None
-    assert lp_classify_ld_flag(vk_flag, .None, .WasmLd) is .None
+    assert blood.drive_core.link_classify_ld_flag(vk_flag, .None, .LldLink) == .Some(.Pure)
+    assert blood.drive_core.link_classify_ld_flag("-Wl,/DELAYLOAD:USER32.DLL", .None, .LldLink) == .Some(.Pure)
+    assert blood.drive_core.link_classify_ld_flag(vk_flag, .None, .Elf) is .None
+    assert blood.drive_core.link_classify_ld_flag(vk_flag, .None, .AppleLd) is .None
+    assert blood.drive_core.link_classify_ld_flag(vk_flag, .None, .WasmLd) is .None
     for bad in [
         "-Wl,/DELAYLOAD:",
         "-Wl,/DELAYLOAD:.dll",
@@ -2196,7 +2197,7 @@ test "lp_classify_ld_flag and prove_native_inputs admit strict -Wl,/DELAYLOAD:<n
         "-Wl,/delayload:vulkan-1.dll",
         "/DELAYLOAD:vulkan-1.dll",
     ] {
-        assert lp_classify_ld_flag(bad, .None, .LldLink) is .None
+        assert blood.drive_core.link_classify_ld_flag(bad, .None, .LldLink) is .None
     }
     provide { std.os.Libc } {
         let old_lib = provide { std.sys.SystemEnv } { std.sys.Env.var("LIB") }

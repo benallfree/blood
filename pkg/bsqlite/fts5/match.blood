@@ -26,7 +26,6 @@ priv struct FtsEval {
 }
 
 priv fn fts_cmp_hit(a: FtsTokenHit, b: FtsTokenHit) -> std.Ordering { a.rowid.cmp(b.rowid) }
-priv fn fts_cmp_u64(a: u64, b: u64) -> std.Ordering { a.cmp(b) }
 
 priv fn fts_phrase_cols(ph: FtsPhrase) -> FtsCols {
     match ph.cols { .Some(list) => .Only(list.view_of()), .None => .Any }
