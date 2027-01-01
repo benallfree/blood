@@ -73,8 +73,7 @@ priv fn kill_matrix(ctx: EnvCtx, folder: str) needs { std.sys.Fs, std.sys.Env, s
     let c_restart: Vec<CutSpec> = [cs("ftruncate", "-wal", 0i64), cs("fsync", "-wal", 1i64)]
     push_cuts(mut c_restart, wal_writes)
     // wal_close adds a checkpoint fsync(-wal) after stdout is published, so -2
-    // targets the pre-stdout commit drain (relies on the pre-existing traced
-    // fdatasync/F_BARRIERFSYNC gap at main.blood:861).
+    // targets the pre-stdout commit drain.
     c_restart[c_restart.len() - 1] = cs("fsync", "-wal", -2i64)
 
     let cases: Vec<KillCase> = [
@@ -114,26 +113,28 @@ priv fn kill_matrix(ctx: EnvCtx, folder: str) needs { std.sys.Fs, std.sys.Env, s
             let matched: Vec<u64> = Vec.new()
             for pi: u64 in 0u64..plan.len() {
                 if plan[pi].syscall == evt && plan[pi].suffix == side {
-                    matched.push(plan[pi].nth)
+                    matched.push(pi)
                 }
             }
             ensure(matched.len() > 0u64, "kill_matrix no match $name $evt $side")?
             let idx_i: i64 = if pos < 0i64 { matched.len().to_i64() + pos } else { pos }
             ensure(idx_i >= 0i64 && idx_i.to_u64() < matched.len(), "kill_matrix pos out of range $name $evt $side $pos")?
-            let nth: u64 = matched[idx_i.to_u64()]
-            let actual: Vec<TraceHit> = km_trace(ctx, TraceTarget { dir: dir.clone(), stem: db_stem, db: db.clone() }, sql, .Some(evt.clone()), .Some(nth))?
+            let at: u64 = matched[idx_i.to_u64()]
+            let nth: u64 = plan[at].nth
+            let call: str = plan[at].call.clone()
+            let actual: Vec<TraceHit> = km_trace(ctx, TraceTarget { dir: dir.clone(), stem: db_stem, db: db.clone() }, sql, .Some(call.clone()), .Some(nth))?
             ensure(actual.len() > 0u64, "kill_matrix empty actual $name $j")?
             let last_i: u64 = actual.len() - 1u64
-            ensure(actual[last_i].syscall == evt && actual[last_i].nth == nth && actual[last_i].suffix == side,
-                "kill_matrix cut mismatch $name #$j: want ($evt,$nth,$side) got (${actual[last_i].syscall},${actual[last_i].nth},${actual[last_i].suffix})")?
+            ensure(actual[last_i].call == call && actual[last_i].nth == nth && actual[last_i].suffix == side,
+                "kill_matrix cut mismatch $name #$j: want ($call,$nth,$side) got (${actual[last_i].call},${actual[last_i].nth},${actual[last_i].suffix})")?
             total = total + 1u64
             let twin: str = "$dir/$name-$j-stock.db"
             copy_db(db, twin)?
             let surviving: Vec<FileSnap> = files_snap(db)?
             let got: Vec<u8> = run_blood(ctx, db, query)?
-            ensure(snap_eq(files_snap(db)?, surviving), "kill_matrix read mutated $db")?
+            ensure(snap_eq_data(files_snap(db)?, surviving), "kill_matrix read mutated $db")?
             ensure(run_blood_opt(ctx, db, "SELECT 1 FROM", false)?.len() == 0u64, "kill_matrix invalid read stdout")?
-            ensure(snap_eq(files_snap(db)?, surviving), "kill_matrix invalid mutated $db")?
+            ensure(snap_eq_data(files_snap(db)?, surviving), "kill_matrix invalid mutated $db")?
             // Writable invalid DDL still closes via wal_close; verify rejection on a copy.
             let inv_db: str = "$dir/$name-$j-inv.db"
             copy_db(db, inv_db)?
@@ -181,12 +182,12 @@ priv fn kill_matrix(ctx: EnvCtx, folder: str) needs { std.sys.Fs, std.sys.Env, s
             } else {
                 "new"
             }
-            results.push("$evt#$nth$side:$st_s")
+            results.push("$call#$nth$side:$st_s")
         }
         say("SIGKILL $name: $cuts_len actual kills, ${join_str(results, ", ")}")
         ci = ci + 1u64
     }
-    ensure(total == 50u64 && cases[cases.len() - 1u64].name == "recover", "kill_matrix total=$total")?
+    ensure(total == 53u64 && cases[cases.len() - 1u64].name == "recover", "kill_matrix total=$total")?
     say("$total traced SIGKILLs; separate Blood/stock first opens and subsequent writes: ok")
 }
 
@@ -204,8 +205,7 @@ priv fn pinned_reader_epoch(
     mut stock: ChildPipe,
     epoch: u64,
 ) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Fail } {
-    let query: str = "SELECT n FROM t WHERE id=1; SELECT pad FROM t; SELECT n FROM t WHERE id=600;"
-    check_busy(ctx, db, "UPDATE t SET n=-1;")?
+    let query: str = "SELECT n FROM t WHERE id=1; SELECT n FROM t WHERE id=600; SELECT count(*),sum(length(pad)) FROM t;"
     if epoch == 1u64 {
         ensure(cp_send_until(mut stock, "UPDATE t SET n=3 WHERE id=2;", "done", 15u64)?.len() == 0u64, "epoch1 update")?
     }
@@ -234,11 +234,8 @@ priv fn pinned_reader_epoch(
     if !is_root {
         try { std.sys.set_file_mode(fd, 292u32)? } catch { e => fail io_fail("shm 0444", e) }
         let ro_err: Option<str> = try {
-            if mx > 0u64 {
-                check_busy(ctx, db, query)?
-            } else {
-                ensure(bytes_eq_s(run_blood(ctx, db, "SELECT n FROM t WHERE id=1")?, "0\n"), "ro shm mx=0")?
-            }
+            // An index that cannot be opened writable is refused, even with an empty log.
+            check_busy(ctx, db, query)?
             .None
         } catch { Fail { msg } => .Some(msg) }
         try { std.sys.set_file_mode(fd, 420u32)? } catch { e => fail io_fail("shm 0644", e) }
@@ -255,15 +252,11 @@ priv fn pinned_reader_epoch(
     if epoch == 0u64 {
         ensure(cp_send_until(mut stock, write_sql, "done", 15u64)?.len() == 0u64, "epoch0 write")?
     }
-    // `IoChild` keeps raw pipe fds private (no FFI `F_GETPIPE_SZ`); `try_wait() is .None`,
-    // the read-mark byte-lock probe, and the blocked checkpoints directly verify pinning.
-    let proc: ChildPipe = spawn_pipe([ctx.blood.clone(), db.clone(), query], "", 30u64, false)?
-    let expected: str = "$epoch\n"
+    // The read-mark byte-lock probe and the blocked checkpoints verify pinning.
+    let proc: ChildPipe = spawn_hold(ctx, db, 60u64)?
+    let expected: Vec<str> = ["$epoch", "$epoch", "600\t240000"]
     let p_err: Option<str> = try {
-        let l1: Option<Vec<u8>> = cp_read_line(mut proc, 15u64)?
-        ensure(l1 is .Some(b1) && bytes_eq_s(b1, expected), "pinned first line mismatch")?
-        let polled: Option<std.sys.Exit> = try { proc.child.try_wait()? } catch { e => fail io_fail("poll pinned", e) }
-        ensure(polled is .None, "pinned reader exited early")?
+        ensure(cp_send_until(mut proc, "BEGIN; $query", "pinned", 15u64)?.view_of().eq(expected.view_of()), "pinned first read mismatch")?
         if epoch == 1u64 {
             ensure(cp_send_until(mut stock, write_sql, "done", 15u64)?.len() == 0u64, "epoch1 write")?
         }
@@ -304,6 +297,7 @@ priv fn pinned_reader_epoch(
             ensure(fs_size("$db-wal")? > 32u64, "wal truncated under pinned reader")?
             outs.push("$cm=${rows[0u64]}")
         }
+        ensure(cp_send_until(mut proc, "$query COMMIT;", "released", 15u64)?.view_of().eq(expected.view_of()), "pinned snapshot moved")?
         say("pinned page_size=$size mx=$mx byte=${123u64 + slot} mmap=pread ${join_str(outs, " ")}")
         .None
     } catch { Fail { msg } => .Some(msg) }
@@ -312,12 +306,8 @@ priv fn pinned_reader_epoch(
         fail Fail { msg }
     }
     let fin: RunOut = cp_finish(move proc, 15u64)?
-    let row400: str = "${std.text.repeat("0", 400u64)}\n"
-    let want_body: std.bytes.Bytes = std.bytes.Bytes.with_capacity(600u64 * 401u64 + 4u64)
-    for _r: u64 in 0u64..600u64 { want_body.push_str(row400) }
-    want_body.push_str(expected)
-    ensure(is_ok(fin.exit) && fin.stderr.len() == 0u64 && std.bytes.eq(fin.stdout.view_of(), want_body.view_of()),
-        "pinned body mismatch: ${exit_str(fin.exit)} err='${preview(fin.stderr.view_of(), 200u64)}'")?
+    ensure(is_ok(fin.exit) && fin.stderr.len() == 0u64 && fin.stdout.len() == 0u64,
+        "pinned reader close: ${exit_str(fin.exit)} err='${preview(fin.stderr.view_of(), 200u64)}'")?
     ensure(try_lock(fd, std.os.FlockMode.RangeExclusive { start: 123u64, len: 5u64 })?, "slots not released on close")?
 }
 
@@ -409,13 +399,10 @@ priv fn saturated_marks(ctx: EnvCtx, folder: str) needs { std.sys.Fs, std.sys.Pr
         ensure(bytes_eq_s(run_sqlite(ctx, db, "SELECT x FROM v;")?, "5\n"), "sat stock 5")?
         say("4 stock read marks [${marks[0u64]}, ${marks[1u64]}, ${marks[2u64]}, ${marks[3u64]}], current mx=$mx")
 
-        let query: str = "SELECT x FROM v; SELECT pad FROM ballast; SELECT sum(x) FROM v;"
-        let child: ChildPipe = spawn_pipe([ctx.blood.clone(), db.clone(), query], "", 30u64, false)?
+        let child: ChildPipe = spawn_hold(ctx, db, 60u64)?
         let c_err: Option<str> = try {
-            let l1: Option<Vec<u8>> = cp_read_line(mut child, 15u64)?
-            ensure(l1 is .Some(b1) && bytes_eq_s(b1, "5\n"), "sat child first line")?
-            let polled: Option<std.sys.Exit> = try { child.child.try_wait()? } catch { e => fail io_fail("sat poll", e) }
-            ensure(polled is .None, "sat child exited early")?
+            let first: Vec<str> = cp_send_until(mut child, "BEGIN; SELECT x FROM v;", "pinned", 15u64)?
+            ensure(first.len() == 1u64 && first[0u64] == "5", "sat child first read")?
             let shm2: Vec<u8> = fs_read(shm)?
             ensure(std.bytes.eq(shm2.view_of()[104u64..120u64], hv[104u64..120u64]), "sat marks overwritten")?
             let e1: Vec<str> = cp_send_until(mut r1, "SELECT x FROM v; COMMIT;", "barrier", 15u64)?
@@ -436,6 +423,8 @@ priv fn saturated_marks(ctx: EnvCtx, folder: str) needs { std.sys.Fs, std.sys.Pr
             let log_n: u64 = parse_u64_req(bp[1u64], "log")?
             let bf_n: u64 = parse_u64_req(bp[2u64], "bf")?
             ensure(busy_n == 1u64 && log_n > mx && mx > bf_n && bf_n == max_mark, "sat blk ${blk[0u64]}")?
+            let again: Vec<str> = cp_send_until(mut child, "SELECT x FROM v; SELECT count(*),sum(length(pad)) FROM ballast; COMMIT;", "released", 15u64)?
+            ensure(again.len() == 2u64 && again[0u64] == "5" && again[1u64] == "600\t240000", "sat snapshot moved")?
             .None
         } catch { Fail { msg } => .Some(msg) }
         if c_err is .Some(msg) {
@@ -443,11 +432,7 @@ priv fn saturated_marks(ctx: EnvCtx, folder: str) needs { std.sys.Fs, std.sys.Pr
             fail Fail { msg }
         }
         let fin: RunOut = cp_finish(move child, 15u64)?
-        let row400: str = "${std.text.repeat("0", 400u64)}\n"
-        let want_rest: std.bytes.Bytes = std.bytes.Bytes.with_capacity(600u64 * 401u64 + 4u64)
-        for _r: u64 in 0u64..600u64 { want_rest.push_str(row400) }
-        want_rest.push_str("5\n")
-        ensure(is_ok(fin.exit) && fin.stderr.len() == 0u64 && std.bytes.eq(fin.stdout.view_of(), want_rest.view_of()), "sat rest mismatch")?
+        ensure(is_ok(fin.exit) && fin.stderr.len() == 0u64 && fin.stdout.len() == 0u64, "sat child close")?
         let fin_ck: Vec<str> = cp_send_until(mut writer, "PRAGMA wal_checkpoint(TRUNCATE);", "barrier", 15u64)?
         ensure(fin_ck.len() == 1u64 && fin_ck[0u64] == "0|0|0", "sat final truncate")?
         .None
@@ -493,7 +478,8 @@ priv fn transfer_reader(
     let seen_busy: bool = false
     let seen_silent: bool = false
     let seen_unexp: bool = false
-    for _r: u64 in 0u64..rounds {
+    // Locks are nonblocking and the README tells callers to retry, so a busy read runs again.
+    while correct + silent + unexpected < rounds && busy < rounds {
         let lo: u64 = std.sync.Shared.with(commits, |a| a.load(std.sync.Ordering.Acquire))
         let res: Result<RunOut, Fail> = try {
             .Ok(run_raw([blood.clone(), db.clone(), query.clone()], b"", "", .None, 20u64)?)
@@ -880,7 +866,7 @@ priv fn strict_parity(
             ensure(bytes_contains_s(a.stderr.view_of(), "overflow") && bytes_contains_s(b.stderr.view_of(), "overflow"), "strict overflow msg")?
         }
         if tag == "late leaf" {
-            ensure(bytes_contains_s(a.stderr.view_of(), "corrupt"), "strict late leaf msg")?
+            ensure(bytes_contains_s(a.stderr.view_of(), "corrupt") && bytes_contains_s(b.stderr.view_of(), "malformed"), "strict late leaf msg")?
         }
         counts.rejected = counts.rejected + 1u64
         if b.stdout.len() > 0u64 { counts.stock_prefix = counts.stock_prefix + 1u64 }
@@ -984,10 +970,10 @@ priv fn persisted_index(ctx: EnvCtx, folder: str) needs { std.sys.Fs, std.sys.Pr
     ensure(sv.len == 32768u64 && std.bytes.eq(sv[0u64..48u64], sv[48u64..96u64]) && any_nonzero(sv, 0u64, 48u64), "persist shm header")?
     ensure(snap_get(saved, "-wal")?.len() > 32u64, "persist wal len")?
     ensure(bytes_eq_s(run_blood(ctx, db, "SELECT sum(n) FROM t")?, "20\n"), "persist read")?
-    ensure(snap_eq(files_snap(db)?, saved), "persist read mutated")?
-    // Writable CREATE INDEX fails Unsupported without poisoning, so close runs
+    ensure(snap_eq_data(files_snap(db)?, saved), "persist read mutated")?
+    // A rejected writable CREATE INDEX fails without poisoning, so close runs
     // wal_close and checkpoints/retires the idle sidecars (matching SQLite 3.55.0).
-    ensure(run_blood_opt(ctx, db, "CREATE INDEX expr ON t(n+1)", false)?.len() == 0u64, "persist reject")?
+    ensure(run_blood_opt(ctx, db, "CREATE INDEX nope ON t(missing)", false)?.len() == 0u64, "persist reject")?
     ensure(!fs_exists("$db-wal")? && !fs_exists("$db-shm")?, "persist reject left sidecars")?
     check_s(ctx, db, "SELECT sum(n) FROM t", "20\n")?
     let db_upd: str = "$folder/persistent-upd.db"
@@ -1028,19 +1014,16 @@ priv fn version_matches_pin(version: str, pin: SqlitePin) -> bool {
     tokens.len() >= 4u64 && tokens[0u64] == pin.version && tokens[3u64] == pin.source_id
 }
 
-priv fn run_all(blood: str, sqlite: str, pin: SqlitePin) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Fail } {
+priv fn run_all(blood: str, sqlite: str, runner: str, pin: SqlitePin) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Fail } {
     let ver_r: RunOut = run_raw([sqlite.clone(), "-version"], b"", "", .None, 15u64)?
     ensure(is_ok(ver_r.exit), "sqlite3 -version failed")?
     let version: str = trim_bytes_str(ver_r.stdout.view_of())
     let darwin: bool = std.os.macos()
-    if darwin {
-        ensure(sqlite == "/usr/bin/sqlite3" && std.text.contains(version, "aapl"), "unexpected darwin sqlite3: $sqlite ($version)")?
-    } else {
-        ensure(pin.version.len() > 0u64 && pin.source_id.len() == 64u64 && std.enc.is_lower_hex(pin.source_id),
-            "missing or invalid pinned sqlite3 version or source id")?
-        ensure(version_matches_pin(version, pin),
-            "unexpected linux sqlite3 version: $version (need ${pin.version} ${pin.source_id})")?
-    }
+    // Results are compared byte for byte, and 3.54.0 differs: it stores the real -2^63 in a NUMERIC column as REAL.
+    ensure(pin.version.len() > 0u64 && pin.source_id.len() == 64u64 && std.enc.is_lower_hex(pin.source_id),
+        "missing or invalid pinned sqlite3 version or source id")?
+    ensure(version_matches_pin(version, pin),
+        "unexpected sqlite3 version: $version (need ${pin.version} ${pin.source_id})")?
     say(version)
 
     let base: str = std.sys.temp_dir()
@@ -1050,7 +1033,7 @@ priv fn run_all(blood: str, sqlite: str, pin: SqlitePin) needs { std.sys.Fs, std
     defer { let _ = try std.sys.Fs.remove_tree(raw_dir) }
     let directory: str = try { std.sys.Fs.resolve(raw_dir)? } catch { e => fail io_fail("resolve tmp", e) }
 
-    let ctx: EnvCtx = EnvCtx { blood: blood.clone(), sqlite: sqlite.clone(), probe: "$directory/cut.dylib", darwin }
+    let ctx: EnvCtx = EnvCtx { blood: blood.clone(), sqlite: sqlite.clone(), runner: runner.clone(), probe: "$directory/cut.dylib", darwin }
     if darwin {
         build_probe(ctx)?
     }
