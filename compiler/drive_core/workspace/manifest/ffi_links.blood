@@ -1,5 +1,5 @@
 /// Fail-closed planner for rewriting per-OS `Ffi` link keys (`common`, `macos`, `linux`,
-/// `windows`) into `Ffi.links: [Link { .. }]` in `package.blood` manifests.
+/// `windows`, `bare_metal`) into `Ffi.links: [Link { .. }]` in `package.blood` manifests.
 namespace blood.drive_core
 
 priv struct FfiBlockInfo {
@@ -237,8 +237,8 @@ priv fn plan_one_ffi_links(
     }
 }
 
-/// Plan fail-closed rewrites from per-OS `Ffi` link keys (`common`, `macos`, `linux`, `windows`)
-/// to `Ffi.links: [Link { .. }]` across local `package.blood` manifests under `root`.
+/// Plan fail-closed rewrites from per-OS `Ffi` link keys (`common`, `macos`, `linux`, `windows`,
+/// `bare_metal`) to `Ffi.links: [Link { .. }]` across local `package.blood` manifests under `root`.
 /// `in_dirs` holds normalized checkout-relative directory filters (`""` for the workspace root);
 /// `overrides` supplies in-memory manifest text from earlier manifest passes in the same run.
 pub fn manifest_plan_ffi_links(

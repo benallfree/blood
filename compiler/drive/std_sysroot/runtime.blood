@@ -20,20 +20,6 @@ priv enum K2StdCloseReuse {
     Minimal
 }
 
-priv fn k2_target_os_bit(target: compiler.LlvmTarget) -> Option<u8> {
-    let want: std.os.Os = match target {
-        .X86_64Linux | .Aarch64Linux => .Linux
-        .Aarch64MacOs | .X86_64MacOs => .MacOs
-        .X86_64Windows | .Aarch64Windows => .Windows
-        .Wasm32Unknown | .Wasm32Wasi => .Wasm
-        _ => return .None
-    }
-    for row in blood.TARGET_OS_WORDS {
-        if row.os == want { return .Some(row.bit) }
-    }
-    .None
-}
-
 priv fn k2_layer1_matches_prefix(full: str) -> bool {
     for pfx in blood.emit.LAYER1_STD_PREFIXES {
         if full.starts_with(pfx) { return true }
@@ -386,8 +372,9 @@ fn k2_std_resolve_layer1_ref(
     }
     let .Some(hc) = host_cache else { return .None }
     if hc.trim() == "" { return .None }
-    let provider_dir = blood.emit.dev_provider_cache_dir(true, objs_dir, host_cache, access)
-    let l1_cache = blood.emit.dev_layer1_cache_dir(objs_dir, host_cache, access)
+    let images = blood.emit.dev_images_for(target) ?? return .None
+    let provider_dir = blood.emit.dev_provider_cache_dir(images, objs_dir, host_cache, access)
+    let l1_cache = blood.emit.dev_layer1_cache_dir(images, objs_dir, host_cache, access)
     let cc_path = blood.drive_core.cc_program()
     if blood.emit.probe_dev_layer1_x64(lib.key, l1_cache, cc_path, target, identity.emitter) is .Some(hit) {
         let digest = blood.digest(blood.dev.LAYER1_EXPORTS_DOMAIN, blood.dev.layer1_encode_exports(hit.manifest).view_of())
@@ -451,7 +438,7 @@ priv fn k2_std_dev_runtime_at_fd(
 ) -> Result<Option<K2DevRuntime>, str> needs { std.os.Libc, std.sys.Fs, std.sys.Process } {
     if !blood.dev_x64.supported() { return .Ok(.None) }
     let triple = blood.drive_core.host_target_triple()
-    if !(compiler.target_from_triple(triple) is .Some(.X86_64Linux)) { return .Ok(.None) }
+    if !blood.emit.dev_shares_runtime(triple) { return .Ok(.None) }
     if !blood.dev_x64.layer1_target_ok(triple) {
         return .Err("unsafe host target triple '$triple'")
     }

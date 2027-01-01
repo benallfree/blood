@@ -136,7 +136,7 @@ manifest's compiler flags (no ARM64 sysroot or linker required), disassembles ev
 
 ## Tracked Pre-Existing CT Findings & Scope Boundaries
 
-- **`BLOOD_CPU=generic` (SSE2-only):** The `SimdIsa.Generic` `emit_lane_swizzle`
+- **`BLOOD_CPU=generic` (SSE2-only):** The baseline `emit_lane_swizzle`
   stack-spill/indexed-load issue was fixed on `main`, so all 13 fail-closed suites at the time
   passed on `--cpu generic` with the updated shipping compiler (`lto=off` and `lto=full`, included
   in `v0.0.9+`); the fail-closed set was later expanded to 33 suites.

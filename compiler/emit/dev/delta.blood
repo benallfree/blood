@@ -57,9 +57,9 @@ priv fn dev_dep_stale(dir: DevDirectory, graph: DevGraphStamps, dep: str) -> boo
     body_vals[bi].stamp != now_dep.stamp || body_vals[bi].signature != now_dep.signature
 }
 
-priv fn dev_obj_sym_of_raw(raw: str, is_macho: bool) -> str {
+priv fn dev_obj_sym_of_raw(raw: str, prefix: str) -> str {
     let ident = compiler.sym_ident(raw)
-    if is_macho { "_$ident" } else { ident }
+    if prefix == "" { ident } else { "$prefix$ident" }
 }
 
 priv fn dev_sym_hash_insert(mut map: Map<str, Option<blood.Hash>>, sym: str, id: blood.Hash) {
@@ -84,10 +84,10 @@ priv fn dev_sym_owner_insert(mut map: Map<str, str>, sym: str, owner: str) {
     }
 }
 
-priv fn dev_resolve_inlined_dep_hashes(inlined_syms: Vec<str>, sym_to_id: Map<str, Option<blood.Hash>>, is_macho: bool) -> Option<Vec<str>> {
+priv fn dev_resolve_inlined_dep_hashes(inlined_syms: Vec<str>, sym_to_id: Map<str, Option<blood.Hash>>, prefix: str) -> Option<Vec<str>> {
     let dep_set = Set.new<blood.Hash>()
     for sym in inlined_syms {
-        match sym_to_id.lookup(dev_obj_sym_of_raw(sym, is_macho)) {
+        match sym_to_id.lookup(dev_obj_sym_of_raw(sym, prefix)) {
             .Some(.Some(dep_id)) => { let _ = dep_set.insert(dep_id) }
             _ => return .None
         }
@@ -138,6 +138,9 @@ priv fn dev_stage_units<V>(move changed_units: Vec<compiler.UnitInput>, graph: D
     let plan = DevUnits {}
     plan.objects.reserve(changed_units.len())
     let seen = Set.new<str>()
+    // Every unit of a program has the same target.
+    let triple = if changed_units.len() > 0 { changed_units[0].target.clone() } else { "" }
+    let prefix = dev_symbol_prefix(triple)
     let any_leaves = for u in changed_units {
         if u.leaves.len() > 0u64 { break true }
     } else { false }
@@ -154,8 +157,7 @@ priv fn dev_stage_units<V>(move changed_units: Vec<compiler.UnitInput>, graph: D
             }
         }
         for i in 0..changed_units.len() {
-            let is_macho = compiler.target_from_triple(changed_units[i].target) is .Some(.Aarch64MacOs)
-            let obj_sym = dev_obj_sym_of_raw(changed_units[i].self_sym.fn_sym.raw, is_macho)
+            let obj_sym = dev_obj_sym_of_raw(changed_units[i].self_sym.fn_sym.raw, prefix)
             if obj_sym != "" && graph.changes[i].owner != "" {
                 dev_sym_owner_insert(mut sym_to_owner, obj_sym, graph.changes[i].owner)
             }
@@ -169,8 +171,7 @@ priv fn dev_stage_units<V>(move changed_units: Vec<compiler.UnitInput>, graph: D
         let c = graph.changes[plan.objects.len()]
         let now = graph.callees.lookup(c.id) ?? return .None
         let leaf_owners: Vec<str> = if input.leaves.len() > 0 {
-            let is_macho = compiler.target_from_triple(input.target) is .Some(.Aarch64MacOs)
-            [sym_to_owner.get(dev_obj_sym_of_raw(lf.sym, is_macho)) ?? "" for lf in input.leaves]
+            [sym_to_owner.get(dev_obj_sym_of_raw(lf.sym, prefix)) ?? "" for lf in input.leaves]
         } else { [] }
         let .Ok((obj, uses, inlined_syms)) = dev_lower_input(move input, c.owner, c.process, mut plan.pool, mut seen, leaf_owners)? else { return .None }
         if obj.symbols.len() == 0 { return .None }
@@ -196,12 +197,12 @@ priv fn dev_stage_units<V>(move changed_units: Vec<compiler.UnitInput>, graph: D
                 }
                 sym_to_id_ready = true
             }
-            dev_resolve_inlined_dep_hashes(inlined_syms, sym_to_id, obj.target is .Aarch64) ?? return .None
+            dev_resolve_inlined_dep_hashes(inlined_syms, sym_to_id, prefix) ?? return .None
         } else { [] }
         staged.insert(c.id, DevBody { symbol, uses, owner: c.owner.clone(), stamp: now.stamp, signature: now.signature, inlined_deps })
         plan.objects.push(obj)
     }
-    if plan.objects.len() > 0 && plan.objects[0].target is .Aarch64 {
+    if plan.objects.len() > 0 && dev_images_for(triple) is .Some(images) && !images.resident {
         dev_crossings(mut plan, existing, names, move Set.new<str>())
     }
     .Some((plan, staged))

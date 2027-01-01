@@ -1,9 +1,9 @@
-/// Shard-level `PCLMULQDQ` twin planning for x86-64 release builds without static `+pclmul`.
+/// Shard-level twin planning for release builds whose CPU supplies [[compiler.ClmulCopies]].
 /// Finds same-shard units and candidate leaves whose `BirBinOp.Clmul` sits inside a shard member's
-/// loop so callers hoist the cached CPUID check once and inline `pclmulqdq` across helper calls.
+/// loop so callers ask the CPU once and run the instruction in place across helper calls.
 namespace blood.emit
 
-/// Whether a bucket allows `PCLMULQDQ` loop specialization and twin emission.
+/// Whether a bucket allows carry-less multiply loop specialization and twin emission.
 @derive(Copy)
 pub enum ClmulOptimizationMode { Disabled, Enabled }
 
@@ -12,10 +12,12 @@ pub enum ClmulOptimizationMode { Disabled, Enabled }
 @derive(Copy)
 priv enum ClmulPlanMode { Disabled, Planned }
 
-/// Shard members and candidate leaves that must emit `.pclmul` and `.sw` twin definitions, plus
+/// Shard members and candidate leaves that must emit hardware and software twin definitions, plus
 /// `@inline(always)` helpers with a direct or transitive `clmul` loop and their eligible callers.
 priv struct ClmulShardPlan {
     priv mode: ClmulPlanMode = .Disabled
+    /// [[compiler.ClmulCopies.suffix]].
+    priv suffix: str = ""
     priv unit_twins: Set<blood.link.UnitId> = Set.new()
     priv want_leaf_twins: Set<blood.link.UnitId> = Set.new()
     priv inline_loop_ids: Set<blood.link.UnitId> = Set.new()
@@ -23,7 +25,7 @@ priv struct ClmulShardPlan {
 }
 
 /// Per-unit `ClmulUnitPlan` plus `(UnitId, leaf_sym)` pairs requested for twin emission so the
-/// caller records a leaf as emitted only after confirming both `.pclmul` and `.sw` rows in
+/// caller records a leaf as emitted only after confirming both hardware and software rows in
 /// `EmitRow` output.
 priv struct PlannedUnitClmul {
     priv plan: compiler.ClmulUnitPlan = compiler.ClmulUnitPlan {}
@@ -97,7 +99,7 @@ priv fn clmul_fn_loops_on(
     false
 }
 
-/// Computes which shard members and candidate leaves need `.pclmul`/`.sw` twins for one bucket.
+/// Computes which shard members and candidate leaves need hardware/software twins for one bucket.
 /// Runs before per-unit `prune_target_blocks`, which is conservatively sound because pruning can
 /// only remove dead branches (never introduce new `clmul` ops or calls); any unused `internal`
 /// twin is discarded by LLVM. Returns `.Disabled` immediately on disabled modes, non-probe
@@ -114,9 +116,7 @@ priv fn clmul_shard_plan(
     let disabled = ClmulShardPlan {}
     if opt is .Disabled { return disabled }
     let .Some(tgt) = compiler.target_from_triple(ctx.target) else { return disabled }
-    if !(compiler.clmul_u64_mode(tgt, ctx.opts.simd_isa, ctx.opts.target_attrs) is .X86Pclmul) {
-        return disabled
-    }
+    let .Some(copies) = compiler.clmul_copies(compiler.CpuBuild { target: tgt, level: ctx.opts.cpu_level, attrs: ctx.opts.target_attrs }) else { return disabled }
     let nu = ids.len()
     let nk = kept.len()
     let u_elig = Vec.filled(nu, false)
@@ -282,7 +282,7 @@ priv fn clmul_shard_plan(
             want_leaf_twins.insert(cid); ()
         }
     }
-    ClmulShardPlan { mode: .Planned, unit_twins, want_leaf_twins, inline_loop_ids, specialize_units }
+    ClmulShardPlan { mode: .Planned, suffix: copies.suffix.clone(), unit_twins, want_leaf_twins, inline_loop_ids, specialize_units }
 }
 
 /// Builds the local-def `ClmulUnitPlan` for unit `uid` inside a bucket, mapping each attached leaf
@@ -339,11 +339,12 @@ priv fn clmul_unit_plan_for(
     }
 }
 
-/// Inserts each candidate leaf into `emitted` only when both its `.pclmul` and `.sw` `Define` rows
+/// Inserts each candidate leaf into `emitted` only when both its hardware and software `Define` rows
 /// were actually produced in `rows`, preventing later shard units from referencing an omitted twin.
 priv fn clmul_record_emitted_leaf_twins(
     rows: [compiler.EmitRow],
     cands: [(blood.link.UnitId, str)],
+    suffix: str,
     mut emitted: Set<blood.link.UnitId>,
 ) {
     if cands.len() == 0 { return }
@@ -352,7 +353,7 @@ priv fn clmul_record_emitted_leaf_twins(
         if row.kind is .Define { defs.insert(row.key.clone()); () }
     }
     for (lid, sym) in cands {
-        let hw = compiler.suffix_llvm_sym(sym, ".pclmul")
+        let hw = compiler.suffix_llvm_sym(sym, suffix)
         let sw = compiler.suffix_llvm_sym(sym, ".sw")
         if defs.contains(hw) && defs.contains(sw) { emitted.insert(lid); () }
     }

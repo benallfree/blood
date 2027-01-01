@@ -1151,7 +1151,7 @@ if [ "$release_pgo" = 1 ]; then
         [ -e "$work/logs/cc-flags/lto-thin" ] || die "BLOOD_LTO=thin did not reach the compiler wrapper"
     fi
     chmod -R u+rwX "$work/train-db" "$work/train-db-aux" "$work/home-aux" "$work/profraw" 2>/dev/null || :
-    rm -rf "$work/bin/blood-pgo-gen" "$work/train-db" "$work/train-db-aux" "$work/home-aux" "$work/profraw" "$work/blood.profdata" "$work/tmp"/pgo-train-* "$work/home/.cache/blood/toolchain/pgo"
+    rm -rf "$work/bin/blood-pgo-gen" "$work/train-db" "$work/train-db-aux" "$work/home-aux" "$work/profraw" "$work/blood.profdata" "$work/tmp"/pgo-train-* "$work/home/.cache/blood/toolchain/pgo" "$work/home/.cache/plasma/toolchain/pgo"
 else
     phase build 'seed builds Release blood.drive.main'
     if ! run_seed_build "$work/logs/compiler-build.log" "$work/bin/blood" off ""; then

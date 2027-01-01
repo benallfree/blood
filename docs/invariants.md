@@ -6,7 +6,7 @@ Enforce rules with types, `compiler/lint/`, `compiler/rewrite/`, and CI diff rat
 
 ## Where each rule lives
 
-Edit each rule in its single owner; never duplicate.
+Edit each rule in its owner; never duplicate.
 
 | Topic | Owner |
 |---|---|
@@ -36,6 +36,7 @@ Check before adding a helper; query live symbols via `blood map` / `blood show`.
 | Resolve, privacy | `compiler/resolve/resolve.blood`, `compiler/resolve/privacy.blood` | `RefSite`, `Session`, `resolve_session_item`, `privacy_at_home` |
 | Type check, sealing | `compiler/check/stage.blood`, `compiler/check/seal.blood`, `compiler/check/call/dot.blood` | `check_subject_with_sig`, `SealPatch`, `dot_build_entries` |
 | Ownership, liveness | `compiler/own/` | `LiveResult`, `FlowResult`, `plan_cfg_with_memo`, `solve_scc_sigs_with` |
+| Targets | `compiler/targets/` | `TargetSpec` |
 | Layout, ABI | `compiler/codegen/layout.blood`, `compiler/codegen/abi.blood`, `compiler/codegen/cabi.blood` | `type_layout`, `struct_plan`, `param_abi`, `return_abi` |
 | Tracked queries, cache keys | `pkg/core/query.blood`, `pkg/core/cache.blood`, `compiler/query/` | `Stage<R>`, `Reads`, `CacheKey`, `cache_key` |
 | Digests, cache format | `pkg/core/identity.blood`, `compiler/ir/hash.blood`, `std/hash.blood` | `blood_core.digest`, `ContentDigest`, `CACHE_FORMAT`, `blood.Hash` |

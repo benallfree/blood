@@ -215,13 +215,13 @@ pub fn helper_bridge(mut b: Bridges, h: HelperBridge) fails { BackendFault } {
 
 /// The solved helper signatures and storage address functions for a resident
 /// program: no startup, entry shim or image state. Both target providers share it.
-pub fn dev_helper_bridges(helpers: Vec<HelperBridge>, target: compiler.LlvmTarget = .X86_64Linux) -> Bridges fails { BackendFault } {
+pub fn dev_helper_bridges(helpers: Vec<HelperBridge>, target: compiler.LlvmTarget) -> Bridges fails { BackendFault } {
     let b = runtime_support(.Resident, target)?
     compiler.push_cstr_global(mut b.ir, "@.dev_origin", "<std.rt>")
     for h in helpers { helper_bridge(mut b, h)? }
     b
 }
 
-pub fn dev_helper_ir(helpers: Vec<HelperBridge>, target: compiler.LlvmTarget = .X86_64Linux) -> str fails { BackendFault } {
+pub fn dev_helper_ir(helpers: Vec<HelperBridge>, target: compiler.LlvmTarget) -> str fails { BackendFault } {
     dev_helper_bridges(helpers, target)?.ir
 }

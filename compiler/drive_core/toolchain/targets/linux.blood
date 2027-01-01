@@ -1,0 +1,45 @@
+/// A Linux distribution's clang, with glibc or a static musl.
+namespace blood.drive_core;
+
+pub fn linux_gnu_toolchain() -> Toolchain {
+    Toolchain {
+        library_hint: glibc_library_hint, mold: true, platform_args: glibc_platform_args,
+        loader_packs_relocations: .Some(glibc_version_packs_relr), link_proof: true,
+        ..linux_toolchain()
+    }
+}
+
+pub fn linux_musl_toolchain() -> Toolchain {
+    Toolchain { musl: true, tls_descriptors: musl_tls_descriptors, prepare: musl_prepare, ..linux_toolchain() }
+}
+
+priv fn linux_toolchain() -> Toolchain {
+    Toolchain {
+        in_process_llvm: true, release_in_process_llvm: true, distribution_clang: true, links_directly: found_lld,
+        direct_command: elf_direct_command, gnu_binutils: true,
+        archive: .Some(elf_archive_writer()),
+        ..elf_toolchain()
+    }
+}
+
+/// glibc before 2.34 has `dl*` and `pthread_*` in libraries of their own. Later versions keep the two
+/// as empty stubs, which `--as-needed` drops.
+priv fn glibc_platform_args(on: PlatformLink) -> Vec<str> { push_elf_platform_args(on, ["-lm", "-ldl", "-lpthread"], []) }
+
+priv fn glibc_library_hint(stderr: str, target: Target, os: std.os.Os, host_arch: Option<compiler.TargetArch>) -> Option<str> {
+    if !stderr_is_linux_glibc_cross_sysroot(stderr, target, os, host_arch) { return .None }
+    .Some(linux_glibc_cross_sysroot_hint(target))
+}
+
+/// glibc's targets keep the default dialect: on an older glibc the TLSDESC resolver can clobber live
+/// vector registers on a thread's first access (glibc bug 31372), and the build host can't tell which
+/// glibc will load the library.
+priv fn musl_tls_descriptors(arch: compiler.TargetArch) -> bool { arch.tools().musl_tls_descriptors }
+
+/// musl's folders come first on the command line, and the host's dynamic start files don't fit it.
+priv fn musl_prepare(start: LinkStart) -> Result<PreparedLink, LinkStop> {
+    provide { std.os.Libc } {
+        let first_args = try { musl_link_args(start.plan.target, start.plan.kind)? } catch { fault => return .Err(.Fault { fault }) }
+        elf_prepare_with(start, first_args, false)
+    }
+}

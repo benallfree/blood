@@ -1,0 +1,141 @@
+/// The targets built into the compiler, and the one place that lists them.
+namespace compiler;
+
+/// The definition of `s`. A new target adds its file under `compiler/targets/builtin/` and a line
+/// here.
+@budget(max_heap_allocs: 0)
+pub fn TargetSpec.definition(s: TargetSpec) -> TargetDefinition {
+    match s {
+        .Darwin(.MacOs(.Aarch64)) => TARGET_MACOS_ARM64,
+        .Darwin(.MacOs(.X86_64)) => TARGET_MACOS_X64,
+        .Darwin(.App(.Ios(.Device))) => TARGET_IOS,
+        .Darwin(.App(.Ios(.Simulator))) => TARGET_IOS_SIMULATOR,
+        .Darwin(.App(.MacCatalyst)) => TARGET_MAC_CATALYST,
+        .Darwin(.App(.Tvos(.Device))) => TARGET_TVOS,
+        .Darwin(.App(.Tvos(.Simulator))) => TARGET_TVOS_SIMULATOR,
+        .Darwin(.App(.VisionOs(.Device))) => TARGET_VISIONOS,
+        .Darwin(.App(.VisionOs(.Simulator))) => TARGET_VISIONOS_SIMULATOR,
+        .Darwin(.App(.WatchOs(.Device))) => TARGET_WATCHOS,
+        .Darwin(.App(.WatchOs(.Simulator))) => TARGET_WATCHOS_SIMULATOR,
+        .Linux { arch: .X86_64, libc: .Gnu } => TARGET_LINUX_X64,
+        .Linux { arch: .Aarch64, libc: .Gnu } => TARGET_LINUX_ARM64,
+        .Linux { arch: .X86_64, libc: .Musl } => TARGET_LINUX_X64_MUSL,
+        .Linux { arch: .Aarch64, libc: .Musl } => TARGET_LINUX_ARM64_MUSL,
+        .Windows(.X86_64) => TARGET_WINDOWS_X64,
+        .Windows(.Aarch64) => TARGET_WINDOWS_ARM64,
+        .Android => TARGET_ANDROID_ARM64,
+        .Wasm32(.Freestanding) => TARGET_WASM32_UNKNOWN,
+        .Wasm32(.WasiP1) => TARGET_WASM32_WASI,
+        .Nrf52(.Nrf52805) => TARGET_NRF52805,
+        .Nrf52(.Nrf52810) => TARGET_NRF52810,
+        .Nrf52(.Nrf52811) => TARGET_NRF52811,
+        .Nrf52(.Nrf52820) => TARGET_NRF52820,
+        .Nrf52(.Nrf52832) => TARGET_NRF52832,
+        .Nrf52(.Nrf52833) => TARGET_NRF52833,
+        .Nrf52(.Nrf52840) => TARGET_NRF52840,
+        .Chip(core) => core.definition(),
+    }
+}
+
+/// The names of every core a package can use.
+pub const CHIP_CORES: [ChipCoreName; 3] = [CORTEX_M0PLUS_NAME, CORTEX_M4_NAME, CORTEX_M4F_NAME]
+
+/// How a package and a triple name `core`.
+pub fn ChipCore.name(core: ChipCore) -> ChipCoreName {
+    match core { .CortexM4 => CORTEX_M4_NAME, .CortexM4F => CORTEX_M4F_NAME, .CortexM0Plus => CORTEX_M0PLUS_NAME }
+}
+
+/// The target for a chip with this core that a package describes.
+@budget(max_heap_allocs: 0)
+pub fn ChipCore.definition(core: ChipCore) -> TargetDefinition {
+    match core { .CortexM4 => TARGET_CORTEX_M4, .CortexM4F => TARGET_CORTEX_M4F, .CortexM0Plus => TARGET_CORTEX_M0PLUS }
+}
+
+/// What the start-up code and the helpers need to know about `core`.
+pub fn ChipCore.code(core: ChipCore) -> CortexMCode {
+    match core { .CortexM4 => cortex_m4_code(false), .CortexM4F => cortex_m4_code(true), .CortexM0Plus => cortex_m0plus_code() }
+}
+
+/// The definition `t` names. Linux is glibc's; the two C libraries share a machine layout.
+@budget(max_heap_allocs: 0)
+pub fn compiler.target_definition(t: LlvmTarget) -> TargetDefinition { TargetSpec.from_llvm(t).definition() }
+
+/// The hooks of `t`, which the emitter calls instead of asking which target it has.
+pub fn compiler.target_hooks(t: LlvmTarget) -> TargetHooks { TargetSpec.from_llvm(t).hooks() }
+
+/// The C compiler and linker `s` builds with. It is apart from [[TargetSpec.hooks]] because the
+/// emitter's worker threads read those, and a toolchain calls C functions that workers may not.
+pub fn TargetSpec.toolchain(s: TargetSpec) -> blood.drive_core.Toolchain {
+    match s {
+        .Darwin => blood.drive_core.apple_toolchain(),
+        .Linux { libc: .Gnu, .. } => blood.drive_core.linux_gnu_toolchain(),
+        .Linux { libc: .Musl, .. } => blood.drive_core.linux_musl_toolchain(),
+        .Windows => blood.drive_core.windows_toolchain(),
+        .Android => blood.drive_core.android_toolchain(),
+        .Wasm32 => blood.drive_core.wasm_toolchain(),
+        .Nrf52 | .Chip => blood.drive_core.bare_metal_toolchain(),
+    }
+}
+
+/// The development programs that Blood's own code generator can make for `s`, or `None` when only LLVM
+/// builds for it.
+pub fn TargetSpec.dev_images(s: TargetSpec) -> Option<blood.emit.DevImages> {
+    match s {
+        .Darwin(.MacOs(.Aarch64)) => .Some(macos_arm64_dev_images()),
+        .Linux { arch: .X86_64, .. } => .Some(linux_x64_dev_images()),
+        _ => .None,
+    }
+}
+
+/// Every CPU.
+pub const TARGET_ARCHES: [TargetArch; 5] = [.Aarch64, .X86_64, .Wasm32, .Thumbv7em, .Thumbv6m]
+
+/// What outside tools call `a`.
+pub fn TargetArch.tools(a: TargetArch) -> CpuTools {
+    match a {
+        .Aarch64 => arm64_tools(),
+        .X86_64 => x64_tools(),
+        .Wasm32 => embedded_cpu_tools(move "wasm32", move "WebAssembly", 4u32),
+        .Thumbv7em => cortex_m4_tools(),
+        .Thumbv6m => cortex_m0plus_tools(),
+    }
+}
+
+/// The CPU that `std.os` calls `cpu`.
+pub fn compiler.host_arch_of(cpu: std.os.CpuArch) -> TargetArch { match cpu { .Aarch64 => .Aarch64, .X86_64 => .X86_64 } }
+
+/// Every word that `@target_feature` takes. The CPUs with words share the bits of one number.
+pub const TARGET_FEATURE_WORDS: [TargetFeatureWord; 7] = X64_FEATURE_WORDS
+pub const TARGET_FEATURE_ALL_MASK: u16 = X64_FEATURE_BITS
+
+/// Whether `@target_feature` has words for the CPU called `name`.
+pub fn is_target_feature_cpu(name: str) -> bool {
+    for row in TARGET_FEATURE_WORDS { if row.cpu == name { return true } }
+    false
+}
+
+/// The hooks of `s`.
+pub fn TargetSpec.hooks(s: TargetSpec) -> TargetHooks {
+    match s {
+        .Darwin(.MacOs(.X86_64)) => macos_x64_hooks(),
+        .Darwin(.MacOs(.Aarch64)) => macos_arm64_hooks(),
+        .Darwin => apple_hooks(),
+        .Linux { arch: .X86_64, .. } => linux_x64_hooks(),
+        .Linux { arch: .Aarch64, .. } => linux_arm64_hooks(),
+        .Windows(.X86_64) => windows_hooks(),
+        .Windows(.Aarch64) => windows_arm64_hooks(),
+        .Android => android_arm64_hooks(),
+        .Wasm32(.Freestanding) => wasm32_unknown_hooks(),
+        .Wasm32(.WasiP1) => wasm32_wasi_hooks(),
+        .Nrf52(chip) => nrf52_hooks(chip),
+        .Chip => cortex_m_hooks(.None),
+    }
+}
+
+/// A target of the system whose name is in `text`, or macOS when it has none.
+pub fn target_named_in(text: str) -> LlvmTarget {
+    if text.contains("linux") { .X86_64Linux }
+    else if text.contains("windows") { .X86_64Windows }
+    else if text.contains("wasm") { .Wasm32Unknown }
+    else { .Aarch64MacOs }
+}

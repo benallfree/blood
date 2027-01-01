@@ -9,7 +9,7 @@ priv fn k2_resolve_direct_step(disk: blood.drive_core.Disk, h: K2TestHost, remem
     }
     let picked = k2_direct_step(K2DirectInputs {
         engine: t.engine, direct: h.direct, system_disk: disk.is_system(),
-        eligible: blood.runner.direct_native_eligible(t, h.policy), auto: blood.emit.dev_test_auto_backend(),
+        eligible: blood.runner.direct_native_eligible(t, h.policy), auto: blood.emit.dev_test_auto_generator(),
         strict: h.policy.strict, jit: h.policy.jit,
     })
     let step = match move picked {
@@ -542,7 +542,7 @@ fn k2_prepare_choice_cohort(
     } else {
         if session_state is .Released { return false }
         let direct_sources: Option<Map<blood.link.UnitId, compiler.UnitSource>> = .None
-        let image: Option<(blood.emit.DevImage, blood.emit.NativeLinkSpec)> = if step is .Assemble(backend) {
+        let image: Option<(blood.emit.DevImage, blood.emit.NativeLinkSpec)> = if step is .Assemble(on) {
             let sub_batch = try { cs.selected_test_batch(env.prod, [env.hit.id])? } catch { f => fail HostRefusal { text: qv2_query_fault_text(f) } }
             let native = k2_native_inputs_cached(mut disk, mut h, t.target, env.path, mut native_memo)?
             let sources = k2_collect_unit_sources(mut disk, env.owner, env.pin, mut h, sub_batch.link.units)
@@ -556,7 +556,7 @@ fn k2_prepare_choice_cohort(
             let _ = blood.drive_core.advance_span(mut prof, mut phase, .Emit)
             let capture: NativeProofCapture = if env.cold { .Off } else { k2_verdicts_proof_capture(disk, h, native, env.hit.id) }
             let (assembled, link_obs) = try {
-                qv2_host_batch_image(mut cs, mut disk, h.identity, move sub_batch, .Test, native, sources, dev_cache, dest, Option<blood.emit.DevBackend>.Some(backend), t.name, capture)?
+                qv2_host_batch_image(mut cs, mut disk, h.identity, move sub_batch, .Test, native, sources, dev_cache, dest, Option<blood.emit.DevGenerator>.Some(.Own(on)), t.name, capture)?
             } catch {
                 f => {
                     k2_verdicts_invalidate_native_routes(mut h.verdicts, native, .Declined)
@@ -565,7 +565,7 @@ fn k2_prepare_choice_cohort(
             }
             let _ = blood.drive_core.advance_span(mut prof, mut phase, .Dispatch)
             if assembled is .None || link_obs is .Missing {
-                k2_verdicts_invalidate_direct_native(mut h.verdicts, backend, native, link_obs)
+                k2_verdicts_invalidate_direct_native(mut h.verdicts, on, native, link_obs)
             }
             let accepted = k2_accept_assembled(h.policy, move assembled, move native)?
             if accepted is .Some(_) {
@@ -702,7 +702,7 @@ fn k2_prepare_choice(mut disk: blood.drive_core.Disk, owner: blood.store_v2.Sess
     let scratch_c: Option<str> = .None
     defer { if scratch_c is .Some(tmp) { std.os.remove_all(tmp) ?? () } }
     let direct_sources: Option<Map<blood.link.UnitId, compiler.UnitSource>> = .None
-    let image: Option<(blood.emit.DevImage, blood.emit.NativeLinkSpec)> = if step is .Assemble(backend) {
+    let image: Option<(blood.emit.DevImage, blood.emit.NativeLinkSpec)> = if step is .Assemble(on) {
         let native = k2_native_inputs_cached(mut disk, mut h, t.target, path, mut native_memo)?
         let sources = k2_collect_unit_sources(mut disk, owner, cs.result.evaluated.fence, mut h, link.units)
         let (tests_dir, dev_cache, owned_scratch) =
@@ -713,7 +713,7 @@ fn k2_prepare_choice(mut disk: blood.drive_core.Disk, owner: blood.store_v2.Sess
         let _ = blood.drive_core.advance_span(mut prof, mut phase, .Emit)
         let capture: NativeProofCapture = if ctx.cold { .Off } else { k2_verdicts_proof_capture(disk, h, native, hit.id) }
         let (assembled, link_obs) = try {
-            qv2_host_image(mut cs, mut disk, h.identity, product, link, .Test, native, sources, dev_cache, dest, Option<blood.emit.DevBackend>.Some(backend), t.name, capture)?
+            qv2_host_image(mut cs, mut disk, h.identity, product, link, .Test, native, sources, dev_cache, dest, Option<blood.emit.DevGenerator>.Some(.Own(on)), t.name, capture)?
         } catch {
             f => {
                 k2_verdicts_invalidate_native_routes(mut h.verdicts, native, .Declined)
@@ -722,7 +722,7 @@ fn k2_prepare_choice(mut disk: blood.drive_core.Disk, owner: blood.store_v2.Sess
         }
         let _ = blood.drive_core.advance_span(mut prof, mut phase, .Dispatch)
         if assembled is .None || link_obs is .Missing {
-            k2_verdicts_invalidate_direct_native(mut h.verdicts, backend, native, link_obs)
+            k2_verdicts_invalidate_direct_native(mut h.verdicts, on, native, link_obs)
         }
         let accepted = k2_accept_assembled(h.policy, move assembled, move native)?
         if accepted is .Some(_) {

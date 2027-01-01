@@ -1,0 +1,21 @@
+/// Alternates the RAK4631's LEDs.
+namespace blinky
+
+pub fn main() {
+    provide { std.Unsafe } {
+        let port = rak4631.LED_PORT
+        port.dirset().write(rak4631.LED_GREEN | rak4631.LED_BLUE)
+        while true {
+            port.outset().write(rak4631.LED_GREEN)
+            port.outclr().write(rak4631.LED_BLUE)
+            wait(4_000_000)
+            port.outclr().write(rak4631.LED_GREEN)
+            port.outset().write(rak4631.LED_BLUE)
+            wait(4_000_000)
+        }
+    }
+}
+
+priv fn wait(turns: u32) {
+    for i in 0..turns { let _ = i.black_box() }
+}

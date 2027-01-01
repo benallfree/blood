@@ -22,7 +22,6 @@ priv const STB_LOCAL: u8 = 0
 priv const STB_GLOBAL: u8 = 1
 priv const STB_WEAK: u8 = 2
 priv const NT_GNU_BUILD_ID: u32 = 3
-priv const ELF_CLASS32: u8 = 1
 priv const ELF_DATA_2MSB: u8 = 2
 
 priv const MH_DYLINKER: u32 = 7

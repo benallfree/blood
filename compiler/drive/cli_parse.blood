@@ -724,13 +724,10 @@ priv fn parse_verb_operands(kind: CommandVerb, verb: str, split: SplitFlags) -> 
                         .None
                     }
                     if trimmed_target != "" {
-                        let supported_wasm = parsed_target is .Some(t) && t.is_wasm()
-                        if supported_wasm || blood.drive_core.target_spelling_is_wasm(trimmed_target) {
-                            let purpose = if dev_mode { blood.drive_core.EmitPurpose.Dev } else { blood.drive_core.EmitPurpose.Release }
-                            let knobs = blood.drive_core.BuildKnobs { lto, pgo: pgo.clone(), opt }
-                            if blood.drive_core.wasm_build_knob_error(purpose, supported_wasm, knobs) is Option.Some { value: (flag, reason) } {
-                                fail CliError.BadOperand { verb: verb.clone(), arg: flag, want: reason, refusal: true }
-                            }
+                        let purpose = if dev_mode { blood.drive_core.EmitPurpose.Dev } else { blood.drive_core.EmitPurpose.Release }
+                        let knobs = blood.drive_core.BuildKnobs { lto, pgo: pgo.clone(), opt }
+                        if blood.drive_core.build_knob_refusal(trimmed_target, parsed_target, purpose, knobs) is Option.Some { value: (flag, reason) } {
+                            fail CliError.BadOperand { verb: verb.clone(), arg: flag, want: reason, refusal: true }
                         }
                     }
                     let wasm_stack_size: Option<u32> = match split.values.lookup("--wasm-stack-size") {
@@ -1560,7 +1557,7 @@ priv fn verb_help_notes(word: str) -> Vec<str> {
             "--to VERSION runs bundled release migrations in (from, VERSION], stops at any bridge release, and updates an existing toolchain pin (unless --in is passed). Unpinned workspaces and RULES.blood with from_before require --from VERSION.",
             "--in DIR takes a relative directory inside the workspace (repeatable; not a single file or absolute path).",
             "Caution: explicit-visibility stamps pub without guessing priv.",
-            "See 'blood guide upgrading' for the full release upgrade workflow.",
+            "See 'plasma guide upgrading' for the full release upgrade workflow.",
         ]
         "lint" => [
             "Reads optional blood-lint.json at the manifest root (or current directory when no manifest root is found): allow (rule codes to disable), affine (qualified declarations skipped by unmarked_copy), lexicon (bool, default false; enables naming, style, and advice-level API-bloat rules on non-test paths; naming rules stay outside blood/blood.*, while private bool_param_flag, too_many_params, result_str_return, enum_none_variant, and the API-bloat rules also cover blood/blood.* when blood_repo is true), cache_keys (bool, default false; compiler-repo opt-in for advice-level cache-key rules in non-test compiler/ and pkg/core/), and blood_repo (bool, default false; Blood-repo opt-in for ambient_libc, feature_other, wildcard_enum_match, multi_letter_generic on non-test std/ with a std. prefix, retired_codename_prefix, multi_namespace_file and mixed_namespace_dir on non-test std/, pkg/, compiler/, and apps/, and unwired_export skips on pkg/, docs/, and std/).",

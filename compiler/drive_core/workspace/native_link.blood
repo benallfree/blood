@@ -808,8 +808,9 @@ priv fn PkgNativeResolver.gate_once(mut r: PkgNativeResolver, mut disk: Disk, k:
 priv fn PkgNativeResolver.resolve_scoped(mut r: PkgNativeResolver, mut disk: Disk, entry_path: str, target: str, scope: NativeResolveScope) -> LinkSpec needs { std.os.Libc } fails { WorkspaceFault } {
     let takes_tests = scope is .LinkTests
     let gate_tests = !(scope is .Ordinary)
-    let parsed_target = try { Target.parse(target)? } catch { TargetInvalid.Unrecognized { text } => fail WorkspaceFault.Malformed { path: r.root.clone(), at: unrecognized_target_message(text) } }
-    let os = parsed_target.os()
+    let parsed = try { Target.parse(target)? } catch { TargetInvalid.Unrecognized { text } => fail WorkspaceFault.Malformed { path: r.root.clone(), at: unrecognized_target_message(text) } }
+    // Only a Windows program file has a place for an icon.
+    let holds_icon = parsed.toolchain().resources
     if !r.loaded {
         let clean = pkg_root_above(mut disk, pkg_clean(r.root)) ?? pkg_clean(r.root)
         let shape = try { pkg_shape(mut disk, clean)? } catch {
@@ -857,7 +858,7 @@ priv fn PkgNativeResolver.resolve_scoped(mut r: PkgNativeResolver, mut disk: Dis
             let f = r.found[k]
             if f.manifest.ffi is .Some(ffi) {
                 for link in ffi.links {
-                    if link.target.matches(parsed_target) {
+                    if link.target.matches(parsed) {
                         let _ = pkg_link_validate_spec(
                             mut disk, link, r.clean, f.dir, r.package_cache,
                         )?
@@ -865,14 +866,14 @@ priv fn PkgNativeResolver.resolve_scoped(mut r: PkgNativeResolver, mut disk: Dis
                 }
             }
         }
-        if os is .Windows && !takes_tests {
+        if holds_icon && !takes_tests {
             let _ = pkg_win_res_validate_icon(mut disk, r.found[home], r.clean, r.package_cache)?
         }
         return cached
     }
     let out = LinkSpec {}
     let reached = pkg_ffi_reachable_order(r.found, [home], r.grants, takes_tests, r.lock)
-    let has_native = pkg_reached_has_native_code(r.found, reached.view_of(), parsed_target)
+    let has_native = pkg_reached_has_native_code(r.found, reached.view_of(), parsed)
     let collect_mode: GateExportCollect = if has_native { .Collect } else { .Skip }
     for k in reached {
         let is_local = !pkg_external_dir(r.found[k].dir)
@@ -894,9 +895,9 @@ priv fn PkgNativeResolver.resolve_scoped(mut r: PkgNativeResolver, mut disk: Dis
         let f = r.found[k]
         if f.manifest.ffi is .Some(ffi) {
             out.ffi_packages.push(f.manifest.name.clone())
-            pkg_link_add_archive(disk, mut out, ffi, parsed_target, r.clean, f.dir, f.manifest.name, mut r.package_cache, r.fetch)?
+            pkg_link_add_archive(disk, mut out, ffi, parsed, r.clean, f.dir, f.manifest.name, mut r.package_cache, r.fetch)?
             for link in ffi.links {
-                if link.target.matches(parsed_target) {
+                if link.target.matches(parsed) {
                     pkg_link_add(
                         mut disk, mut out, link, r.clean, f.dir, f.manifest.name, r.package_cache,
                     )?
@@ -926,8 +927,12 @@ priv fn PkgNativeResolver.resolve_scoped(mut r: PkgNativeResolver, mut disk: Dis
         }
         out.native_callbacks = lock_names_sorted(cb_raw)
     }
-    if os is .Windows && !takes_tests {
+    if holds_icon && !takes_tests {
         out.win_res = pkg_win_res_for_home(mut disk, r.found[home], r.clean, r.vouched, r.package_cache)?
+    }
+    if compiler.packaged_chip_name(target) is .Some(name) {
+        let described = pkg_found_target(r.found, name)?
+        if described is .Some(t) && t.triple == target { out.chip = .Some(t.description.clone()) }
     }
     r.by_home.insert(move key, out.clone())
     out

@@ -713,7 +713,7 @@ pub fn ld_flags_linker_non_lld(ld_flags: Vec<str>) -> Option<bool> {
 /// non-Clang driver such as `gcc`, or an explicit non-`lld` `--ld-path=` / `-fuse-ld=` override). A
 /// Darwin, COFF or WebAssembly link has no `.deplibs` section to read.
 pub fn link_needs_elf_deplibs(target: Target, lld: LinkLld, cc_path: str, ld_flags: Vec<str>) -> bool {
-    if !(target.obj_format() is compiler.ObjFormat.Elf) { return false }
+    if !(target.toolchain().linker is .Elf) { return false }
     if !link_cc_is_clang(cc_path) { return true }
     match ld_flags_linker_non_lld(ld_flags) {
         .Some(non_lld) => non_lld

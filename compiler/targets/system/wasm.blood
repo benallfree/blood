@@ -1,0 +1,87 @@
+/// The hosts of a WebAssembly module: none at all, or WASI preview 1.
+namespace compiler;
+
+/// A module that brings its own runtime and expects nothing from the host.
+pub const SYSTEM_WASM_FREESTANDING: TargetSystem = TargetSystem {
+    os: .Unknown, env: .Wasm, obj_format: .Wasm, weak_strategy: .WasmWeak,
+    blame_section: .Omitted, nonlazy_c_calls: false,
+    has_host_process: false, refuses_calls_after_trap: true, objc_runtime: false, unwind_tables: false,
+    posix_c_library: true, aligned_free: false, environ_from_main: false,
+    mmap_arenas: false,
+    starts_at_start: false, compact_traps: true, long_is_pointer_wide: true, nfds_bits: 32, off_bits: 64,
+    dso_local_data: false, small_memory: false,
+    tls_by_accessor: false, initial_exec_tls: false, export_mark: .WasmName, runs_test_batches: false,
+    std_os: .Wasm, freestanding: true, apple_sdk: .None, macho_platform: 0, runs_on_mac: false,
+    link_os: .Wasm, links_reached_c_only: true, prunes_dead_branches: true,
+}
+pub const SYSTEM_WASI: TargetSystem = TargetSystem {
+    os: .Wasi, blame_section: .DotBloodBlame, starts_at_start: true, freestanding: false, compact_traps: false, ..SYSTEM_WASM_FREESTANDING
+}
+
+/// One Preview 1 iovec is a wasm32 pointer followed by a 32-bit byte count.
+/// Return the actual transfer count: std.os.write_raw_all handles short writes,
+/// and the std.os read/write loops retry EINTR. A linked libc can override both.
+priv fn push_wasi_stdio(mut out: str) {
+    for op in ["read", "write"] {
+        out.push("declare i32 @__wasi_fd_${op}(i32, ptr, i32, ptr) nounwind \"wasm-import-module\"=\"wasi_snapshot_preview1\" \"wasm-import-name\"=\"fd_${op}\"\n")
+        push_ir_fn(mut out, "define weak i32 @${op}(i32 %fd, ptr %buf, i32 %n) #0", [
+            ("entry", [
+                "%iov = alloca { ptr, i32 }, align 4",
+                "%count = alloca i32, align 4",
+                "%len = getelementptr inbounds { ptr, i32 }, ptr %iov, i32 0, i32 1",
+                "store ptr %buf, ptr %iov, align 4",
+                "store i32 %n, ptr %len, align 4",
+                "%err = call i32 @__wasi_fd_${op}(i32 %fd, ptr %iov, i32 1, ptr %count)",
+                "%ok = icmp eq i32 %err, 0",
+                "br i1 %ok, label %success, label %failure",
+            ]),
+            ("success", ["%done = load i32, ptr %count, align 4", "ret i32 %done"]),
+            ("failure", [
+                "%code = call i32 @__blood_wasi_io_errno(i32 %err)",
+                "%slot = call ptr @__errno_location()",
+                "store i32 %code, ptr %slot, align 4",
+                "ret i32 -1",
+            ]),
+        ])
+    }
+    // std/os/errno_gen.blood uses the Darwin column for .Wasm. Never pass
+    // through an unrelated Preview 1 number (e.g. 4 would spuriously retry).
+    push_ir_fn(mut out, "define private i32 @__blood_wasi_io_errno(i32 %err) #0", [
+        ("entry", [
+            "switch i32 %err, label %io [",
+            "  i32 2, label %access   i32 6, label %again   i32 8, label %badf",
+            "  i32 22, label %fbig    i32 27, label %intr   i32 28, label %inval",
+            "  i32 31, label %isdir   i32 48, label %nomem  i32 51, label %nospc",
+            "  i32 58, label %notsup  i32 63, label %perm   i32 64, label %pipe",
+            "  i32 73, label %timeout i32 76, label %badf",
+            "]",
+        ]),
+        ("access", ["ret i32 13"]), ("again", ["ret i32 35"]), ("badf", ["ret i32 9"]),
+        ("fbig", ["ret i32 27"]), ("intr", ["ret i32 4"]), ("inval", ["ret i32 22"]),
+        ("isdir", ["ret i32 21"]), ("nomem", ["ret i32 12"]), ("nospc", ["ret i32 28"]),
+        ("notsup", ["ret i32 45"]), ("perm", ["ret i32 1"]), ("pipe", ["ret i32 32"]),
+        ("timeout", ["ret i32 60"]), ("io", ["ret i32 5"]),
+    ])
+}
+
+/// WASI has no C library to declare `read` and `write` from, so they are written here.
+pub fn wasi_runtime_c_functions(mut out: str, mut decls: Vec<EmitRow>, target: LlvmTarget) { push_wasi_stdio(mut out) }
+
+/// The host calls `_start` and takes the exit code from `proc_exit`.
+priv fn wasi_start_function(mut out: str, mut traps: TrapSiteTable, rt_mode: RtMode) {
+    trap_push_site(mut traps, external_global_row("@__blood_wasm_latch", "@__blood_wasm_latch = external ${rt_visibility(rt_mode)}global i32, align 4"))
+    out.push("define i32 @__main_argc_argv(i32 %argc, ptr %argv) #0 {\nentry:\n  %r = call i32 @main(i32 %argc, ptr %argv, ptr null)\n  ret i32 %r\n}\n")
+    out.push("define weak void @_start() #0 {\nentry:\n  %ec = call i32 @__main_argc_argv(i32 0, ptr null)\n  %nz = icmp ne i32 %ec, 0\n  br i1 %nz, label %exit, label %ok\nexit:\n  $WASM_LATCH_RETIRE_IR\n  call void @__wasi_proc_exit(i32 %ec)\n  unreachable\nok:\n  ret void\n}\n")
+}
+
+priv fn wasi_entry_c_functions(mut decls: Vec<EmitRow>, target: LlvmTarget) {
+    decls.push(c_decl("__wasi_proc_exit", "declare void @__wasi_proc_exit(i32) noreturn nounwind \"wasm-import-module\"=\"wasi_snapshot_preview1\" \"wasm-import-name\"=\"proc_exit\""))
+}
+
+pub fn wasi_hooks() -> TargetHooks {
+    TargetHooks {
+        runtime_c_functions: wasi_runtime_c_functions, entry_c_functions: wasi_entry_c_functions,
+        start_function: wasi_start_function, weak_c_library: .Some(push_wasi_weak_libc_fallbacks),
+        cpu: wasm32_cpu_hooks(), ..single_thread_hooks()
+    }
+}

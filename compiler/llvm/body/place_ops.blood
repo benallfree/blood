@@ -346,7 +346,7 @@ priv fn push_read_rec_tag(mut out: str, mut fe: FnEmitter, ctx: PlaceCtx, mut me
 /// storing fields: `BirRepr.C` (and `BirRepr.Transparent` if padded in raw BIR) with layout holes.
 /// `push_cached_plan_fields` leaves padding implicit, so `store zeroinitializer` would skip it.
 /// `BirRepr.Default` is excluded so default structs pay zero extra cost; shared with H6 `DestField`
-/// and `collect_op_decls_isa`.
+/// and `collect_op_decls`.
 priv fn struct_prezero_layout(m: BirModule, mut memo: AbiMemo, def: u32) -> Option<TypeLayout> {
     let at = memo_struct_row(memo, def) ?? return .None
     let repr = m.structs[at.to_u64()].repr

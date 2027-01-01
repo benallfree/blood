@@ -390,11 +390,12 @@ priv fn db_select_rt_decls(
     rt_table: Vec<compiler.UnitRtDecl>, env: DirectEmitEnv,
     uf: compiler.BirFunction, eff_steps: compiler.StepCount, unchecked: bool,
     types: Vec<compiler.BirTypeNode>, enums: Vec<compiler.UnitEnumDef>,
-    leaves: Vec<compiler.UnitLeaf>, apple_app_def: Option<u32>,
+    leaves: Vec<compiler.UnitLeaf>, callees: Vec<compiler.UnitCallee>, apple_app_def: Option<u32>,
 ) -> Vec<compiler.UnitRtDecl> fails { compiler.BodyGap } {
     let needed_rt = compiler.needed_unit_rt_syms(
         uf, eff_steps, unchecked, types, enums, apple_app_def,
     )
+    compiler.need_target_probe_trap(mut needed_rt, callees)
     let n = rt_table.len()
     if env.rt_index.len() == n && env.rt_type_deps.len() == n {
         let mark: Vec<bool> = []

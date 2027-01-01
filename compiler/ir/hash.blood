@@ -115,6 +115,9 @@ pub fn digest(domain: str, bytes: [u8]) -> Hash { hash_from_bytes(std.hash.blake
 /// from `blood.ingest.source_digest_with_assets`.
 pub fn source_assets_digest(packed: [u8]) -> Hash { digest("blood.ingest.source-assets.v1", packed) }
 
+/// Names a saved development image after the program or the tests in it (`compiler/emit/dev/index.blood`).
+pub const DEV_STREAM_DOMAIN: str = "blood.dev.stream.v1"
+
 /// Digest order is lexicographic on canonical bytes, not numeric on little-endian words.
 pub fn hash_before(a: Hash, b: Hash) -> bool {
     if a.a != b.a { a.a.swap_bytes() < b.a.swap_bytes() }

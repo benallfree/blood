@@ -204,12 +204,12 @@ fn build_product_effective(mut cs: blood.query.QuerySession, base: blood_core.Co
         build_product_stream_flush(mut raw, mut eff_hasher)
     }
     let triple = qv2_target_triple(inv.cmd)
-    let is_wasm = (try blood.drive_core.Target.parse_or_host(triple)).ok() is .Some(pt) && pt.is_wasm()
-    let reached: Vec<str> = if is_wasm {
+    let reached_only = (try blood.drive_core.Target.parse_or_host(triple)).ok() is .Some(pt) && pt.system().links_reached_c_only
+    let reached: Vec<str> = if reached_only {
         let reached_pkgs = qv2_reached_packages(link, program.pkgs, program.names)
         blood.sorted<str>(reached_pkgs.items_view())
     } else { [] }
-    bind.Pack.pack(is_wasm, mut raw.items)
+    bind.Pack.pack(reached_only, mut raw.items)
     bind.Pack.pack(reached, mut raw.items)
     if raw.len() > 0u64 { eff_hasher.update(raw.view_of()) }
     .Some((blood.query.as_digest(blood.hash_from_bytes(eff_hasher.finish())), reached, sorted_rt_consts))
@@ -441,7 +441,7 @@ fn build_product_closure(mut cs: blood.query.QuerySession, link: blood.query.Lin
         .None => (build_product_closure_ids(link, prog, shape), .None)
     }
     let BuildClosureIds { defs, services } = move ids
-    let apple_objc = compiler.target_is_darwin(target)
+    let apple_objc = compiler.target_system(target).objc_runtime
         && blood.emit.emit_sigs_bind_objc(prog.sigs)
     let files = program.files.view_of()
     let digest_view = digests.view_of()
@@ -557,7 +557,7 @@ priv fn build_product_objc_holds(
     target: Option<compiler.LlvmTarget>,
 ) -> Result<(), str> needs { std.sys.Fs } {
     let .Some(on) = target else { return .Err("target") }
-    if !compiler.target_is_darwin(on) {
+    if !compiler.target_system(on).objc_runtime {
         return if closure.apple_objc { .Err("apple_objc") } else { .Ok(()) }
     }
     let live_objc = for id in closure.services {

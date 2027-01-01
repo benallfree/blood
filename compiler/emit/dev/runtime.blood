@@ -2,11 +2,6 @@
 /// serialized helper declarations are scraped out of a compiler binary.
 namespace blood.emit;
 
-/// Subdirectory beneath an `objs` root holding provisioned arm64 dev runtime providers.
-pub const DEV_PROVIDER_LEAF: str = "dev-provider"
-/// Subdirectory beneath `DEV_X64_LEAF` holding provisioned x86_64 dev runtime providers.
-pub const DEV_X64_PROVIDER_LEAF: str = "provider"
-
 /// Solve provider helper bridges from an already-built [[DirectWorkerCtx]] so callers do not retain
 /// the `ClosedBundle` or rebuild the whole-program label map. Reads `worker.rt_by_name` (copied 1:1
 /// from `prog.rt_by_name`), not `worker.env.rt_by_name` (from `rt_bindings`).
@@ -52,7 +47,7 @@ pub fn dev_resolve_layer1_x64(
     workers: u64,
     access: HostCacheAccess,
 ) -> Option<ResolvedLayer1> needs { std.os.Libc, std.sys.Fs } {
-    if !blood.dev_x64.supported() || !(compiler.target_from_triple(target) is .Some(.X86_64Linux)) {
+    if !blood.dev_x64.supported() || !dev_shares_runtime(target) {
         return .None
     }
     if std_ref is .Some(r) && (r.from_std_store || access is .ReadWrite) {
@@ -77,9 +72,9 @@ pub fn dev_resolve_layer1_x64(
     }
 }
 
-/// Resolve the provider cache root for `x64` or `arm64`. Never selects a shared
+/// Resolve the cache root for the runtimes of `images`. Never selects a shared
 /// `BLOOD_DEV_PROVISION` or `host_cache` directory when host-cache access is `ReadOnly`
-/// (such as `--frozen`), `BLOOD_VERIFY` is active, or `BLOOD_QUERY_V2_COLD=1` is set; for `x64`,
+/// (such as `--frozen`), `BLOOD_VERIFY` is active, or `BLOOD_QUERY_V2_COLD=1` is set; for resident images,
 /// also keeps builds with no `host_cache` (such as `blood test --frozen`) inside `objs_dir` so
 /// they cannot write into an external `BLOOD_DEV_PROVISION` directory. Otherwise prefers explicit
 /// `BLOOD_DEV_PROVISION`, then a dedicated subdirectory of `host_cache` (`BLOOD_OBJ_CACHE`
@@ -89,7 +84,7 @@ pub fn dev_provider_cache_dir(x64: bool, objs_dir: str, host_cache: Option<str>,
     let fallback = if objs_dir == "/" { "/$sub" } else { "$objs_dir/$sub" }
     if access is .ReadOnly || verify_knob_on() || blood.drive_core.env_is_one("BLOOD_QUERY_V2_COLD") { return fallback }
     let base: str = if host_cache is .Some(hc) { hc.trim() } else { "" }
-    if x64 && base == "" { return fallback }
+    if images.resident && base == "" { return fallback }
     let explicit = dev_provision_root().trim()
     if explicit != "" { return explicit }
     while base.len > 1u64 && base.ends_with("/") { base = base[0u64..(base.len - 1u64)].clone() }
@@ -100,7 +95,7 @@ pub fn dev_provider_cache_dir(x64: bool, objs_dir: str, host_cache: Option<str>,
 }
 
 pub fn dev_provider_cc(path: str, target: str) -> CcIdentity needs { std.os.Libc } fails { EmitFault } {
-    if compiler.target_from_triple(target) is .Some(.X86_64Linux) {
+    if dev_images_for(target) is .Some(images) && images.pins_linker {
         cc_identity_from_digest(emit_cc_digest(path, target, .Dev)?)
     } else {
         cc_identity_from_digest(emit_cc_digest_clang(path, target, .Dev)?)
@@ -156,7 +151,8 @@ priv fn dev_provider_request(ctx: DirectWorkerCtx, move inp: DirectEmitInput, op
     let source = blood.dev.RuntimeSource {
         rt: pending.rt, helpers: modules, dependencies: blood.codec.pack(ctx.emitter), bridges
     }
-    let cache = if root == "" { "${inp.objs_dir}/$DEV_PROVIDER_LEAF" } else { root.clone() }
+    let folder = if dev_images_for(ctx.target) is .Some(images) { images.runtime_folder } else { "" }
+    let cache = if root == "" { "${inp.objs_dir}/$folder" } else { root.clone() }
     (DevCold { source, emitter: ctx.emitter.clone(), cache, clang: inp.cc_path, toolchain: inp.cc.version, workers: inp.workers }, glue)
 }
 

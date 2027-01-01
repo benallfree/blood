@@ -2,13 +2,6 @@
 /// remain common to both backends. Only a complete plan reaches publication.
 namespace blood.emit;
 
-pub fn dev_arm64_candidate(purpose: blood.drive_core.EmitPurpose, target: str, opts: ConductBuildOptions) -> bool needs { std.os.Libc } {
-    // Line tables need the LLVM object path, even with BLOOD_DEV_BACKEND=arm64.
-    !opts.symbols && dev_arm64_requested(purpose, target, !(opts.locate is .Off), dev_backend_for(opts))
-        && opts.kind is .Executable && opts.state_abi is .None && opts.emit_header is .None
-        && std.os.macos() && (provide { std.sys.SystemEnv } { std.os.host_arch() == .Some(.Aarch64) })
-}
-
 /// Keep the latest summary line in `BLOOD_DEV_STATS` while appending every `decline=` event
 /// chronologically to `$path.declines`.
 priv fn dev_stats(line: str) needs { std.os.Libc } {
@@ -51,7 +44,7 @@ priv fn dev_gaps(plan: DevUnits) -> str {
 /// after linking via `dev_native_pin_holds` before publishing. Packages without
 /// native inputs return early with no disk reads.
 pub fn dev_package(mut disk: blood.drive_core.Disk, opts: ConductBuildOptions, purpose: blood.drive_core.EmitPurpose) -> DevPackage needs { std.os.Libc } fails { EmitFault } {
-    if !dev_has_native(opts) || dev_backend_for(opts) is .X64 { return DevPackage {} }
+    if !dev_has_native(opts) || !dev_generator_for(opts).links_packages() { return DevPackage {} }
     dev_native_inputs(mut disk, opts, purpose, dev_provider_cc(opts.cc_path, opts.target)?)?
 }
 

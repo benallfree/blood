@@ -871,52 +871,40 @@ priv fn hc_project_build_presentations_into(
     }
 }
 
+/// Opens the folder `path` names below `raw`, one part at a time so that no part is a symlink. Gives a
+/// negative descriptor when a part doesn't exist.
+priv fn hc_open_project_folder(raw: i32, base: str, path: str) -> (i32, str) needs { std.os.Libc } fails { HostCacheError } {
+    let at = (try path.find("/")).ok() ?? path.len()
+    let part = path[0..at].clone()
+    let here = std.path.join_in(std.path.host_flavor(), base, part)
+    let next = hc_open_project_child(raw, part, here)?
+    if next < 0i32 || at == path.len() { return (next, here) }
+    let fd = std.os.DirFd.from_raw(next)
+    defer std.os.DirFd.close_quiet(move fd)
+    hc_open_project_folder(next, here, path[at + 1..path.len()].clone())?
+}
+
+/// The folders of saved development programs and of the runtimes built for them.
 priv fn open_project_dev_roots_into(
     objs_raw: i32,
     objs_path: str,
     mut ps: HcProjectStore,
 ) needs { std.os.Libc } fails { HostCacheError } {
-    let flavor = std.path.host_flavor()
-    let prov_path = std.path.join_in(flavor, objs_path, blood.emit.DEV_PROVIDER_LEAF)
-    let prov_raw = hc_open_project_child(objs_raw, blood.emit.DEV_PROVIDER_LEAF, prov_path)?
-    if prov_raw >= 0i32 {
-        ps.specs.push(HostCacheRoot { path: prov_path.clone(), allow_dev_provider: true })
-        ps.fds.push(prov_raw)
-        let pobj_leaf = blood.dev_arm64.PROVIDER_OBJECTS_LEAF
-        let pobj_path = std.path.join_in(flavor, prov_path, pobj_leaf)
-        let pobj_raw = hc_open_project_child(prov_raw, pobj_leaf, pobj_path)?
-        if pobj_raw >= 0i32 {
-            ps.specs.push(HostCacheRoot { path: pobj_path, allow_dev_provider_objs: true })
-            ps.fds.push(pobj_raw)
+    for on in blood.emit.dev_image_targets() {
+        let .Some(images) = blood.emit.dev_images(on) else { continue }
+        let (runtime_raw, runtime_path) = hc_open_project_folder(objs_raw, objs_path, images.runtime_folder)?
+        if runtime_raw >= 0i32 {
+            ps.specs.push(HostCacheRoot { path: runtime_path.clone(), allow_dev_provider: !images.resident, allow_dev_x64_provider: images.resident })
+            ps.fds.push(runtime_raw)
+            if !images.resident {
+                let (pobj_raw, pobj_path) = hc_open_project_folder(runtime_raw, runtime_path, blood.dev_arm64.PROVIDER_OBJECTS_LEAF)?
+                if pobj_raw >= 0i32 {
+                    ps.specs.push(HostCacheRoot { path: pobj_path, allow_dev_provider_objs: true })
+                    ps.fds.push(pobj_raw)
+                }
+            }
         }
-    }
-    let streams_leaf = blood.emit.DEV_STREAMS_LEAF
-    let arm_path = std.path.join_in(flavor, objs_path, blood.emit.DEV_ARM64_LEAF)
-    let arm_raw = hc_open_project_child(objs_raw, blood.emit.DEV_ARM64_LEAF, arm_path)?
-    if arm_raw >= 0i32 {
-        let arm_fd = std.os.DirFd.from_raw(arm_raw)
-        defer std.os.DirFd.close_quiet(move arm_fd)
-        let st_path = std.path.join_in(flavor, arm_path, streams_leaf)
-        let st_raw = hc_open_project_child(arm_raw, streams_leaf, st_path)?
-        if st_raw >= 0i32 {
-            ps.specs.push(HostCacheRoot { path: st_path, allow_dev_streams: true })
-            ps.fds.push(st_raw)
-        }
-    }
-    let x64_path = std.path.join_in(flavor, objs_path, blood.emit.DEV_X64_LEAF)
-    let x64_raw = hc_open_project_child(objs_raw, blood.emit.DEV_X64_LEAF, x64_path)?
-    if x64_raw >= 0i32 {
-        let x64_fd = std.os.DirFd.from_raw(x64_raw)
-        defer std.os.DirFd.close_quiet(move x64_fd)
-        let xp_leaf = blood.emit.DEV_X64_PROVIDER_LEAF
-        let xp_path = std.path.join_in(flavor, x64_path, xp_leaf)
-        let xp_raw = hc_open_project_child(x64_raw, xp_leaf, xp_path)?
-        if xp_raw >= 0i32 {
-            ps.specs.push(HostCacheRoot { path: xp_path, allow_dev_x64_provider: true })
-            ps.fds.push(xp_raw)
-        }
-        let st_path = std.path.join_in(flavor, x64_path, streams_leaf)
-        let st_raw = hc_open_project_child(x64_raw, streams_leaf, st_path)?
+        let (st_raw, st_path) = hc_open_project_folder(objs_raw, objs_path, "${images.folder}/${blood.emit.DEV_STREAMS_LEAF}")?
         if st_raw >= 0i32 {
             ps.specs.push(HostCacheRoot { path: st_path, allow_dev_streams: true })
             ps.fds.push(st_raw)

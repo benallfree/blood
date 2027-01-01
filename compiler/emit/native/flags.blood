@@ -67,36 +67,13 @@ priv fn native_is_wasm_feature_flag(f: str) -> bool {
     true
 }
 
-/// Checkout-independent compilation-directory flag for debug and coverage metadata.
-priv const REPRO_FILE_COMP_DIR_FLAG: str = "-ffile-compilation-dir=."
-
-/// Checkout-independent compilation-directory flag for debug metadata (`DW_AT_comp_dir`).
-priv const REPRO_DEBUG_COMP_DIR_FLAG: str = "-fdebug-compilation-dir=."
-
-/// Checkout-independent compilation-directory flags applied to every resolved target so Clang
-/// records `.` instead of the caller's working directory for debug and coverage compilation dirs.
-/// Explicit `!DIFile` directories in `--symbols` `.ll` (and empty directories in sealed `std`
-/// units) are left intact by Clang.
-priv const REPRO_COMP_DIR_FLAGS: [str; 2] = [
-    REPRO_FILE_COMP_DIR_FLAG,
-    REPRO_DEBUG_COMP_DIR_FLAG,
-]
-
-/// COFF-only flag so Clang's GNU driver omits `-mincremental-linker-compatible` and zeros the COFF
-/// header `TimeDateStamp` (matching `clang-cl /Brepro`, paired with `lld-link /Brepro` at link
-/// time).
-priv const COFF_ZERO_TIMESTAMP_FLAG: str = "-mno-incremental-linker-compatible"
-
-/// Dynamic UCRT flag pinned for Windows targets.
-priv const WINDOWS_UCRT_FLAG: str = "-fms-runtime-lib=dll"
-
 /// Every flag [[target_forward_flags]] may give an identity, in argv order; native C compiles
 /// forward whichever of them the identity carries.
 priv const TARGET_NATIVE_FORWARD_FLAGS: [str; 4] = [
-    WINDOWS_UCRT_FLAG,
-    REPRO_FILE_COMP_DIR_FLAG,
-    REPRO_DEBUG_COMP_DIR_FLAG,
-    COFF_ZERO_TIMESTAMP_FLAG,
+    blood.drive_core.WINDOWS_UCRT_FLAG,
+    blood.drive_core.REPRO_FILE_COMP_DIR_FLAG,
+    blood.drive_core.REPRO_DEBUG_COMP_DIR_FLAG,
+    blood.drive_core.COFF_ZERO_TIMESTAMP_FLAG,
 ]
 
 /// Normalize relative `-I` / `-isystem` / `-iquote` / `-idirafter` / `-F` / `-iframework` /
@@ -258,7 +235,7 @@ priv fn native_plan_flags_with(purpose: blood.drive_core.EmitPurpose, cc: CcIden
     // rejects it before it swallows a flag appended here.
     if native_flags_hazard(c_flags) is .Some(_) { return c_flags.clone() }
     let has_cpu = native_has_cpu_flag(c_flags)
-    let planned: Vec<str> = if cc_target_resolved(cc.target) is Option.Some(pt) && pt.is_wasm() && !has_cpu {
+    let planned: Vec<str> = if cc_target_resolved(cc.target) is Option.Some(pt) && pt.toolchain().c_takes_features && !has_cpu {
         let seeded: Vec<str> = []
         let wi: u64 = 0u64
         while wi < cc.flags.len() {

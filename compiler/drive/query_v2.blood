@@ -957,7 +957,7 @@ priv fn qv2_prepare_dispatch(mut disk: blood.drive_core.Disk, inv: CliInvocation
     }
     let run_inv = if inv.cmd is Command.Build { .. } {
         let start = cli_build_launch_dir(mut disk, root)
-        match qv2_resolve_build_cmd(mut disk, root, inv.cmd, start) {
+        match qv2_resolve_build_cmd(mut disk, root, inv.cmd, start, "build", pkg_auto_fetch_policy(inv, false)) {
             Result.Ok { value } => CliInvocation { cmd: value, ..inv.clone() }
             Result.Err { error } => return Result<(CliInvocation, QueryStd, str), str>.Err { error }
         }

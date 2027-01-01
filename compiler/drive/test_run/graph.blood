@@ -186,10 +186,10 @@ fn k2_roots(
 }
 
 /// Compatible native execution/codegen class for cohorting. Separate lanes never share
-/// a compiled cohort artifact, and direct x64/arm64 stay separate from LLVM.
+/// a compiled cohort artifact, and each target's own generator stays separate from LLVM.
 @derive(Eq, Copy, bind.Pack)
 enum K2CohortLane {
-    Direct(blood.emit.DevBackend)
+    Direct(compiler.LlvmTarget)
     LlvmTest
     Release
     Guarded

@@ -19,14 +19,14 @@ priv fn tramp_abort_block(mut out: str, m: BirModule, mut memo: EmitMemo, target
     if cdylib_firewall(rt_mode, target) { push_cb_jmp_restore(mut out, "abort") }
     out.push(export_cont_restore_from_ptr_ir(rt_mode, target, "cba", "%cb_csave", "cba_done"))
     out.push("cba_done:\n")
-    if target_is_wasm(target) { out.push("  call void @__blood_wasm_leave()\n") }
+    if target_system(target).refuses_calls_after_trap { out.push("  call void @__blood_wasm_leave()\n") }
     out.push(ret_ir)
     // Pre-call abort when `%cb_was_err` already holds: no sentinel is linked and `%cb_csave` was never
     // initialized, so only the arena ownership flag and firewall state saved in `head` are live.
     out.push("cb_abort_pre:\n")
     if m.uses_arena { out.push("  br i1 %cb_arena_owned, label %cb_abpre_out, label %cb_abpre_ret\ncb_abpre_out:\n  call void ${cb_arena_exit_sym()}()\n  br label %cb_abpre_ret\ncb_abpre_ret:\n") }
     if cdylib_firewall(rt_mode, target) { push_cb_jmp_restore(mut out, "abpre") }
-    if target_is_wasm(target) { out.push("  call void @__blood_wasm_leave()\n") }
+    if target_system(target).refuses_calls_after_trap { out.push("  call void @__blood_wasm_leave()\n") }
     out.push(ret_ir)
 }
 
@@ -305,9 +305,9 @@ pub fn trampoline_for(mut rows: Vec<EmitRow>, m: BirModule, mut memo: EmitMemo, 
     let is_fallible = f.fails is Option.Some
     let guard_jmp: bool = cdylib_firewall(rt_mode, target)
     let embeds_eh: bool = darwin_frame_eh(target, rt_mode, apple_objc)
-    let cb_uw_eh: bool = !embeds_eh && target_is_darwin(target) && apple_objc
+    let cb_uw_eh: bool = !embeds_eh && target_system(target).objc_runtime && apple_objc
     let unwind_eh: bool = embeds_eh || cb_uw_eh
-    let mask_node: bool = !unwind_eh && !guard_jmp && (rt_mode is RtMode.HostExport || rt_mode is RtMode.Shared) && !target_is_wasm(target)
+    let mask_node: bool = !unwind_eh && !guard_jmp && (rt_mode is RtMode.HostExport || rt_mode is RtMode.Shared) && target_system(target).has_host_process
     let (env_ty, _, _, res_ty, res_al): (str, u64, u64, str, u64) = cb_env_layout(m, mut memo, f, abi, cb)
     let t = Tramp { allocas: "", site_fn: memo_blame_symbol(m, memo, key)?, target }
     let head: str = ""
@@ -377,7 +377,7 @@ pub fn trampoline_for(mut rows: Vec<EmitRow>, m: BirModule, mut memo: EmitMemo, 
     for b in backs { body.push(b) }
     let result = tramp_c_value(mut body, mut t, mut traps, m, mut memo, cb.ret, value_ty, value)?
     let pers: str = if embeds_eh { " personality ptr @__blood_export_personality" } else if cb_uw_eh { " personality ptr @__objc_personality_v0" } else { "" }
-    let wasm_enter: str = if target_is_wasm(target) { "  call void @__blood_wasm_enter()\n" } else { "" }
+    let wasm_enter: str = if target_system(target).refuses_calls_after_trap { "  call void @__blood_wasm_enter()\n" } else { "" }
     let out = "define internal $ext$rt @__blood_cb_$suffix(${c_join(params)}) ${loop_align(t.looped)}#0$pers {\nentry:\n${t.allocas}${wasm_enter}$head$body"
     tramp_arena_restore(mut out, m, flags)
     if m.uses_arena { out.push("  br i1 %cb_arena_owned, label %cb_arena_out, label %cb_ret\ncb_arena_out:\n  call void ${cb_arena_exit_sym()}()\n  br label %cb_ret\ncb_ret:\n") }
@@ -385,7 +385,7 @@ pub fn trampoline_for(mut rows: Vec<EmitRow>, m: BirModule, mut memo: EmitMemo, 
     if guard_jmp { push_cb_jmp_restore(mut out, "ret") }
     out.push(export_cont_restore_from_ptr_ir(rt_mode, target, "cbr", "%cb_csave", "cbr_done"))
     out.push("cbr_done:\n")
-    if target_is_wasm(target) { out.push("  call void @__blood_wasm_leave()\n") }
+    if target_system(target).refuses_calls_after_trap { out.push("  call void @__blood_wasm_leave()\n") }
     match result { .Some(v) => out.push("  ret $rt $v\n"), .None => out.push("  ret void\n") }
     if unwind_eh {
         out.push("cb_eh_cleanup:\n  %cb_lp = landingpad { ptr, i32 } cleanup\n")
@@ -411,7 +411,7 @@ pub fn trampoline_for(mut rows: Vec<EmitRow>, m: BirModule, mut memo: EmitMemo, 
     if is_fallible { tramp_abort_block(mut out, m, mut memo, target, cb.ret, rt, c_sret, rt_mode, embeds_eh, mask_node, pal)? }
     out.push("}\n")
     // Commit TLS global row and TLS tracking only once every fallible emission step succeeds.
-    if target_is_wasm(target) { push_wasm_entry_latch_decls(mut traps, rt_mode) }
+    if target_system(target).refuses_calls_after_trap { push_wasm_entry_latch_decls(mut traps, rt_mode) }
     if needs_tls_ctx {
         rows.push(global_row("@__blood_cbctx_$suffix", "@__blood_cbctx_$suffix = internal thread_local global ptr null, align $pal\n", true))
         track_tls(mut memo, ["@__blood_cbctx_$suffix"])

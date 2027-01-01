@@ -51,15 +51,13 @@ namespace compiler;
 /// still call `@__blood_trap_guard_reset()` but omit the `_setjmp` boundary. A freestanding/wasm
 /// library traps with `unreachable` and has no host process.
 pub fn cdylib_firewall(mode: RtMode, target: LlvmTarget) -> bool {
-    mode is RtMode.Library && !target_is_wasm(target)
+    mode is RtMode.Library && target_system(target).has_host_process
 }
 
 /// Whether a target has a native thread-exit destructor hook that allocating code registers via
 /// `@__blood_arena_thread_attach`. `RtMode.Shared` calls the hook exported by its
-/// `RtMode.HostExport` host; Wasm has no host thread-exit destructor.
-priv fn thread_exit_attach(target: LlvmTarget) -> bool {
-    !target_is_wasm(target)
-}
+/// `RtMode.HostExport` host; Wasm and bare metal have no thread exit.
+priv fn thread_exit_attach(target: LlvmTarget) -> bool { target_hooks(target).thread_exit.is_some() }
 
 /// Native images that own a runtime unit emit the thread-exit hook so threads started outside
 /// Blood (a `--cdylib` host or C calling a `@c_fn` in a program) free their arena and flush their
@@ -75,38 +73,15 @@ pub fn thread_exit_hook(mode: RtMode, target: LlvmTarget) -> bool {
 /// `dllexport ` on a COFF `--cdylib` for a C entry point a host resolves by name; empty
 /// elsewhere (ELF/Mach-O export every default-visibility definition of the library).
 priv fn embed_dll(target: LlvmTarget) -> str {
-    if target_is_coff(target) { "dllexport " } else { "" }
+    if target_system(target).export_mark is .DllExport { "dllexport " } else { "" }
 }
 
-/// Thread-exit registration for foreign-thread arenas. Linux keeps a process-wide `pthread_key_t` and
-/// Windows an `FlsAlloc` index, each with the 0/1/2 create latch that keeps exactly one thread
-/// creating it (`@__blood_altstack_key_ok` reads the same way). Darwin has no key to share, only a
-/// thread-local mark that this thread already registered.
+/// The globals and C declarations of `target`'s thread-exit registration ([[ThreadExitHooks]]).
 pub fn write_embed_globals(mut out: str, link: str, target: LlvmTarget) {
-    if target_is_windows(target) {
-        out.push("@__blood_arena_fls = ${link}global i32 -1, align 4\n@__blood_arena_fls_ok = ${link}global i8 0, align 1\n")
-        ensure_rt_decl(mut out, "@FlsAlloc", "declare i32 @FlsAlloc(ptr) nounwind")
-        ensure_rt_decl(mut out, "@FlsSetValue", "declare i32 @FlsSetValue(i32, ptr) nounwind")
-        return
+    if target_hooks(target).thread_exit is .Some(exit) {
+        let write = exit.globals
+        write(mut out, link, target)
     }
-    if target_is_darwin(target) {
-        out.push("@__blood_arena_attached = internal thread_local global i8 0, align 1\n")
-        ensure_rt_decl(mut out, "@_tlv_atexit", "declare void @_tlv_atexit(ptr, ptr) nounwind")
-        ensure_rt_decl(mut out, "@pthread_main_np", "declare i32 @pthread_main_np() nounwind")
-        return
-    }
-    out.push("@__blood_arena_key = ${link}global i32 0, align 4\n@__blood_arena_key_ok = ${link}global i8 0, align 1\n")
-    let nonlazy_attr = c_nonlazybind_attr(target)
-    ensure_rt_decl(
-        mut out,
-        "@pthread_key_create",
-        "declare i32 @pthread_key_create(ptr, ptr) nounwind${nonlazy_attr}",
-    )
-    ensure_rt_decl(
-        mut out,
-        "@pthread_setspecific",
-        "declare i32 @pthread_setspecific(i32, ptr) nounwind${nonlazy_attr}",
-    )
 }
 
 /// `@__blood_arena_thread_attach`: register this thread's exit hook, so the thread's exit frees
@@ -116,38 +91,12 @@ pub fn write_embed_globals(mut out: str, link: str, target: LlvmTarget) {
 /// harmless (the same token), and a refused key leaves the arena in place and only the exit hook
 /// missing.
 ///
-/// Darwin frees an image's thread-locals from a `pthread` key of its own, created before ours, so a
-/// key destructor here would find a fresh zeroed block. `_tlv_atexit`, which C++ `thread_local`
-/// destructors use, runs first. It appends on every call, so `@__blood_arena_attached` keeps it to
-/// one registration. It also runs inside `exit()`, before `atexit` handlers that may still call in,
-/// so the main thread, whose memory the process gives back anyway, is marked but never registered.
+/// How it registers is the target's ([[ThreadExitHooks]]).
 pub fn write_thread_arena_attach(mut out: str, link: str, target: LlvmTarget) {
-    if target_is_darwin(target) {
-        out.push("define ${link}void @__blood_arena_thread_attach() noinline #0 {\nentry:\n  %ap = call ptr @llvm.threadlocal.address.p0(ptr @__blood_arena_attached)\n  %a = load i8, ptr %ap, align 1\n  %has = icmp ne i8 %a, 0\n  br i1 %has, label %done, label %mark\n")
-        out.push("mark:\n  store i8 1, ptr %ap, align 1\n  %mn = call i32 @pthread_main_np()\n  %main = icmp ne i32 %mn, 0\n  br i1 %main, label %done, label %bind\n")
-        out.push("bind:\n  call void @_tlv_atexit(ptr @__blood_arena_thread_dtor, ptr null)\n  br label %done\ndone:\n  ret void\n}\n\n")
-        return
+    if target_hooks(target).thread_exit is .Some(exit) {
+        let write = exit.attach
+        write(mut out, link)
     }
-    let pal = ptr_bytes(target_ptr_width(target))
-    // A non-null `pthread_setspecific`/`FlsSetValue` registration token, NOT an export-frame word-4
-    // sentinel: the pthread/FLS TLS runtime only needs a non-null value to fire the exit dtor.
-    let tok: str = if pal == 4u64 { "inttoptr (i32 1 to ptr)" } else { "inttoptr (i64 1 to ptr)" }
-    out.push("define ${link}void @__blood_arena_thread_attach() noinline #0 {\nentry:\n  br label %retry\n")
-    // One claim loop for both platforms: a thread that loses the create race re-reads and re-enters
-    // it rather than giving up, so every thread that ever adopts a block also ends up bound to the
-    // key and its exit frees that block. Giving up on a lost race leaked one block per racing thread.
-    if target_is_windows(target) {
-        out.push("retry:\n  %st = load atomic i8, ptr @__blood_arena_fls_ok acquire, align 1\n  %ready = icmp eq i8 %st, 2\n  br i1 %ready, label %bind, label %claim\n")
-        out.push("claim:\n  %kx = cmpxchg ptr @__blood_arena_fls_ok, i8 0, i8 1 acq_rel acquire\n  %won = extractvalue { i8, i1 } %kx, 1\n  br i1 %won, label %create, label %retry\n")
-        out.push("create:\n  %fl = call i32 @FlsAlloc(ptr @__blood_arena_thread_dtor)\n  %ok = icmp ne i32 %fl, -1\n  br i1 %ok, label %got, label %fail\ngot:\n  store i32 %fl, ptr @__blood_arena_fls, align 4\n  store atomic i8 2, ptr @__blood_arena_fls_ok release, align 1\n  br label %bind\nfail:\n  store atomic i8 0, ptr @__blood_arena_fls_ok release, align 1\n  br label %done\n")
-        out.push("bind:\n  %key = load i32, ptr @__blood_arena_fls, align 4\n  %sr = call i32 @FlsSetValue(i32 %key, ptr $tok)\n  br label %done\n")
-    } else {
-        out.push("retry:\n  %st = load atomic i8, ptr @__blood_arena_key_ok acquire, align 1\n  %ready = icmp eq i8 %st, 2\n  br i1 %ready, label %bind, label %claim\n")
-        out.push("claim:\n  %kx = cmpxchg ptr @__blood_arena_key_ok, i8 0, i8 1 acq_rel acquire\n  %won = extractvalue { i8, i1 } %kx, 1\n  br i1 %won, label %create, label %retry\n")
-        out.push("create:\n  %rc = call i32 @pthread_key_create(ptr @__blood_arena_key, ptr @__blood_arena_thread_dtor)\n  %ok = icmp eq i32 %rc, 0\n  br i1 %ok, label %created, label %fail\ncreated:\n  store atomic i8 2, ptr @__blood_arena_key_ok release, align 1\n  br label %bind\nfail:\n  store atomic i8 0, ptr @__blood_arena_key_ok release, align 1\n  br label %done\n")
-        out.push("bind:\n  %key = load i32, ptr @__blood_arena_key, align 4\n  %sr = call i32 @pthread_setspecific(i32 %key, ptr $tok)\n  br label %done\n")
-    }
-    out.push("done:\n  ret void\n}\n\n")
 }
 
 /// Optional `std.rt.buf_flush` call line for thread-exit teardown and `blood_thread_leave`.
@@ -160,19 +109,20 @@ priv fn buf_flush_call_ir(buf_flush: Option<UnitSym>) -> str {
 
 /// `@__blood_arena_thread_dtor`: the thread-exit hook the key calls. The exiting thread still owns
 /// its TLS, so this runs `@__blood_arena_foreign_exit` and then `buf_flush` (when linked) to drain
-/// `%BufCacheExt`, free lists and owned slabs. Darwin clears the registration mark afterward so
-/// `buf_flush` cannot re-register `_tlv_atexit`, while a later exit hook that calls back into
-/// Blood registers again.
+/// `%BufCacheExt`, free lists and owned slabs, and then what the target does after that
+/// ([[ThreadExitHooks.after_flush]]).
 pub fn write_thread_arena_dtor(
     mut out: str, link: str, target: LlvmTarget, buf_flush: Option<UnitSym>,
 ) {
     let flush_call = buf_flush_call_ir(buf_flush)
-    let unmark: str = if target_is_darwin(target) {
-        "  %ap = call ptr @llvm.threadlocal.address.p0(ptr @__blood_arena_attached)\n  store i8 0, ptr %ap, align 1\n"
-    } else { "" }
     out.push("define ${link}void @__blood_arena_thread_dtor(ptr %v) cold noinline #0 {\n")
     out.push("entry:\n  call void @__blood_arena_foreign_exit()\n")
-    out.push("${flush_call}${unmark}  ret void\n}\n\n")
+    out.push(flush_call)
+    if target_hooks(target).thread_exit is .Some(exit) {
+        let after = exit.after_flush
+        after(mut out)
+    }
+    out.push("  ret void\n}\n\n")
 }
 
 /// `@__blood_trap_guard_reset`: clear the thread's last trap record before a guarded call, so a
@@ -555,7 +505,7 @@ pub fn write_cdylib_run_job(mut out: str, link: str, target: LlvmTarget, pal: u6
     let trap_word = std.rt.TLS_JOB_TRAP_CODE / 8u64
     let fallback = std.rt.TRAP_ASSERTION_FAILED.to_u64()
     let owned_sentinel: str = export_frame_sentinel_ir(pal, EXPORT_FRAME_ARENA_OWNED)
-    let unwind_eh: bool = target_is_darwin(target) && apple_objc
+    let unwind_eh: bool = target_system(target).objc_runtime && apple_objc
     let pers: str = if unwind_eh { " personality ptr @__blood_export_personality" } else { "" }
     let run_call: str = if unwind_eh {
         "  %r = invoke fastcc i8 %fp(ptr %ep)\n          to label %eh_ok unwind label %eh_cleanup\neh_ok:\n"

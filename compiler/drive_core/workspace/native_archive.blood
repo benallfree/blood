@@ -30,7 +30,7 @@ priv enum NativeArchiveFormat {
 /// LLVM triple for Linux musl (triple-only in `docs/targets.md`) and `t.profile().spelling()`
 /// otherwise.
 pub fn native_archive_target_name(t: Target) -> str {
-    if t.is_musl() { t.triple() } else { t.profile().spelling() }
+    if t.toolchain().musl { t.triple() } else { t.profile().spelling() }
 }
 
 /// Whether `s` is an exact 64-character lowercase ASCII hexadecimal SHA-256 digest.

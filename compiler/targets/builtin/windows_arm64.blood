@@ -1,0 +1,29 @@
+/// Windows on arm64.
+namespace compiler;
+
+pub const TARGET_WINDOWS_ARM64: TargetDefinition = TargetDefinition {
+    target: .Aarch64Windows,
+    name: .Some("windows-arm64"),
+    triple: "aarch64-pc-windows-msvc",
+    cpu: CPU_ARM64,
+    c_abi: .Aapcs64, c_bool_ext: .None,
+    c_callers_extend: true, stack_probe_attrs: STACK_PROBE_WIN_ATTRS,
+    c_ignores_record_align: false, c_packs_stack_args: false, trap_sites_point_to_owner: false,
+    clang_triple: .None, std_archive: false,
+    variadic_floats_in_gprs: true, objc_stret: false,
+    data_layout: "e-m:w-p270:32:32-p271:32:32-p272:64:64-p:64:64-i32:32-i64:64-i128:128-n32:64-S128-Fn32",
+    cpu_flag: .Some("-march=armv8-a+lse+crypto"),
+    // MSVC's `_JBLEN` is 24 `u64`s on arm64.
+    setjmp: TargetSetjmpAbi {
+        setjmp_sym: "_setjmpex",
+        longjmp_sym: "longjmp",
+        setjmp_decl: "declare i32 @_setjmpex(ptr, ptr) returns_twice nounwind",
+        longjmp_decl: "declare void @longjmp(ptr, i32) noreturn nounwind",
+        frame_intrinsic_sym: .Some("llvm.sponentry.p0"),
+        frame_intrinsic_decl: .Some(DECL_SPONENTRY),
+        frame_call_ir: .Some("call ptr @llvm.sponentry.p0()"),
+        jmp_buf_bytes: 192,
+        jmp_buf_align: 8,
+    },
+    ..TARGET_WINDOWS_X64
+}

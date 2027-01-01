@@ -17,6 +17,7 @@ Repository verification scripts, conformance harnesses, fuzzers, release helpers
 | [`mutants/`](mutants/) | Standalone curated semantic mutation-testing catalog and runner (`mutants.main`) |
 | [`own-shadow/`](own-shadow/) | Standalone differential checker for `blood --json check` verdicts and answers (`own_shadow.main`) |
 | [`prof/`](prof/) | Lightweight Linux `LD_PRELOAD` profiling helpers |
+| [`svd-registers/`](svd-registers/) | Generates a chip's register package, such as `pkg/nrf52840`, from its SVD file |
 | [`tls-bogo/`](tls-bogo/) | BoringSSL BoGo TLS 1.3 protocol conformance shim for `pkg/tls` |
 | [`tls-limbo/`](tls-limbo/) | Pure-Blood verifier for pinned C2SP `x509-limbo` vectors |
 | [`ui-preview/`](ui-preview/) | Stages a single-file `ui.App` preview in the browser |

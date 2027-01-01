@@ -1,0 +1,90 @@
+/// Nordic's nRF52 chips: their memory and interrupts from the product specifications, and the register
+/// writes they need after reset, which are the fixes from Nordic's errata sheets and debug access.
+/// Fixes for engineering samples (nRF52832 variants 3 and 4, nRF52840 variant 0) are left out.
+namespace compiler;
+
+pub const CHIP_NRF52805: TargetChip = TargetChip {
+    flash_origin: 0, flash_bytes: 192 * 1024, ram_origin: 0x2000_0000, ram_bytes: 24 * 1024,
+    irq_count: 26, core: .CortexM4, uf2_family: .None,
+}
+pub const CHIP_NRF52810: TargetChip = TargetChip {
+    flash_origin: 0, flash_bytes: 192 * 1024, ram_origin: 0x2000_0000, ram_bytes: 24 * 1024,
+    irq_count: 30, core: .CortexM4, uf2_family: .None,
+}
+pub const CHIP_NRF52811: TargetChip = CHIP_NRF52810
+pub const CHIP_NRF52820: TargetChip = TargetChip {
+    flash_origin: 0, flash_bytes: 256 * 1024, ram_origin: 0x2000_0000, ram_bytes: 32 * 1024,
+    irq_count: 40, core: .CortexM4, uf2_family: .Some(0x820D_9A5F),
+}
+/// The 512 KiB part (variant AA).
+pub const CHIP_NRF52832: TargetChip = TargetChip {
+    flash_origin: 0, flash_bytes: 512 * 1024, ram_origin: 0x2000_0000, ram_bytes: 64 * 1024,
+    irq_count: 39, core: .CortexM4F, uf2_family: .None,
+}
+pub const CHIP_NRF52833: TargetChip = TargetChip {
+    flash_origin: 0, flash_bytes: 512 * 1024, ram_origin: 0x2000_0000, ram_bytes: 128 * 1024,
+    irq_count: 48, core: .CortexM4F, uf2_family: .Some(0x621E_937A),
+}
+pub const CHIP_NRF52840: TargetChip = TargetChip {
+    flash_origin: 0, flash_bytes: 1024 * 1024, ram_origin: 0x2000_0000, ram_bytes: 256 * 1024,
+    irq_count: 48, core: .CortexM4F, uf2_family: .Some(0xADA5_2840),
+}
+
+/// The silicon variant, as Nordic's errata sheets number them, in the factory registers. The first
+/// nRF52832s left those blank, so the core's ROM table tells.
+priv const NRF52_REVISION: ChipRevision = ChipRevision { at: 0x1000_0134, blank: .None }
+priv const NRF52832_REVISION: ChipRevision = ChipRevision {
+    at: 0x1000_0134,
+    blank: .Some(BlankRevision { when_blank: 0x1000_0130, at: 0xF000_0FE8, shift: 4, mask: 15 }),
+}
+
+/// What `chip` needs, in the order Nordic's start-up code does it.
+priv fn nrf52_writes(chip: Nrf52Chip) -> Vec<StartupWrite> {
+    let writes: Vec<StartupWrite> = []
+    let ram_retention: u32 = 0x4000_0EE4
+    // 12, COMP: the reference ladder's calibration is not loaded.
+    if chip is .Nrf52832 { writes.push(StartupWrite { change: .Copy { to: 0x4001_3540, from: 0x1000_0324, mask: 0x1F00, shift: 8 } }) }
+    // 31, CLOCK: the oscillator calibration is not loaded.
+    if chip is .Nrf52805 | .Nrf52810 | .Nrf52811 | .Nrf52832 {
+        writes.push(StartupWrite { change: .Copy { to: 0x4000_053C, from: 0x1000_0244, mask: 0xE000, shift: 13 } })
+    }
+    // 36, CLOCK: EVENTS_DONE, EVENTS_CTTO and CTIV survive a reset.
+    for register in [0x4000_010Cu32, 0x4000_0110, 0x4000_0538] {
+        writes.push(StartupWrite { change: .Set { to: register, value: 0 } })
+    }
+    // 66, TEMP: the slopes, intercepts and segment ends of the sensor's curve are not loaded.
+    let curve_from: u32 = if chip is .Nrf52832 { 5 } else { 0 }
+    for (to, from, count) in [(0x4000_C520u32, 0x1000_0404u32, 6u32), (0x4000_C540, 0x1000_041C, 6), (0x4000_C560, 0x1000_0434, 5)] {
+        writes.push(StartupWrite { change: .CopyWords { to, from, count }, from: curve_from })
+    }
+    // 108, RAM: contents may be lost when waking from sleep.
+    if chip is .Nrf52832 { writes.push(StartupWrite { change: .Copy { to: ram_retention, from: 0x1000_0258, mask: 0x4F, shift: 0 } }) }
+    // 136, POWER: a pin reset also sets other flags in RESETREAS.
+    writes.push(StartupWrite { change: .KeepOnly { to: 0x4000_0400, bits: 1 } })
+    // 182, RADIO: the writes for 102, 106 and 107 are switched off.
+    if chip is .Nrf52832 { writes.push(StartupWrite { change: .SetBits { to: 0x4000_173C, bits: 0x400 }, from: 6 }) }
+    // 217, RAM: contents may be lost when waking from sleep.
+    match chip {
+        .Nrf52805 | .Nrf52811 => writes.push(StartupWrite { change: .SetBits { to: ram_retention, bits: 0xF } })
+        .Nrf52810 => writes.push(StartupWrite { change: .SetBits { to: ram_retention, bits: 0xF }, from: 1, to: 1 })
+        .Nrf52820 | .Nrf52832 | .Nrf52833 | .Nrf52840 => {}
+    }
+    // Later silicon locks the debug port at every reset until software writes APPROTECT.DISABLE.
+    // Copying the setting from UICR keeps the port open unless the owner of the chip locked it.
+    let protect_from: u32 = match chip {
+        .Nrf52805 | .Nrf52811 | .Nrf52833 => 1
+        .Nrf52810 => 2
+        .Nrf52820 => 3
+        .Nrf52840 => 5
+        .Nrf52832 => 7
+    }
+    writes.push(StartupWrite { change: .CopyWords { to: 0x4000_0558, from: 0x1000_1208, count: 1 }, from: protect_from })
+    writes
+}
+
+pub fn nrf52_startup(chip: Nrf52Chip) -> ChipStartup {
+    ChipStartup {
+        revision: if chip is .Nrf52832 { NRF52832_REVISION } else { NRF52_REVISION },
+        writes: nrf52_writes(chip),
+    }
+}

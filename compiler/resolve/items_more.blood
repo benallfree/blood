@@ -302,12 +302,12 @@ priv fn item_fn_head_owned(mut c: Ctx, it: blood.SurfaceItem, move sig: FnSigPar
             }
             let bad = word_reject(blood.Code.UnsupportedType, a.span, "@target_feature expects `x86: \"<feature>\"` arguments")
             for arg in a.args {
-                if arg.key != "x86" || arg.value.index() >= c.s.exprs.len() { fail bad }
+                if !compiler.is_target_feature_cpu(arg.key) || arg.value.index() >= c.s.exprs.len() { fail bad }
                 let blood.SurfaceExprKind.Lit { spelling } = c.s.exprs[arg.value.index()].kind else { fail bad }
                 if !blood.is_string_literal(spelling) { fail bad }
                 let word = attr_text(spelling, a.span)?
                 let bit: u16 = for row in compiler.TARGET_FEATURE_WORDS {
-                    if row.name == word { break row.bit }
+                    if row.cpu == arg.key && row.name == word { break row.bit }
                 } else { fail word_reject(blood.Code.UnsupportedType, a.span, "unknown @target_feature `$word`") }
                 if (target_features & bit) != 0u16 {
                     fail word_reject(blood.Code.UnsupportedType, a.span, "duplicate feature `$word` in @target_feature")

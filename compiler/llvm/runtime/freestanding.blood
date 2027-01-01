@@ -66,7 +66,7 @@ priv fn freestanding_rt_ir(rt: RtInput, target: LlvmTarget, pages: FreestandingP
     if rt.mode is RtMode.Shared {
         fail BodyGap { reason: "shared runtime is supplied by the host" }
     }
-    if !target_is_freestanding(target) {
+    if !(target_hooks(target).freestanding_runtime is .Some) {
         fail BodyGap { reason: "freestanding runtime requires a freestanding target, got ${rt.target}" }
     }
     if !(target_ptr_width(target) is PtrWidth.B32) {
@@ -104,7 +104,7 @@ priv fn freestanding_rt_ir(rt: RtInput, target: LlvmTarget, pages: FreestandingP
     out.push("\n")
     push_freestanding_intrinsics(mut out, pages)
     push_freestanding_globals(mut out, target, rt.mode, link, rt.arena_capacity_bytes, frame, host_exports, pages)
-    if target_is_wasm(target) { ensure_wasm_latch_runtime(mut out, link) }
+    if target_system(target).refuses_calls_after_trap { ensure_wasm_latch_runtime(mut out, link) }
     push_freestanding_allocator(mut out, target, link, host_exports, pages)
     push_freestanding_libc_primitives(mut out, link)
     push_freestanding_rtsys_stubs(mut out, link)
@@ -114,7 +114,7 @@ priv fn freestanding_rt_ir(rt: RtInput, target: LlvmTarget, pages: FreestandingP
     let arena_release = emit_rt_arena_release_decl(mut out, rt)
     push_freestanding_cell_and_arena(mut out, target, link, rt.mode, frame, arena_release)
     push_freestanding_unwind_and_jobs(mut out, link)
-    let suffix = target_cpu_attr_suffix(rt.target_attrs)
+    let suffix = target_cpu_attr_suffix(target, rt.target_attrs)
     out.push("\nattributes #0 = { nounwind \"no-builtins\" \"frame-pointer\"=\"non-leaf\" \"less-precise-fpmad\"=\"false\" \"no-infs-fp-math\"=\"false\" \"no-nans-fp-math\"=\"false\" \"unsafe-fp-math\"=\"false\"${suffix} }\nattributes #1 = { cold noreturn nounwind \"no-builtins\" }\n")
     out
 }
@@ -450,7 +450,7 @@ priv fn push_freestanding_alloc_libc(mut out: str, link: str, fresh_pages: Frees
 }
 
 priv fn freestanding_export_attr(target: LlvmTarget, name: str) -> str {
-    if target_is_wasm(target) { "\"wasm-export-name\"=\"$name\" " } else { "" }
+    if target_system(target).export_mark is .WasmName { "\"wasm-export-name\"=\"$name\" " } else { "" }
 }
 
 priv fn push_freestanding_allocator(mut out: str, target: LlvmTarget, link: str, host_exports: FreestandingHostExports, pages: FreestandingPageSource) {
@@ -464,7 +464,7 @@ priv fn push_freestanding_allocator(mut out: str, target: LlvmTarget, link: str,
             freestanding_export_attr(target, "__blood_last_trap_ptr"),
         )
     }
-    if target_is_wasm(target) {
+    if target_system(target).refuses_calls_after_trap {
         push_ir_fn(mut out, "define ${h_link}ptr @blood_alloc(i32 %size, i32 %align) ${alloc_exp}#0", [
             ("entry", ["call void @__blood_wasm_enter()", "%p = call ptr @__blood_wasm_alloc(i32 %size, i32 %align)", "call void @__blood_wasm_leave()", "ret ptr %p"]),
         ])
@@ -728,7 +728,7 @@ priv fn push_freestanding_traps_and_fail(mut out: str, target: LlvmTarget, link:
     out.push("define ${link}void @__blood_blame(ptr %party, ptr %fn_name, i32 %expr_id) cold noinline #0 {\nentry:\n  ret void\n}\n\n")
     let rec_id_insts: Vec<str> = ["store volatile i32 %kind, ptr @__blood_last_trap, align 4", "%p1 = getelementptr inbounds { i32, i32, ptr, i32 }, ptr @__blood_last_trap, i32 0, i32 1", "store volatile i32 %expr_id, ptr %p1, align 4", "%p2 = getelementptr inbounds { i32, i32, ptr, i32 }, ptr @__blood_last_trap, i32 0, i32 2", "store volatile i32 %fn_id, ptr %p2, align 4", "%p3 = getelementptr inbounds { i32, i32, ptr, i32 }, ptr @__blood_last_trap, i32 0, i32 3", "store volatile i32 0, ptr %p3, align 4"]
     let ascii_insts: Vec<str> = ["%len32 = call i32 @strlen(ptr %fn_name)", "store volatile i32 %kind, ptr @__blood_last_trap, align 4", "%p1 = getelementptr inbounds { i32, i32, ptr, i32 }, ptr @__blood_last_trap, i32 0, i32 1", "store volatile i32 %expr_id, ptr %p1, align 4", "%p2 = getelementptr inbounds { i32, i32, ptr, i32 }, ptr @__blood_last_trap, i32 0, i32 2", "store volatile ptr %fn_name, ptr %p2, align 4", "%p3 = getelementptr inbounds { i32, i32, ptr, i32 }, ptr @__blood_last_trap, i32 0, i32 3", "store volatile i32 %len32, ptr %p3, align 4"]
-    if target_is_wasm(target) {
+    if target_system(target).refuses_calls_after_trap {
         rec_id_insts.push(WASM_LATCH_RETIRE_IR.clone())
         ascii_insts.push(WASM_LATCH_RETIRE_IR.clone())
     }
@@ -852,10 +852,10 @@ priv fn push_freestanding_cell_and_arena(mut out: str, target: LlvmTarget, link:
         ("free_block", free_block),
         ("done", ["ret void"]),
     ])
-    let is_wasm = target_is_wasm(target)
+    let refuses_calls = target_system(target).refuses_calls_after_trap
     if frame is FreestandingExportFrame.Tracked {
         out.push("@__blood_export_frame = ${link}${tls} global ptr null, align 8\n")
-        let enter_insts: Vec<str> = if is_wasm { ["call void @__blood_wasm_enter()"] } else { [] }
+        let enter_insts: Vec<str> = if refuses_calls { ["call void @__blood_wasm_enter()"] } else { [] }
         for ins in ["%hp = call ptr @llvm.threadlocal.address.p0(ptr @__blood_export_frame)", "%prev = load ptr, ptr %hp, align 4", "store ptr %prev, ptr %f, align 4", "%f3 = getelementptr inbounds [$EXPORT_FRAME_WORDS x i64], ptr %f, i64 0, i64 3", "store i64 %wm, ptr %f3, align 8", "%f4 = getelementptr inbounds [$EXPORT_FRAME_WORDS x i64], ptr %f, i64 0, i64 4", "store ptr %owned, ptr %f4, align 4", "store ptr %f, ptr %hp, align 4", "ret void"] {
             enter_insts.push(ins.clone())
         }
@@ -863,12 +863,12 @@ priv fn push_freestanding_cell_and_arena(mut out: str, target: LlvmTarget, link:
             ("entry", enter_insts),
         ])
         let leave_insts: Vec<str> = ["%hp = call ptr @llvm.threadlocal.address.p0(ptr @__blood_export_frame)", "%prev = load ptr, ptr %f, align 4", "store ptr %prev, ptr %hp, align 4"]
-        if is_wasm { leave_insts.push("call void @__blood_wasm_leave()") }
+        if refuses_calls { leave_insts.push("call void @__blood_wasm_leave()") }
         leave_insts.push("ret void")
         push_ir_fn(mut out, "define ${link}void @__blood_export_leave(ptr %f) #0", [
             ("entry", leave_insts),
         ])
-    } else if is_wasm {
+    } else if refuses_calls {
         out.push("define ${link}void @__blood_export_enter(ptr %f, ptr %owned, i64 %wm) #0 {\nentry:\n  call void @__blood_wasm_enter()\n  ret void\n}\n")
         out.push("define ${link}void @__blood_export_leave(ptr %f) #0 {\nentry:\n  call void @__blood_wasm_leave()\n  ret void\n}\n")
     } else {

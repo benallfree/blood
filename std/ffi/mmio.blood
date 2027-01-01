@@ -1,0 +1,108 @@
+/// Device registers at fixed addresses.
+///
+/// Each call is exactly one 32-bit load or store that the compiler never drops, repeats, merges
+/// or reorders against another one here. Ordinary memory accesses may still move across them.
+/// `addr` must be a 4-byte-aligned register of the running chip: nothing checks it.
+namespace std.ffi.mmio;
+
+/// The 32-bit register at `addr`.
+pub fn read(addr: u64) -> u32 needs { std.Unsafe } = @intrinsic("volatile_load_at")
+
+/// Writes `value` to the 32-bit register at `addr`.
+pub fn write(addr: u64, value: u32) needs { std.Unsafe } = @intrinsic("volatile_store_at")
+
+/// A register that a program can read and write.
+///
+/// Making one touches nothing: only its methods reach the device. A chip's package names its
+/// registers with these types, so using one the wrong way round does not compile:
+///
+/// ```blood
+/// let button = gpio.P0.pin_cnf(11)
+/// button.write(gpio.PIN_CNF_PULL.of(gpio.PIN_CNF_PULL_PULLUP))
+/// button.set(gpio.PIN_CNF_SENSE, gpio.PIN_CNF_SENSE_LOW)
+/// ```
+@derive(Copy)
+pub struct Register { priv addr: u64 }
+
+/// A register that a program can only read.
+@derive(Copy)
+pub struct ReadOnly { priv addr: u64 }
+
+/// A register that a program can only write.
+@derive(Copy)
+pub struct WriteOnly { priv addr: u64 }
+
+/// Neighboring bits of a register that hold one value.
+@derive(Copy)
+pub struct Field {
+    /// The position of the lowest bit.
+    priv shift: u32
+    /// The largest value that fits.
+    priv max: u32
+}
+
+/// The register at `addr`.
+@inline
+pub fn Register.at(addr: u64) -> Register { Register { addr } }
+
+/// The register at `addr`.
+@inline
+pub fn ReadOnly.at(addr: u64) -> ReadOnly { ReadOnly { addr } }
+
+/// The register at `addr`.
+@inline
+pub fn WriteOnly.at(addr: u64) -> WriteOnly { WriteOnly { addr } }
+
+/// The register's address, which some devices take as a value: nRF52's PPI connects an event
+/// register to a task register this way.
+@inline
+pub fn Register.addr(r: Register) -> u32 { r.addr.to_u32() }
+
+/// The register's address.
+@inline
+pub fn ReadOnly.addr(r: ReadOnly) -> u32 { r.addr.to_u32() }
+
+/// The register's address.
+@inline
+pub fn WriteOnly.addr(r: WriteOnly) -> u32 { r.addr.to_u32() }
+
+/// The whole register.
+@inline
+pub fn Register.read(r: Register) -> u32 needs { std.Unsafe } { read(r.addr) }
+
+/// The whole register.
+@inline
+pub fn ReadOnly.read(r: ReadOnly) -> u32 needs { std.Unsafe } { read(r.addr) }
+
+/// Writes the whole register.
+@inline
+pub fn Register.write(r: Register, word: u32) needs { std.Unsafe } { write(r.addr, word) }
+
+/// Writes the whole register.
+@inline
+pub fn WriteOnly.write(r: WriteOnly, word: u32) needs { std.Unsafe } { write(r.addr, word) }
+
+/// Reads the register, puts `value` in `field` and writes it back. The other bits are written
+/// back as they were read, so don't use this on a register where writing a 1 has an effect.
+@inline
+pub fn Register.set(r: Register, field: Field, value: u32) needs { std.Unsafe } {
+    r.write(field.replace(r.read(), value))
+}
+
+/// The field from bit `low` to bit `high`, counting from 0.
+@inline
+pub fn Field.bits(low: u32, high: u32) -> Field requires low <= high && high < 32 {
+    Field { shift: low, max: std.u32.MAX >> (31 - (high - low)) }
+}
+
+/// `value` moved to the field's place, with every other bit 0. Join several with `|`.
+@inline
+pub fn Field.of(f: Field, value: u32) -> u32 requires value <= f.max { value << f.shift }
+
+/// The field's value in `word`, which was read from the register.
+@inline
+pub fn Field.get(f: Field, word: u32) -> u32 { word >> f.shift & f.max }
+
+/// `word` with the field changed to `value`.
+@inline
+pub fn Field.replace(f: Field, word: u32, value: u32) -> u32 { word & ~(f.max << f.shift) | f.of(value) }

@@ -650,6 +650,14 @@ pub fn needed_unit_rt_syms(
     out
 }
 
+/// Adds the trap [[compiler.fold_target_probes]] leaves in the blocks it cuts. The cut runs after
+/// `needed_unit_rt_syms` has read the unit, so a unit that calls a target probe asks for it here.
+pub fn need_target_probe_trap(mut needed: Vec<str>, callees: Vec<UnitCallee>) {
+    if unit_target_probe_defs(callees).is_empty() { return }
+    let trap = rt_lo_sym(RtLoBit.TrapAssertionFailed)
+    if !needed.contains(trap) { needed.push(trap) }
+}
+
 /// Zero-allocation membership check matching `needed_unit_rt_syms`: returns the first missing
 /// runtime symbol not present in `have_rt` (in `needed_unit_rt_syms` order), or `Option.None`
 /// when all required symbols are present.

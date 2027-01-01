@@ -26,7 +26,7 @@ priv struct PkgCatalogEntry {
 }
 
 /// Public first-party packages in `pkg/README.md` category and row order.
-priv const PKG_CATALOG: [PkgCatalogEntry; 131] = [
+priv const PKG_CATALOG: [PkgCatalogEntry; 132] = [
     PkgCatalogEntry { name: r#"arrow"#, category: r#"Data formats"#, summary: r#"Apache Arrow arrays, record batches, compute kernels and IPC files"#, caps: r#""#, early: true, external: true, ffi: .Absent, keywords: r#"columnar,ipc"# },
     PkgCatalogEntry { name: r#"bibtex"#, category: r#"Data formats"#, summary: r#"BibTeX database reader"#, caps: r#""#, early: true, external: true, ffi: .Absent, keywords: r#"bibliography,citation"# },
     PkgCatalogEntry { name: r#"cbor"#, category: r#"Data formats"#, summary: r#"CBOR encoding and decoding"#, caps: r#""#, early: true, external: true, ffi: .Absent, keywords: r#"binary,rfc8949"# },
@@ -150,6 +150,7 @@ priv const PKG_CATALOG: [PkgCatalogEntry; 131] = [
     PkgCatalogEntry { name: r#"log"#, category: r#"Systems and testing"#, summary: r#"where `std.Log` output goes: stderr, files or memory"#, caps: r#"Clock,Env,Fs,Stdio"#, early: false, external: true, ffi: .Absent, keywords: r#"logger,logging,sink,structured"# },
     PkgCatalogEntry { name: r#"lua"#, category: r#"Systems and testing"#, summary: r#"sandboxed Lua 5.1 interpreter"#, caps: r#""#, early: true, external: true, ffi: .Absent, keywords: r#""# },
     PkgCatalogEntry { name: r#"metrics"#, category: r#"Systems and testing"#, summary: r#"Prometheus counters, gauges and histograms"#, caps: r#""#, early: true, external: true, ffi: .Absent, keywords: r#"counter,gauge,histogram,observability,prometheus"# },
+    PkgCatalogEntry { name: r#"nrf52840"#, category: r#"Systems and testing"#, summary: r#"nRF52840 device registers"#, caps: r#""#, early: true, external: true, ffi: .Absent, keywords: r#""# },
     PkgCatalogEntry { name: r#"objc"#, category: r#"Systems and testing"#, summary: r#"Objective-C interop"#, caps: r#""#, early: false, external: false, ffi: .Own, keywords: r#""# },
     PkgCatalogEntry { name: r#"otel"#, category: r#"Systems and testing"#, summary: r#"OpenTelemetry tracing and codecs"#, caps: r#"Clock,Env,Random"#, early: true, external: true, ffi: .Absent, keywords: r#"observability,opentelemetry,otlp,span,trace,tracing"# },
     PkgCatalogEntry { name: r#"otel.grpc"#, category: r#"Systems and testing"#, summary: r#"OTLP/gRPC export for traces, metrics and logs"#, caps: r#"Clock,Env,Fs,Net,Process,Random,Scheduler"#, early: true, external: true, ffi: .Absent, keywords: r#""# },

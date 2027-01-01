@@ -304,7 +304,7 @@ priv fn target_features_attr(mut o: Out, mask: u16) fails { blood.Unsupported } 
     for row in compiler.TARGET_FEATURE_WORDS {
         if (mask & row.bit) != 0u16 {
             item_comma(n, mut o); n = n + 1
-            put(mut o, "x86${colon} "); put(mut o, quoted_item(row.name))
+            put(mut o, "${row.cpu}${colon} "); put(mut o, quoted_item(row.name))
         }
     }
     put(mut o, rp)

@@ -1,0 +1,40 @@
+/// Programs for Nordic's nRF52 chips, with no operating system.
+///
+/// The vendor field of each triple names the chip, so a triple alone still selects its memory map.
+/// LLVM reads an unrecognized vendor as `unknown` and picks the bare-metal Arm toolchain.
+namespace compiler;
+
+pub const TARGET_NRF52805: TargetDefinition =
+    chip_target(.Nrf52805, move "nrf52805", move "thumbv7em-nrf52805-none-eabi", CHIP_NRF52805)
+pub const TARGET_NRF52810: TargetDefinition =
+    chip_target(.Nrf52810, move "nrf52810", move "thumbv7em-nrf52810-none-eabi", CHIP_NRF52810)
+pub const TARGET_NRF52811: TargetDefinition =
+    chip_target(.Nrf52811, move "nrf52811", move "thumbv7em-nrf52811-none-eabi", CHIP_NRF52811)
+pub const TARGET_NRF52820: TargetDefinition =
+    chip_target(.Nrf52820, move "nrf52820", move "thumbv7em-nrf52820-none-eabi", CHIP_NRF52820)
+pub const TARGET_NRF52832: TargetDefinition =
+    chip_target(.Nrf52832, move "nrf52832", move "thumbv7em-nrf52832-none-eabihf", CHIP_NRF52832)
+pub const TARGET_NRF52833: TargetDefinition =
+    chip_target(.Nrf52833, move "nrf52833", move "thumbv7em-nrf52833-none-eabihf", CHIP_NRF52833)
+pub const TARGET_NRF52840: TargetDefinition =
+    chip_target(.Nrf52840, move "nrf52840", move "thumbv7em-nrf52840-none-eabihf", CHIP_NRF52840)
+
+priv fn nrf52805_startup() -> ChipStartup { nrf52_startup(.Nrf52805) }
+priv fn nrf52810_startup() -> ChipStartup { nrf52_startup(.Nrf52810) }
+priv fn nrf52811_startup() -> ChipStartup { nrf52_startup(.Nrf52811) }
+priv fn nrf52820_startup() -> ChipStartup { nrf52_startup(.Nrf52820) }
+priv fn nrf52832_startup() -> ChipStartup { nrf52_startup(.Nrf52832) }
+priv fn nrf52833_startup() -> ChipStartup { nrf52_startup(.Nrf52833) }
+priv fn nrf52840_startup() -> ChipStartup { nrf52_startup(.Nrf52840) }
+
+pub fn nrf52_hooks(chip: Nrf52Chip) -> TargetHooks {
+    cortex_m_hooks(.Some(match chip {
+        .Nrf52805 => nrf52805_startup,
+        .Nrf52810 => nrf52810_startup,
+        .Nrf52811 => nrf52811_startup,
+        .Nrf52820 => nrf52820_startup,
+        .Nrf52832 => nrf52832_startup,
+        .Nrf52833 => nrf52833_startup,
+        .Nrf52840 => nrf52840_startup,
+    }))
+}

@@ -12,7 +12,7 @@ priv fn edge_symbol(name: str, kind: compiler.ObjSymKind, at: u64) -> compiler.O
 
 priv fn veneer_object(mut b: blood.dev.Bridges, edges: Vec<blood.dev.UnitEdge>) -> Vec<u8> fails { blood.dev.BackendFault } {
     if edges.len() == 0 { return [] }
-    let text = compiler.a64_new()
+    let text = compiler.CodeBuffer.new()
     let defs: Vec<compiler.ObjSymDef> = []
     let names = Set.new<str>()
     names.insert(PROVIDER_ENTRIES.clone())
@@ -21,7 +21,7 @@ priv fn veneer_object(mut b: blood.dev.Bridges, edges: Vec<blood.dev.UnitEdge>) 
         let raw = edge.symbol
         if !raw.starts_with("_") || raw.len < 2 || raw.contains("\0") || names.contains(raw) { fail invalid("bad provider symbol $raw") }
         names.insert(raw.clone())
-        let at = compiler.a64_len(text)
+        let at = text.len()
         match edge.target {
             .Body(slot) => {
                 defs.push(edge_symbol(raw, .Global, at))

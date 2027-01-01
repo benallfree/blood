@@ -217,8 +217,6 @@ pub enum ProfileKind { StdStoreDrift, ViewCloneInLoop, EvictedLeafInLoop, LoopTr
 pub enum ProfileBuildMode { Static, Hybrid, Release }
 @derive(Copy)
 pub enum SpillRemark { Absent, Present }
-@derive(Copy)
-pub enum ProfArch { X86_64, Aarch64, Other }
 @derive(std.Eq, std.Show, std.Json, Copy)
 pub struct ProfBinSizes { binary_bytes: u64, text_bytes: u64, stripped_bytes: u64 }
 @derive(std.Eq, std.Show, Copy)
@@ -246,14 +244,14 @@ pub struct ProfileReceipt {
     user_ns: u64 = 0u64, sys_ns: u64 = 0u64, no_checksum: bool = false, allow_exit: Vec<u8> = [],
     alloc_source: Option<str> = Option.None }
 pub struct ProfObjFn {
-    sym: str, arch: ProfArch, code_off: u64, code_len: u64, relocs: Vec<str>,
+    sym: str, arch: Option<compiler.TargetArch>, code_off: u64, code_len: u64, relocs: Vec<str>,
     has_abi_under: bool = false,
 }
 pub struct ProfBirFacts { name: str, file: str = "", line: u32 = 0, has_loop: bool = false, view_clone_ops: u64 = 0, loop_trap_ops: u64 = 0, loop_callees: Vec<str> = [], leaf: ProfLeafInfo = ProfLeafInfo {} }
 @derive(std.Eq, std.Show, Copy)
 pub struct ProfChildMeta { checksum: Option<u64>, heap_allocs: Option<u64>, heap_bytes: Option<u64>, buffer_copies: Option<u64> }
 @derive(Copy)
-priv struct ElfShInfo { arch: ProfArch, shoff: u64, shent: u64, shnum: u64, shstr_o: u64, shstr_e: u64 }
+priv struct ElfShInfo { arch: Option<compiler.TargetArch>, shoff: u64, shent: u64, shnum: u64, shstr_o: u64, shstr_e: u64 }
 @derive(Eq, Ord)
 priv struct ProfOrder { kind_rank: u8, inv_count: u64, name: str, cause: str }
 @derive(Eq, Ord)
@@ -558,7 +556,7 @@ priv fn prof_fmt_delta_pct(v: Option<f64>) -> str { match v { Option.Some(value)
 priv fn prof_fmt_kib(v: u64) -> str { if v >= 1_048_576 { "${prof_fmt_f64(v.to_f64() / 1_048_576.0, 1u8)}MiB" } else if v >= 1024 { "${prof_fmt_f64(v.to_f64() / 1024.0, 1u8)}KiB" } else { "${v}B" } }
 priv fn prof_elf_sh(b: [u8]) -> Option<ElfShInfo> {
     if !prof_is_elf64(b) { return Option.None }
-    let em = prof_u16(b, 18); let arch = if em == 62 { ProfArch.X86_64 } else if em == 183 { ProfArch.Aarch64 } else { ProfArch.Other }
+    let arch = prof_arch_of_elf(prof_u16(b, 18))
     let shoff = prof_u64(b, 40); let shent = prof_u16(b, 58); let shnum = prof_u16(b, 60); let shstr = prof_u16(b, 62)
     if shent < 64 || shoff >= b.len() { return Option.None }
     if shnum == 0 && b.len() - shoff >= 64 { shnum = prof_u64(b, shoff + 32) }; if shstr == 0xFFFF && b.len() - shoff >= 64 { shstr = prof_u32(b, shoff + 40) }

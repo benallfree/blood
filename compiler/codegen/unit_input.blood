@@ -24,7 +24,7 @@ pub enum UnitRtKind { NamedType, RuntimeFn, ExternalGlobal }
 @derive(bind.Pack)
 pub struct UnitRtDecl { pub sym: str, pub line: str, pub kind: UnitRtKind, pub type_deps: Vec<str> = [] }
 
-/// How a unit participates in shard- or unit-level `PCLMULQDQ` twin emission.
+/// How a unit participates in shard- or unit-level carry-less multiply twin emission.
 @derive(bind.Pack, Copy)
 pub enum ClmulSelfMode {
     /// Standalone unit emission: discover eligible local attached-leaf twins and specialize if
@@ -33,7 +33,7 @@ pub enum ClmulSelfMode {
     /// Shard-planned primary unit: skip redundant local leaf discovery and specialize only on
     /// `clmul` or callees listed in `twin_callees` / `emit_leaf_twins`.
     Planned,
-    /// Shard-planned helper unit: emit `.pclmul` and `.sw` twins beside the primary body unless
+    /// Shard-planned helper unit: emit hardware and software twins beside the primary body unless
     /// this unit itself qualifies as a specialized loop.
     EmitTwins,
     /// Disable loop specialization and twin emission (e.g. `-O0`, `-Os`, `-Oz`, or a `clmul`-free
@@ -47,7 +47,7 @@ pub enum ClmulSelfMode {
     Specialize,
 }
 
-/// Shard-supplied `PCLMULQDQ` twin plan for one unit emitted on an x86-64 probe target.
+/// Shard-supplied carry-less multiply twin plan for one unit, on a CPU that programs ask.
 @derive(bind.Pack)
 pub struct ClmulUnitPlan {
     pub self_mode: ClmulSelfMode = .Auto
@@ -199,7 +199,7 @@ pub struct UnitInput {
     decl_attrs: str = "",
     /// The program links an Objective-C unwinder, so every frame needs a CFI row.
     apple_objc: bool = false,
-    simd_isa: SimdIsa = SimdIsa.Generic,
+    cpu_level: CpuLevel = BASELINE_LEVEL,
     locate: LocateMode = LocateMode.Off,
     source: Option<UnitSource> = Option<UnitSource>.None,
     /// How the program links its runtime: where `@__blood_rt_root`/`@__blood_rt_tls` live and who sees them.
@@ -235,7 +235,7 @@ pub struct UnitInput {
     pub quotes: Vec<UnitQuote> = [],
     /// Real `SymbolHash` stamps for unit-local callee slots needing origin authentication.
     pub sym_hashes: Vec<(u32, SymbolHash)> = [],
-    /// Optional shard-level `PCLMULQDQ` twin plan for x86-64 probe targets.
+    /// Optional shard-level carry-less multiply twin plan, on a CPU that programs ask.
     pub clmul: ClmulUnitPlan = ClmulUnitPlan {},
     /// Whether attached `leaves` emit `available_externally` bodies or only feed `@export` checks.
     pub leaf_emit: LeafEmitMode = .Emit,

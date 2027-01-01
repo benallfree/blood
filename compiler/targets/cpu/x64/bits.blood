@@ -1,0 +1,40 @@
+/// x86-64's instructions for CRC-32C and for moving bits by a mask.
+namespace compiler;
+
+pub fn x64_crc32c(cpu: CpuBuild) -> Option<Crc32cInstruction> {
+    if !x64_has_crc32c(cpu.attrs) { return .None }
+    .Some(Crc32cInstruction { declare: declare_x64_crc32c, write: write_x64_crc32c })
+}
+
+priv fn declare_x64_crc32c(mut set: Vec<EmitRow>) {
+    let sym = "@llvm.x86.sse42.crc32.64.64"
+    set.push(decl_row(sym, "declare i64 ${sym}(i64, i64) nounwind readnone"))
+}
+
+priv fn write_x64_crc32c(mut out: str, mut fe: FnEmitter, crc: str, bytes: str, d: str) {
+    let n = fresh_tmp(mut fe)
+    emit_ir1(mut out, fe, "  %crc_s_~n = and i64 ~0, 4294967295\n", n, crc)
+    emit_ir2(mut out, fe, "  ~0 = call i64 @llvm.x86.sse42.crc32.64.64(i64 %crc_s_~n, i64 ~1)\n", n, d, bytes)
+}
+
+pub fn x64_bit_permute(cpu: CpuBuild) -> Option<BitPermuteInstructions> {
+    if !x64_has_bmi2(cpu.attrs) { return .None }
+    .Some(BitPermuteInstructions { declare: declare_x64_bit_permute, write: write_x64_bit_permute })
+}
+
+priv fn x64_bit_permute_name(op: BirBinOp) -> str { if op is .CompressBits { "pext" } else { "pdep" } }
+
+priv fn declare_x64_bit_permute(op: BirBinOp, bits: u64, mut set: Vec<EmitRow>) {
+    let sym = "@llvm.x86.bmi.${x64_bit_permute_name(op)}.${bits}"
+    set.push(decl_row(sym, "declare i${bits} ${sym}(i${bits}, i${bits}) nounwind readnone"))
+}
+
+priv fn write_x64_bit_permute(mut out: str, fe: FnEmitter, op: BirBinOp, bits: u64, x: str, mask: str, d: str) {
+    out.push("  ${d} = call i${bits} @llvm.x86.bmi.${x64_bit_permute_name(op)}.${bits}(i${bits} ${x}, i${bits} ${mask})")
+    push_inst_end(mut out, fe)
+}
+
+/// Every x86-64 CPU has `adc` and `sbb`.
+pub fn x64_carry_intrinsic(op: BirCarryOp) -> Option<str> {
+    .Some(match op { .Add => "@llvm.x86.addcarry", .Sub => "@llvm.x86.subborrow" })
+}

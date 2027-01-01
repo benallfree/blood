@@ -1,0 +1,41 @@
+/// Android on arm64.
+namespace compiler;
+
+pub const TARGET_ANDROID_ARM64: TargetDefinition = TargetDefinition {
+    target: .Aarch64Android,
+    name: .Some("android-arm64"),
+    triple: "aarch64-unknown-linux-android28",
+    system: SYSTEM_ANDROID,
+    // The NDK's `arm64-v8a` baseline.
+    cpu_flag: .None,
+    // Bionic LP64 puts `sa_flags` at 0 and `sa_handler` at 8 inside a 32-byte `struct sigaction`.
+    crash_layout: .Some(CrashTargetLayout {
+        sigbus: 7, sig_unblock: 1, sa_size: 32, sa_handler_off: 8, sa_flags_off: 0, sa_flags: LINUX_SA_FLAGS,
+        st_size_off: 16, st_flags_off: 8, si_addr_off: 16, mc_ptr_off: .None,
+        fp_off: 416, sp_off: 432, pc_off: 440, lr_off: .Some(424), ret_sub: 4, map_anon: 32,
+        ss_disable: 2,
+    }),
+    setjmp: SETJMP_UNIX,
+    clang_triple: .None, std_archive: false, ..TARGET_LINUX_ARM64
+}
+
+priv const DECL_ANDROID_SYSCALL_LINE: str = base_c_decl_line("syscall", PtrWidth.B64)
+
+/// `SYS_futex` is 98, as on every arm64 Linux kernel.
+priv fn android_futex_wake_all(mut out: str) {
+    push_futex_syscall_wake_all(mut out, DECL_ANDROID_SYSCALL_LINE, "98")
+}
+
+priv fn android_errno_function() -> str { "__errno" }
+
+/// `std` asks for glibc's name, since Android and Linux are one system to it.
+priv fn android_c_symbol_alias(symbol: str) -> Option<str> {
+    if symbol == "__errno_location" { .Some("__errno") } else { .None }
+}
+
+pub fn android_arm64_hooks() -> TargetHooks {
+    TargetHooks {
+        c_symbol_alias: android_c_symbol_alias, errno_function: android_errno_function,
+        ..linux_hooks(linux_arm64_park, android_futex_wake_all, arm64_cpu_hooks())
+    }
+}

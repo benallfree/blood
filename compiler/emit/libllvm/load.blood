@@ -32,21 +32,9 @@ priv struct LibllvmLoadedState {
     priv key: LibllvmFileKey
 }
 
-priv fn libllvm_arch_name(a: compiler.TargetArch) -> str {
-    match a {
-        .X86_64 => "X86"
-        .Aarch64 => "AArch64"
-        .Wasm32 => "WebAssembly"
-    }
-}
+priv fn libllvm_arch_name(a: compiler.TargetArch) -> str { a.tools().llvm_backend.clone() }
 
-priv fn libllvm_arch_bit(a: compiler.TargetArch) -> u32 {
-    match a {
-        .X86_64 => 1u32
-        .Aarch64 => 2u32
-        .Wasm32 => 4u32
-    }
-}
+priv fn libllvm_arch_bit(a: compiler.TargetArch) -> u32 { a.tools().llvm_backend_bit }
 
 /// Pure target-arch lookup: a supported explicit triple or target name decides; an empty or
 /// unrecognized triple falls back to the host (`PROCESSOR_ARCHITECTURE == "ARM64"` -> `Aarch64`,
@@ -58,18 +46,9 @@ priv fn libllvm_arch_for(
     host_cpu: std.os.CpuArch,
 ) -> compiler.TargetArch {
     if cc_emit_target_spec(triple) is .Some(spec) { return spec.arch() }
-    if target_os == std.os.Os.Windows {
-        if std.bytes.eq_ignore_ascii_case(win_proc_arch, 0, win_proc_arch.len(), "ARM64") {
-            .Aarch64
-        } else {
-            .X86_64
-        }
-    } else {
-        match host_cpu {
-            .Aarch64 => .Aarch64
-            .X86_64 => .X86_64
-        }
-    }
+    let on_windows = target_os == std.os.Os.Windows
+    let arm64 = std.bytes.eq_ignore_ascii_case(win_proc_arch, 0, win_proc_arch.len(), "ARM64")
+    compiler.host_arch_of(if !on_windows { host_cpu } else if arm64 { .Aarch64 } else { .X86_64 })
 }
 
 /// Effective Windows host arch from `PROCESSOR_ARCHITECTURE` and `PROCESSOR_ARCHITEW6432` so

@@ -80,7 +80,7 @@ priv fn b2s_rl3(v: simd<u32, 4>) -> simd<u32, 4> {
 
 /// Byte-aligned 16-bit lane rotate right via an explicit constant byte permutation
 /// (`shufflevector`): lowers to `vpshufb` on AVX2/SSSE3 and `pshuflw`/`pshufhw` on SSE2
-/// without invoking `simd_swizzle` (whose `SimdIsa.Generic` fallback is a 16-way lane sweep).
+/// without invoking `simd_swizzle` (whose baseline CPU fallback is a 16-way lane sweep).
 @inline
 priv fn b2s_rotr16(v: simd<u32, 4>) -> simd<u32, 4> {
     let b: [u8; 16] = v.to_u8_bits().to_array()

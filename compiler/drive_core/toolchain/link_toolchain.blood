@@ -91,20 +91,34 @@ priv fn wasm_ld_windows_for(
 /// The bare name remains the fallback so a spawn failure identifies the tool the link wanted.
 priv fn resolve_wasm_ld_for(wasm_ld_override: str, path_env: str, std_dirs: Vec<str>, keg23_dirs: Vec<str>, keg_dirs: Vec<str>, style: PathStyle) -> str needs { std.os.Libc } {
     if wasm_ld_override != "" { return wasm_ld_override.clone() }
+    resolve_lld_flavor_for("wasm-ld", path_env, std_dirs, keg23_dirs, keg_dirs, style)
+}
+
+/// The `ld.lld` that links bare-metal images, found in the same places and order as `wasm-ld`.
+/// It runs directly rather than through Clang, whose bare-metal driver adds a libc and
+/// compiler-rt that these images do not use.
+pub fn link_bare_elf_ld_program() -> str needs { std.os.Libc } {
+    let style = host_path_style()
+    let kegs = if style is .Windows { windows_llvm_dirs() } else { lld_posix_keg_dirs() }
+    resolve_lld_flavor_for("ld.lld", env_text("PATH"), ["/usr/bin", "/bin"], lld_posix_keg23_dirs(), kegs, style)
+}
+
+/// Resolve the LLD flavor `tool` (`wasm-ld` or `ld.lld`) in [[resolve_wasm_ld_for]]'s order.
+priv fn resolve_lld_flavor_for(tool: str, path_env: str, std_dirs: Vec<str>, keg23_dirs: Vec<str>, keg_dirs: Vec<str>, style: PathStyle) -> str needs { std.os.Libc } {
     let path_dirs = split_path_list(path_env, style)
-    if link_first_in_dirs_style(path_dirs, "wasm-ld-23", style) is .Some(value) { return value }
-    if link_first_in_dirs_style(std_dirs, "wasm-ld-23", style) is .Some(value) { return value }
-    if link_first_in_dirs_style(keg23_dirs, "wasm-ld-23", style) is .Some(value) { return value }
-    if link_first_in_dirs_style(keg23_dirs, "wasm-ld", style) is .Some(value) { return value }
+    if link_first_in_dirs_style(path_dirs, "$tool-23", style) is .Some(value) { return value }
+    if link_first_in_dirs_style(std_dirs, "$tool-23", style) is .Some(value) { return value }
+    if link_first_in_dirs_style(keg23_dirs, "$tool-23", style) is .Some(value) { return value }
+    if link_first_in_dirs_style(keg23_dirs, tool, style) is .Some(value) { return value }
     for ver in LLD_FALLBACK_VERSIONS {
-        let name = "wasm-ld-$ver"
+        let name = "$tool-$ver"
         if link_first_in_dirs_style(path_dirs, name, style) is .Some(value) { return value }
         if link_first_in_dirs_style(std_dirs, name, style) is .Some(value) { return value }
     }
-    if link_first_in_dirs_style(path_dirs, "wasm-ld", style) is .Some(value) { return value }
-    if link_first_in_dirs_style(std_dirs, "wasm-ld", style) is .Some(value) { return value }
-    if link_first_in_dirs_style(keg_dirs, "wasm-ld", style) is .Some(value) { return value }
-    if style is PathStyle.Windows { "wasm-ld.exe" } else { "wasm-ld" }
+    if link_first_in_dirs_style(path_dirs, tool, style) is .Some(value) { return value }
+    if link_first_in_dirs_style(std_dirs, tool, style) is .Some(value) { return value }
+    if link_first_in_dirs_style(keg_dirs, tool, style) is .Some(value) { return value }
+    if style is PathStyle.Windows { "$tool.exe" } else { tool.clone() }
 }
 
 /// Supported fallback versioned `ld.lld-<ver>` suffixes probed after LLVM 23 in descending order.
@@ -165,7 +179,7 @@ priv fn android_uses_ndk_default(raw_cc: str, blood_cc: str) -> bool {
     blood_cc == "" && cc_is_bare_default(raw_cc)
 }
 
-priv fn link_elf_lld_for_android_checked(raw_cc: str, resolved_cc: str) -> AndroidLldChoice needs { std.os.Libc } {
+priv fn link_elf_lld_for_android_checked(raw_cc: str, resolved_cc: str) -> SdkLld needs { std.os.Libc } {
     let blood_cc = env_text("BLOOD_CC")
     let ndk_clang: Option<str> = if android_uses_ndk_default(raw_cc, blood_cc) {
         android_ndk_clang()
@@ -197,9 +211,9 @@ priv fn link_elf_lld_for_android_choice_with(
     pathext_env: str,
     extra: Vec<str>,
     style: PathStyle,
-) -> AndroidLldChoice needs { std.os.Libc } {
+) -> SdkLld needs { std.os.Libc } {
     let cc = if android_uses_ndk_default(raw_cc, blood_cc) {
-        let .Some(p) = ndk_clang else { return AndroidLldChoice { lld: .Absent, driver_is_clang: false } }
+        let .Some(p) = ndk_clang else { return SdkLld { lld: .Absent, driver_is_clang: false } }
         p.clone()
     } else {
         resolved_cc.clone()
@@ -299,36 +313,11 @@ pub fn cc_program() -> str needs { std.os.Libc } {
     if std.os.target() is .Linux { linux_clang(path, physical_host_target(), .Executable, .None) ?? "clang" } else { "clang" }
 }
 
-/// The C compiler's name for `target`: `BLOOD_CC` when set; on Android targets, prefers an
-/// installed Android NDK `clang` ([[android_ndk_clang]]); on POSIX WebAssembly targets, first
-/// pairs with the LLVM major of [[link_wasm_ld_program]] (checking `PATH` before system and
-/// keg-only paths, skipping GPU SDK directories on Linux), then falls back to LLVM 23 and
-/// Homebrew LLVM kegs (`clang-23`, `/usr/lib/llvm-23/bin/clang`,
-/// `/opt/homebrew/opt/llvm{@23,}/bin/clang`, `/usr/local/opt/llvm{@23,}/bin/clang`); on Windows
-/// WebAssembly targets, delegates to [[cc_wasm_windows_for]]; otherwise `cc_program()`.
+/// The C compiler's name for `target`: `BLOOD_CC` when set, then the one its toolchain finds
+/// ([[Toolchain.find_compiler]]), else `cc_program()`.
 pub fn cc_program_for(target: Target) -> str needs { std.os.Libc } {
     if cc_override_program() is .Some(value) { return value }
-    if target.is_android() {
-        if android_ndk_clang() is Option.Some(p) { return p }
-    }
-    if target.obj_format() is compiler.ObjFormat.Wasm {
-        if std.os.target() is .Windows {
-            return cc_wasm_windows_for(env_text("PATH"), env_text("PATHEXT"), windows_llvm_dirs())
-        }
-        let path = env_text("PATH")
-        if wasm_ld_preferred_major(link_wasm_ld_program(), path) is .Some(want_major) {
-            if cc_wasm_posix_for_major(path, want_major) is .Some(value) { return value }
-        }
-        for p in cc_wasm_posix_candidates() {
-            if host_tool_is_executable(p, .Posix) { return p.clone() }
-        }
-        if std.os.linux() {
-            if linux_clang(path, target, .Executable, .None) is .Some(value) { return value }
-        } else {
-            if link_on_path("clang-23") is .Some(value) { return value }
-            if newest_versioned_clang(path) is .Some(value) { return value }
-        }
-    }
+    if target.toolchain().find_compiler is .Some(find) && find(target) is .Some(found) { return found.clone() }
     if std.os.target() is .Linux {
         let path = env_text("PATH")
         if path == "" { return "/usr/bin/clang" }
@@ -577,28 +566,24 @@ priv fn cc_is_bare_default(cc_path: str) -> bool {
 
 /// Resolve `cc_path` for `target`: honors `BLOOD_CC` and explicit paths (resolving bare
 /// `BLOOD_CC` names on Windows via `PATH` then [[windows_llvm_dirs]]), and upgrades bare default
-/// `clang` / `clang.exe` / `/usr/bin/clang` to `cc_program_for(target)` on WebAssembly and Android
-/// targets.
+/// `clang` / `clang.exe` / `/usr/bin/clang` to `cc_program_for(target)` when the target's
+/// toolchain finds its own compiler.
 pub fn cc_resolve_for_target(cc_path: str, target: Target) -> str needs { std.os.Libc } {
     let ov = env_text("BLOOD_CC")
     if ov != "" {
         if std.text.eq_ignore_ascii_case(cc_path, ov) { return cc_resolve_override(cc_path) }
         return cc_path.clone()
     }
-    let is_wasm = target.obj_format() is compiler.ObjFormat.Wasm
-    if !is_wasm && !target.is_android() { return cc_path.clone() }
+    if target.toolchain().find_compiler is .None { return cc_path.clone() }
     if cc_is_bare_default(cc_path) { return cc_program_for(target) }
     cc_path.clone()
 }
 
-/// Apple's linker owns Mach-O shared-library links, even when BLOOD_CC selects another clang for IR
-/// — except a ThinLTO or full-LTO shared library (`--dylib` or `--cdylib`), whose bitcode must link
-/// through the same compiler driver that emitted it so its matching `libLTO.dylib` reads the
-/// bitcode version.
+/// The program a link of `kind` for `target` starts, given the compiler that compiled it
+/// ([[Toolchain.link_driver]]).
 pub fn link_cc_program(kind: LinkKind, target: Target, cc_path: str, lto: LtoMode) -> str {
-    if link_is_shared(kind) && target.obj_format() is compiler.ObjFormat.MachO {
-        if !(lto is LtoMode.Off) { cc_path.clone() } else { "/usr/bin/clang" }
-    } else { cc_path.clone() }
+    let driver = target.toolchain().link_driver
+    driver(kind, cc_path, lto).clone()
 }
 
 /// The executable `clang-NN` with the highest `NN` in `path`'s directories under `style`.
@@ -1054,25 +1039,6 @@ priv fn elf_sys_artifact_name(operand: str) -> bool {
         || is_ld_linux_loader_name(base)
 }
 
-/// Whether the linker output emulation in `after` (following `is incompatible with `) disagrees
-/// with `arch`, e.g. `ld.lld` selecting `elf64-x86-64` when targeting AArch64.
-priv fn low_line_elf_output_contradicts(after: str, arch: compiler.TargetArch) -> bool {
-    match arch {
-        .Aarch64 => after.contains("x86-64")
-            || after.contains("i386")
-            || after.contains("elf32-")
-            || after.contains("bigaarch64")
-            || after.contains("armelf")
-            || after.contains("arm output")
-        .X86_64 => after.contains("aarch64")
-            || after.contains("elf32-")
-            || after.contains("armelf")
-            || after.contains("arm output")
-            || (after.contains("i386") && !after.contains("x86-64"))
-        .Wasm32 => false
-    }
-}
-
 /// Whether `stderr` from a Linux glibc link indicates a missing or wrong-architecture cross
 /// sysroot: an ELF incompatibility naming a CRT/libc/libgcc file or contradicting `t.arch()`, or
 /// (when cross-linking) a skipped incompatible CRT/libc/libgcc file, a missing one, or `-lc`.
@@ -1088,7 +1054,8 @@ priv fn stderr_is_linux_glibc_cross_sysroot(
         if (try std.text.find_from(low, incomp_needle, 0)).ok() is .Some(at) {
             let after = low[at + incomp_needle.len()..low.len()].clone()
             if after.contains("elf") || after.contains(" output") {
-                if low_line_elf_output_contradicts(after, t.arch()) { return true }
+                let is_other_elf = t.arch().tools().is_other_elf
+                if is_other_elf(after) { return true }
                 let before = low[0..at].trim_end()
                 let op = after_last_sep(before, "input file ")
                     ?? after_last_sep(before, ": ")
@@ -1154,7 +1121,7 @@ priv fn wasm_ld_name_major(prog: str) -> Option<u64> {
 priv fn is_wasm_ld_invocation(cc_prog: str, target: Option<Target>) -> bool {
     if cc_prog == "" { return false }
     match target {
-        .Some(t) => link_is_wasm(t) && (link_prog_is_wasm_ld(cc_prog) || !link_cc_is_clang(cc_prog))
+        .Some(t) => t.toolchain().linker is .WasmLd && (link_prog_is_wasm_ld(cc_prog) || !link_cc_is_clang(cc_prog))
         .None => link_prog_is_wasm_ld(cc_prog)
     }
 }
@@ -1237,12 +1204,12 @@ pub enum CcFailure {
     }
 }
 
-priv fn win_target_or_stderr_is_arm64(target: Option<Target>, stderr: str) -> bool {
-    if target is .Some(t) {
-        return t.arch() is compiler.TargetArch.Aarch64
-    }
+/// The build tools for `target`, or for the CPU that a linker's message names.
+priv fn windows_link_build_tools(target: Option<Target>, stderr: str) -> WindowsBuildTools {
+    if target is .Some(t) && t.arch().tools().windows_build_tools is .Some(tools) { return tools() }
     let low = ascii_lower(stderr)
-    low.contains("aarch64") || low.contains("\\arm64") || low.contains("/arm64") || low.contains("'arm64'")
+    let arm64 = target is .None && (low.contains("aarch64") || low.contains("\\arm64") || low.contains("/arm64") || low.contains("'arm64'"))
+    if arm64 { windows_arm64_build_tools() } else { windows_x64_build_tools() }
 }
 
 /// Actionable prerequisite install hint for a failed `clang` / `wasm-ld` invocation, with
@@ -1250,11 +1217,13 @@ priv fn win_target_or_stderr_is_arm64(target: Option<Target>, stderr: str) -> bo
 priv fn cc_prereq_hint_for(
     cc_prog: str, os: std.os.Os, host_arch: Option<compiler.TargetArch>, failure: CcFailure,
 ) -> Option<str> {
+    let failed_for: Option<Target> = match failure {
+        .Spawn { target } => target
+        .Exit { target, .. } => target
+    }
+    if failed_for is .Some(t) && t.toolchain().failure_hint is .Some(hint) { return hint(cc_prog, os, t, failure).clone() }
     match failure {
         CcFailure.Spawn { target } => {
-            if target is .Some(t) && t.is_android() {
-                return .Some("hint: `$cc_prog` was not found while building for Android (`${t.triple()}`). Install the Android NDK (API 28+) and set `ANDROID_NDK_HOME` or `ANDROID_HOME`, or point `BLOOD_CC` at the NDK `clang`.")
-            }
             if ascii_lower(cc_prog).contains("wasm-ld") {
                 return match os {
                     .MacOs => Option.Some("hint: `wasm-ld` (`$cc_prog`) was not found. Install lld via `brew install lld`, or set `BLOOD_WASM_LD=/path/to/wasm-ld`.")
@@ -1263,7 +1232,7 @@ priv fn cc_prereq_hint_for(
                 }
             }
             if link_cc_is_clang(cc_prog) {
-                let win_sdk: Option<WindowsSdkHint> = if os is .Windows { windows_sdk_hint_for(target, host_arch) } else { .None }
+                let win_sdk: Option<WindowsBuildTools> = if os is .Windows { windows_build_tools_for(target, host_arch) } else { .None }
                 let min_major = min_clang_major_for_hint(os, target, host_arch)
                 let req = clang_floor_label(min_major, clang_hint_dist(os, target))
                 let how = clang_install_how(os, win_sdk, min_major)
@@ -1285,27 +1254,6 @@ priv fn cc_prereq_hint_for(
             .None
         }
         CcFailure.Exit { stderr, clang_major, lld_major, target, resolved_cc, cc_is_apple } => {
-            if target is .Some(t) && t.is_android() {
-                let ndk_min = min_clang_major_for(t)
-                let ndk_how = "Install a current Android NDK (API 28+) and set `ANDROID_NDK_HOME`"
-                let ndk_tail = "or `ANDROID_HOME`, or set `BLOOD_CC=/path/to/ndk/clang`."
-                if clang_major is .Some(major) && major < ndk_min {
-                    let head = "hint: found Clang $major (`$cc_prog`), but Blood requires"
-                    return .Some("$head Clang $ndk_min+. $ndk_how $ndk_tail")
-                }
-                if stderr_is_old_clang_ir(stderr) {
-                    let head = "hint: `$cc_prog` rejected modern LLVM IR while building for"
-                    let mid = "Android (`${t.triple()}`), which requires Clang $ndk_min+."
-                    return .Some("$head $mid $ndk_how $ndk_tail")
-                }
-                if stderr_is_missing_android_ndk(stderr) {
-                    return .Some("hint: building for Android (`${t.triple()}`) requires the Android NDK (API 28+ Clang and `ld.lld`). Install the Android NDK and set `ANDROID_NDK_HOME` or `ANDROID_HOME`, or point `BLOOD_CC` at the NDK `clang`.")
-                }
-                if !link_prog_is_wasm_ld(cc_prog) && stderr_is_pgo_profile_mismatch(stderr) {
-                    return .Some(pgo_profile_mismatch_hint(cc_prog, resolved_cc, clang_major, cc_is_apple, os))
-                }
-                return .None
-            }
             if os is .MacOs && stderr_is_missing_macos_clt(stderr) {
                 return .Some("hint: macOS Command Line Tools are not installed or active. Run `xcode-select --install` (or `sudo xcode-select -s /Applications/Xcode.app/Contents/Developer`), then retry.")
             }
@@ -1318,10 +1266,7 @@ priv fn cc_prereq_hint_for(
                 return .Some("hint: the linker builds for $cpu, but got a file for $other.$retarget To build for $cpu, link the $cpu version of that file. If `LIB` points to Windows or Visual Studio libraries for $other, clear it$prompt.")
             }
             if os is .Windows && (stderr_is_missing_windows_sdk(stderr) || ascii_lower(stderr).contains("conflicts with target machine type")) {
-                if win_target_or_stderr_is_arm64(target, stderr) {
-                    return .Some("hint: Windows ARM64 SDK or MSVC CRT libraries were not found for `aarch64-pc-windows-msvc`. Install the Visual Studio ARM64 C++ build tools component (`Microsoft.VisualStudio.Component.VC.Tools.ARM64`) and Windows SDK via Visual Studio Installer or `$WINDOWS_BUILD_TOOLS_ARM64_WINGET`, or run from an ARM64 Visual Studio Developer Prompt.")
-                }
-                return .Some("hint: Windows SDK or MSVC CRT libraries were not found. Install Visual Studio Build Tools with the C++ desktop workload (`$WINDOWS_BUILD_TOOLS_WINGET`) or run from the `x64 Native Tools Command Prompt`.")
+                return .Some(windows_link_build_tools(target, stderr).missing.clone())
             }
             let dist: ClangDist = if cc_is_apple is .Some(true) { .Apple } else { .Upstream }
             let min_major = min_clang_major_for_hint(os, target, host_arch, dist)
@@ -1379,13 +1324,9 @@ priv fn cc_prereq_hint_for(
                 let tail = "$action $how, or set `BLOOD_CC=$env_ex`. $VM_TEST_HINT"
                 return .Some("$head `memory(...)`). $tail")
             }
-            if target is .Some(t)
-                && t.os() is compiler.TargetOsKind.Linux
-                && t.env() is compiler.ParsedEnv.Gnu
-                && !is_wasm_ld_invocation(cc_prog, target)
-                && stderr_is_linux_glibc_cross_sysroot(stderr, t, os, host_arch)
-            {
-                return .Some(linux_glibc_cross_sysroot_hint(t))
+            if target is .Some(t) {
+                let library_hint = t.toolchain().library_hint
+                return library_hint(stderr, t, os, host_arch).clone()
             }
             .None
         }
@@ -1398,7 +1339,7 @@ pub const CLANG_PROBE_TIMEOUT_NS: u64 = 15_000_000_000
 
 priv fn target_wasm_triple(target: Option<Target>) -> str {
     match target {
-        .Some(t) => if t.is_wasm() { t.triple() } else { WASM32_UNKNOWN.triple() }
+        .Some(t) => if t.toolchain().linker is .WasmLd { t.triple() } else { WASM32_UNKNOWN.triple() }
         .None => WASM32_UNKNOWN.triple()
     }
 }
@@ -1446,7 +1387,7 @@ priv fn stderr_is_missing_wasm_backend(stderr: str, target: Option<Target>) -> O
         return .None
     }
     match target {
-        .Some(t) => if t.is_wasm() { .Some(t.triple()) } else { .None }
+        .Some(t) => if t.toolchain().linker is .WasmLd { .Some(t.triple()) } else { .None }
         .None => {
             if low.contains("wasm32-wasip1") || low.contains("wasm32-unknown-wasi") || low.contains("wasm32-wasi") {
                 return .Some(WASM32_WASI.triple())
@@ -1639,7 +1580,7 @@ priv fn clang_dumpmachine_cache_key(
 
 /// Whether `cc_prog` is a Clang driver linking a same-architecture native Linux target.
 pub fn link_is_native_linux_clang(target: Target, host: Target, cc_prog: str) -> bool {
-    target.is_linux() && host.is_linux() && target.arch() == host.arch()
+    target.toolchain().distribution_clang && host.toolchain().distribution_clang && target.arch() == host.arch()
         && link_cc_is_clang(cc_prog)
 }
 
@@ -1650,7 +1591,7 @@ priv fn link_parse_linux_driver_triple(raw: str) -> Option<(str, Target)> {
     for i in 0..trimmed.len() {
         if trimmed.byte(i) <= ' ' { return .None }
     }
-    if (try Target.parse(trimmed)).ok() is .Some(parsed) && parsed.is_linux() {
+    if (try Target.parse(trimmed)).ok() is .Some(parsed) && parsed.toolchain().distribution_clang {
         .Some((trimmed, parsed))
     } else {
         .None
@@ -1743,11 +1684,11 @@ priv fn cc_may_be_clang_for_target_check(cc_prog: str, os: std.os.Os) -> bool {
     false
 }
 
-/// Deterministic core of [[check_cc_supports_target]] over explicit `path_env`, `pathext_env`,
+/// Deterministic core of [[missing_wasm32_backend]] over explicit `path_env`, `pathext_env`,
 /// `extra_dirs`, `style`, `os`, and Darwin `xcrun` shim environment `darwin_env`.
 /// Uses [[host_tool_find_in_path_with]] so Windows PATH resolution rejects relative entries (such
 /// as `.`) and respects `PATHEXT` precedence identically to compiler identity probing.
-priv fn check_cc_supports_target_for(
+priv fn missing_wasm32_backend_for(
     cache_dir: str,
     cc_prog: str,
     target: Target,
@@ -1758,7 +1699,7 @@ priv fn check_cc_supports_target_for(
     os: std.os.Os,
     darwin_env: DarwinStampEnv,
 ) -> Option<str> needs { std.os.Libc } {
-    if !target.is_wasm() || !cc_may_be_clang_for_target_check(cc_prog, os) { return .None }
+    if !cc_may_be_clang_for_target_check(cc_prog, os) { return .None }
     let .Some(found_cc) = host_tool_find_in_path_with(cc_prog, path_env, pathext_env, extra_dirs, style) else {
         return .None
     }
@@ -1771,18 +1712,23 @@ priv fn check_cc_supports_target_for(
     .None
 }
 
-/// Verify that `cc_prog` includes the LLVM backend required to compile for `target`, returning
-/// `Some(diagnostic)` when `target` is WebAssembly and `cc_prog`'s `--print-targets` table
-/// definitively omits `wasm32`, or `None` when supported (or when `cc_prog` is not a Clang
-/// driver or cannot be resolved yet, leaving spawn/exit diagnostics to the compile step).
-pub fn check_cc_supports_target(cache_dir: str, cc_prog: str, target: Target) -> Option<str> needs { std.os.Libc } {
+/// The message for a clang whose `--print-targets` table leaves out `wasm32`. `None` when it is listed,
+/// or when `cc_prog` isn't a clang or can't be found yet, which the compile then reports.
+priv fn missing_wasm32_backend(cache_dir: str, cc_prog: str, target: Target) -> Option<str> needs { std.os.Libc } {
     let os = std.os.target()
-    if !target.is_wasm() || !cc_may_be_clang_for_target_check(cc_prog, os) { return .None }
+    if !cc_may_be_clang_for_target_check(cc_prog, os) { return .None }
     let style = host_path_style()
     let extra = if style is .Windows { windows_llvm_dirs() } else { [] }
     let path_env = env_text("PATH")
     let pathext_env = if style is .Windows { env_text("PATHEXT") } else { "" }
-    check_cc_supports_target_for(cache_dir, cc_prog, target, path_env, pathext_env, extra, style, os, darwin_live_stamp_env(path_env))
+    missing_wasm32_backend_for(cache_dir, cc_prog, target, path_env, pathext_env, extra, style, os, darwin_live_stamp_env(path_env))
+}
+
+
+/// Why `cc_prog` can't compile for `target` ([[Toolchain.unsupported_compiler]]).
+pub fn check_cc_supports_target(cache_dir: str, cc_prog: str, target: Target) -> Option<str> {
+    let .Some(unsupported) = target.toolchain().unsupported_compiler else { return .None }
+    unsupported(cache_dir, cc_prog, target).clone()
 }
 
 priv fn run_tool_ok(cmd: std.sys.Command) -> Option<std.sys.Output> needs { std.os.Libc } {

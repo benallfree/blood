@@ -1,0 +1,54 @@
+/// CRC-32 by folding with x86-64's `PCLMULQDQ`, 128 bytes at a time. Every program asks CPUID for it.
+namespace compiler;
+
+pub fn x64_crc32(cpu: CpuBuild) -> Option<CpuRoutine> {
+    if !eval_x86_crypto(cpu.attrs).clmul { return .None }
+    .Some(CpuRoutine { function: "@__blood_crc32_ieee_dispatch", asks_cpu: false, declare: declare_crc32_x86, define: define_crc32_x86 })
+}
+
+/// The byte shuffle for the last bytes, where the build has SSSE3.
+priv fn x64_byte_shuffle(cpu: CpuBuild) -> Option<str> {
+    let has = eval_x86_crypto(cpu.attrs).ssse3 && !(x64_level(cpu) is .Baseline)
+    if has { .Some("@llvm.x86.ssse3.pshuf.b.128") } else { .None }
+}
+
+priv fn declare_crc32_x86(cpu: CpuBuild, mut set: Vec<EmitRow>) {
+    if x64_byte_shuffle(cpu).is_some() {
+        set.push(c_decl("llvm.x86.ssse3.pshuf.b.128", "declare <16 x i8> @llvm.x86.ssse3.pshuf.b.128(<16 x i8>, <16 x i8>) nounwind readnone"))
+    }
+}
+
+priv fn define_crc32_x86(cpu: CpuBuild, mut traps: TrapSiteTable) {
+    let shuffle = x64_byte_shuffle(cpu)
+    traps.allocs.push(crc32_software_row())
+    push_x86_pclmul_decl(mut traps)
+    traps.sites.push(target_feature_attr_row("#3", "+pclmul", cpu))
+    push_x86_has_pclmul(mut traps)
+    if shuffle.is_some() { traps.sites.push(global_row("@__blood_crc32_shuf", crc32_shuf_global(), true)) }
+    traps.allocs.push(text_def_row("@__blood_crc32_x86_clmul", crc32_x86_clmul_ir(), true))
+    traps.allocs.push(text_def_row("@__blood_crc32_x86_clmul_fold", crc32_x86_fold1_ir(), true))
+    traps.allocs.push(text_def_row("@__blood_crc32_ieee_x86", crc32_fold_ir("@__blood_crc32_ieee_x86", "@__blood_crc32_x86_clmul", CrcFoldWidth.Wide8, shuffle), true))
+    traps.allocs.push(text_def_row("@__blood_crc32_ieee_dispatch", crc32_x86_dispatch_ir(), true))
+}
+
+priv fn crc32_x86_clmul_ir() -> str {
+    "define internal fastcc <2 x i64> @__blood_crc32_x86_clmul(i64 %a, i64 %b) alwaysinline nofree nosync memory(none) #3 {\nentry:\n  %va = insertelement <2 x i64> zeroinitializer, i64 %a, i32 0\n  %vb = insertelement <2 x i64> zeroinitializer, i64 %b, i32 0\n  %p = call <2 x i64> @llvm.x86.pclmulqdq(<2 x i64> %va, <2 x i64> %vb, i8 0)\n  ret <2 x i64> %p\n}\n"
+}
+
+priv fn crc32_x86_fold1_ir() -> str {
+    let out: str = ""
+    out.push("define internal fastcc <2 x i64> @__blood_crc32_x86_clmul_fold(<2 x i64> %x, <2 x i64> %d, i64 %k0, i64 %k1) alwaysinline nofree nosync memory(none) #3 {\n")
+    out.push("entry:\n  %kv0 = insertelement <2 x i64> poison, i64 %k0, i32 0\n  %kv = insertelement <2 x i64> %kv0, i64 %k1, i32 1\n")
+    out.push("  %a = call <2 x i64> @llvm.x86.pclmulqdq(<2 x i64> %x, <2 x i64> %kv, i8 0)\n  %b = call <2 x i64> @llvm.x86.pclmulqdq(<2 x i64> %x, <2 x i64> %kv, i8 17)\n")
+    out.push("  %t = xor <2 x i64> %a, %b\n  %r = xor <2 x i64> %t, %d\n  ret <2 x i64> %r\n}\n")
+    out
+}
+
+priv fn crc32_x86_dispatch_ir() -> str {
+    let out: str = ""
+    out.push("define internal fastcc i32 @__blood_crc32_ieee_dispatch(i32 %crc, ptr %buf, i64 %len) #0 {\n")
+    out.push("entry:\n  %hw = call fastcc i1 @__blood_has_pclmul()\n  br i1 %hw, label %use_hw, label %use_sw\n")
+    out.push("use_hw:\n  %rh = tail call fastcc i32 @__blood_crc32_ieee_x86(i32 %crc, ptr %buf, i64 %len)\n  ret i32 %rh\n")
+    out.push("use_sw:\n  %rs = tail call fastcc i32 @__blood_crc32_ieee_sw(i32 %crc, ptr %buf, i64 %len)\n  ret i32 %rs\n}\n")
+    out
+}

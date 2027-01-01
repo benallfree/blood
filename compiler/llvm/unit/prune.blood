@@ -59,16 +59,16 @@ pub fn target_live_blocks(
     }
     if !has_target_os_op(f, apple_app_def) { return Option.None }
     let copy = f.clone()
-    prune_fold_core(mut copy, types, on, .Ignore, apple_app_def)
+    prune_fold_core(mut copy, types, on, .Ignore, apple_app_def, false)
 }
 
 /// Shared folding core for `prune_target_blocks` and `target_live_blocks`. Rewrites `TargetOs`,
 /// `TargetLinux`, and `std.rt.is_apple_app` calls to `on`'s constants, folds branches and switches
 /// to jumps to a fixed point, and returns the live block mask (or `None` when nothing needed
-/// folding).
+/// folding, unless `rewritten` says the caller already put a constant in `f`).
 priv fn prune_fold_core(
     mut f: BirFunction, types: Vec<BirTypeNode>, on: LlvmTarget,
-    ccall: PruneCCall, apple_app_def: Option<u32>,
+    ccall: PruneCCall, apple_app_def: Option<u32>, rewritten: bool,
 ) -> Option<Vec<bool>> {
     let tag = target_os_tag(on)
     if ((f.target_mask.to_u64() >> tag.to_u64()) & 1) == 0 {
@@ -79,7 +79,7 @@ priv fn prune_fold_core(
     let n_regs = f.reg_types.len()
     let n_slots = f.slots.len()
     let nb = f.blocks.len()
-    let any = false
+    let any = rewritten
     for bi in 0..nb { for ii in 0..f.blocks[bi].insts.len() {
         if apple_app_call_dst(f.blocks[bi].insts[ii].op, apple_app_def) is .Some(dst) {
             any = true
@@ -207,7 +207,7 @@ pub fn prune_target_blocks(
     let tag = target_os_tag(on)
     // A direct Blood reference can still reach this unit. Keep its internal trap body,
     // but emit no C entry on an OS excluded by @target.
-    let Option.Some(live) = prune_fold_core(mut f, types, on, .Check, apple_app_def) else { return }
+    let Option.Some(live) = prune_fold_core(mut f, types, on, .Check, apple_app_def, false) else { return }
     let nb = f.blocks.len()
     for bi in 0..nb {
         if live[bi] {
@@ -219,6 +219,27 @@ pub fn prune_target_blocks(
         }
     }
     prune_cut_blocks(mut f, live)
+}
+
+/// Answers `std.cpu.has_vectors()` and `std.cpu.has_large_stack()` for `on`: each call to one in `f`
+/// (the callees `probes`) becomes the constant, and what a branch on it no longer reaches is cut.
+/// `own` marks `f` as such a function itself, whose constant result becomes the answer for a call
+/// through a function value.
+pub fn fold_target_probes(mut f: BirFunction, types: Vec<BirTypeNode>, probes: Vec<u32>, own: bool, on: LlvmTarget) {
+    if probes.is_empty() && !own { return }
+    let answer = BirLiteral.Bool { value: !target_system(on).small_memory }
+    let found = false
+    for bi in 0..f.blocks.len() { for ii in 0..f.blocks[bi].insts.len() {
+        let dst: u32 = match f.blocks[bi].insts[ii].op {
+            BirOp.Call { dst, callee, .. } if probes.contains(callee) => dst
+            BirOp.Const { dst, value: BirLiteral.Bool { .. } } if own => dst
+            _ => continue
+        }
+        f.blocks[bi].insts[ii].op = BirOp.Const { dst, value: answer }
+        found = true
+    } }
+    if !found { return }
+    if prune_fold_core(mut f, types, on, .Ignore, .None, true) is .Some(live) { prune_cut_blocks(mut f, live) }
 }
 
 /// Empties every block `live` leaves out into a trap, with its ownership rows.

@@ -1768,14 +1768,10 @@ pub fn vm_lane_on() -> bool needs { std.os.Libc } {
     mode != "" && mode != "0"
 }
 
-/// The VM's guest OS tag for a program closed for `target`.
+/// The VM's guest OS tag for a program closed for `target`. A triple that Blood does not know gets
+/// the system whose name is in it.
 pub fn vm_target_os(target: str) -> Option<u8> {
-    if blood.eval.interp_guest_os(target) is .Some(value) { return .Some(value) }
-    let fallback = if std.text.contains(target, "linux") { compiler.LlvmTarget.X86_64Linux }
-        else if std.text.contains(target, "windows") { compiler.LlvmTarget.X86_64Windows }
-        else if std.text.contains(target, "wasm") { compiler.LlvmTarget.Wasm32Unknown }
-        else { compiler.LlvmTarget.Aarch64MacOs }
-    .Some(compiler.target_os_tag(fallback))
+    .Some(blood.eval.interp_guest_os(target) ?? compiler.target_os_tag(compiler.target_named_in(target)))
 }
 
 /// A batch's VM module and the functions its link stubbed, each with why: a run refuses only those.
