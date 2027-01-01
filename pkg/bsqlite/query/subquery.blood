@@ -1351,7 +1351,8 @@ priv fn order_term_is_const(q: Query, e: ExprId, depth: u32) -> bool {
         .And(_, _) => if expr_eval_class(q, e, true, false, depth) is .LitZero { return true },
         .InList(x) if x.count == 0 =>
             return !expr_has_ep_func(q, x.operand, 0) || order_term_is_const(q, x.operand, next),
-        .Call(c) if c.func is .Core(.Random | .RandomBlob | .Changes | .TotalChanges | .LastInsertRowid | .Bm25 | .FtsBm25) =>
+        .Call(c) if c.func is .Core(.Random | .RandomBlob | .Raise | .Changes | .TotalChanges | .LastInsertRowid |
+            .Bm25 | .FtsBm25 | .Highlight | .FtsHighlight | .Snippet | .FtsSnippet) =>
             return false,
         .SetTest(x) => {
             if x.kind is .RowListIn(_, 0) {
@@ -1629,7 +1630,7 @@ priv fn expr_has_nondet(q: Query, e: ExprId, depth: u32) -> bool {
     let kind = q.exprs[e.raw].kind
     match kind {
         .InList(il) if il.count == 0 => return false,
-        .Call(c) if c.func is .Core(.Random | .RandomBlob | .Bm25) => return true,
+        .Call(c) if c.func is .Core(.Random | .RandomBlob | .Raise | .Bm25 | .Highlight | .Snippet) => return true,
         .SetTest(x) => {
             if x.kind is .RowListIn(_, 0) { return false }
             let .Some((base, n, visit_probe)) = set_test_children(q, x) else {
@@ -1860,7 +1861,11 @@ priv fn sub_needed_in_expr(mut q: Query, row: RowView, e: ExprId, target: ExprId
 }
 
 priv fn query_exprs_nondet(q: Query) -> bool {
-    exprs_have_random(q.exprs.view_of())
+    if exprs_have_random(q.exprs.view_of()) { return true }
+    for node in q.exprs {
+        if node.kind is .Call(c) && c.func is .Core(.Raise) { return true }
+    }
+    false
 }
 
 priv fn pin_expr_val(mut q: Query, e: ExprId, lv: Val, mut pinned: Vec<(u32, ExprKind, JsonLit)>) {
@@ -2623,6 +2628,7 @@ priv fn run_correlated_rows(mut p: Pager, mut q: Query, t: TableRef, s: Schema, 
     q.defer_filter = .None
     q.stream = false
     let acc = accumulator_with_key(q, mode.header, env.hash_key)
+    count_kept(mut acc, p.retained_base)
     let base_lits = q.lits.len()
     let base_sets = q.sets.len()
     let saved_o = std.mem.replace(mut env.outer, .None)

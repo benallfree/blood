@@ -90,7 +90,7 @@ priv fn settle_guard(mut p: Pager, h: DbHeader, wal_bytes: u64) needs { std.sys.
     // Only a standalone WAL can be scanned without a read mark: briefly
     // upgrade the shared main range to exclusive (proving no other owner) and
     // downgrade it again without an unlocked window.
-    if !guard_main_alone(main.slot)? { fail Error.Busy }
+    if !guard_main_alone(main.slot, p.files.main_rw)? { fail Error.Busy }
 }
 
 @derive(Copy, Eq)
@@ -521,18 +521,18 @@ priv fn guard_claim_offline_index(
 priv fn guard_attach_first_index(mut p: Pager, shm: FileRef, main: FileRef, size: u64, span: u64) needs { std.sys.Fs } fails { Error } {
     guard_take_write_span(shm.slot, span)?
     p.shm_needs_sole_owner = .Some(shm.id)
-    guard_prove_main_alone(shm, main, span)?
+    guard_prove_main_alone(shm, main, p.files.main_rw, span)?
     attach_recover_shm(mut p, shm, size, true)?
 }
 
 /// Prove no other owner holds a shared lock on main while already holding the
 /// index write span and exclusive DMS. Failures release both index locks.
-priv fn guard_prove_main_alone(shm: FileRef, main: FileRef, span: u64) needs { std.sys.Fs } fails { Error } {
+priv fn guard_prove_main_alone(shm: FileRef, main: FileRef, writable: bool, span: u64) needs { std.sys.Fs } fails { Error } {
     // A live SQLite connection holds the DMS whenever it holds main, so a
     // shared main owner without it may be using a missing or differently
     // named index: never build a second one beside it.
     errdefer guard_unlock_with_dms(shm.slot, GUARD_WAL_WRITE_LOCK, span)
-    if !guard_main_alone(main.slot)? { fail Error.Busy }
+    if !guard_main_alone(main.slot, writable)? { fail Error.Busy }
 }
 
 /// Fail closed if an index candidate shares a device/inode identity with any

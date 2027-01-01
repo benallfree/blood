@@ -375,6 +375,7 @@ priv fn gs_pred(q: Query, head: [u8], rowid: i64, t: TableRef, f: LocalFields, e
 /// the generic row-at-a-time path from the start.
 priv fn group_collect_with_key(mut p: Pager, q: Query, t: TableRef, plan: GsPlan, hash_key: std.crypto.SipKey) -> Option<Buckets> needs { std.sys.Fs } fails { Error } {
     let buckets: Buckets = new_buckets_with_key(hash_key)
+    buckets.retained = p.retained_base
     init_key_only(q, t, mut buckets)
     let is_single_key: bool = buckets.key_only == KEY_ONLY_YES
     let is_multi_key: bool = buckets.key_only == KEY_ONLY_MULTI
@@ -528,7 +529,7 @@ priv fn group_scan_with_key(mut p: Pager, q: Query, t: TableRef, mode: Run, hash
     let .Some(plan) = gs_plan(q, t) else { return .None }
     let collected: Option<Buckets> = group_collect_with_key(mut p, q, t, plan, hash_key)?
     let .Some(buckets) = collected else { return .None }
-    let results: Results = Results { rows: [], distinct: std.SecureMap.with_key<Vec<u8>, u8>(hash_key), cap: topk_cap(q), win: WinBuf { hash_key } }
+    let results: Results = Results { rows: [], retained: p.retained_base, base: p.retained_base, distinct: std.SecureMap.with_key<Vec<u8>, u8>(hash_key), cap: topk_cap(q), win: WinBuf { hash_key } }
     let acc = Acc { results, buckets, header: mode.header, tmp: std.bytes.Bytes.new() }
     let outcome: Outcome = finish(q, t, Plan.TableScan, mode, move acc, mut rel, mut out)?
     .Some(outcome)

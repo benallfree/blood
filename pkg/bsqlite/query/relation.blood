@@ -816,7 +816,7 @@ priv fn prepare_nested_mode(mut p: Pager, mut q: Query, s: Schema, mut env: Scop
             (per_row_proj_ok || sub_only_in_projection(mut p, q, target, false, s, mut env, depth))))
         let child_has_tvf: bool = for cs in child.sources { if !(cs.tvf_kind is .None) { break true } } else { false }
         let skip_tvf_lift: bool = can_per_row_shape && child.sources.len() == 1 && !(child.sources[0].tvf_kind is .None)
-        let route_truth_per_row: bool = can_per_row_shape && (skip_tvf_lift || child_has_tvf)
+        let route_truth_per_row: bool = can_per_row_shape && (skip_tvf_lift || child_has_tvf || filter_per_row)
         let skip_lift: bool = skip_tvf_lift || (can_per_row_shape && has_rand_bounds)
         let outer: bool = lifted is .None && !in_empty_in && !skip_lift && lift_projection(mut p, mut q, probe, mut child, s, mut env, depth)?
         let outer_truth: bool = !in_empty_in && child_has_outer_truth_ref(q, probe, child, s, mut env)?

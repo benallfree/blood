@@ -53,6 +53,7 @@ priv fn call_parent_on_conn(mut conn: AbiConnection, handle: u64, call: ParentCa
     defer { if conn.db.session.pager.real_now_ns is .Some { conn.db.session.pager.real_now_ns = .None } }
     match (try run_parent(mut conn.db, handle, call, sql, mut out)) {
         .Err(e) => {
+            if call is .Prepare { word_failure(mut conn.db.session, std.text.from_utf8_slice(sql) ?? "", e) }
             signal_poison(mut conn.db)
             let active_busy = e is .Busy && conn.db.session.pager.err_primary == ABI_BUSY
             let rc = record_pager_err(mut conn.db.session.pager, mut conn.last, mut conn.meta, e)

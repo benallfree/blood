@@ -36,6 +36,13 @@ priv fn accumulator_with_key(q: Query, header: bool, hash_key: std.crypto.SipKey
     }
 }
 
+/// Start with `base` bytes already counted as kept.
+priv fn count_kept(mut a: Acc, base: u64) {
+    a.results.retained = base
+    a.results.base = base
+    a.buckets.retained = base
+}
+
 /// One overflow walk at a time. pos is the earliest resumable byte,
 /// end is the logical end of the current page. A rewind keeps its buffer.
 priv struct OverflowReader {

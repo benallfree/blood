@@ -472,6 +472,8 @@ priv struct OrderRows {
     priv pos: u64 = 0,
     priv end: u64 = 0,
     priv retained: u64 = 0,
+    /// The part of `retained` that came from `Pager.retained_base`.
+    priv base: u64 = 0,
 }
 
 priv fn order_cell_slice(c: OrderCell, arena: [u8]) -> [u8] {
@@ -1039,7 +1041,8 @@ priv fn fast_topk(mut p: Pager, q: Query, t: TableRef, mode: Run, mut rel: Relat
     }
     if plan.need > LOCAL_FIELDS { return .None }
     let h: FastHeap = fast_heap_new(cap, plan.terms.len())
-    let all = OrderRows { width: plan.cols.len() }
+    h.retained = p.retained_base
+    let all = OrderRows { width: plan.cols.len(), retained: p.retained_base, base: p.retained_base }
     if !fast_walk(mut p, q, t, plan, mut h, mut all)? { return .None }
     let access = plan.filter.access()
     let .Some(limit) = q.limit else {
@@ -1059,7 +1062,7 @@ priv fn fast_topk(mut p: Pager, q: Query, t: TableRef, mode: Run, mut rel: Relat
     if limit < n - start { end = start + limit }
     // Release sort-only heap storage before materializing winners while carrying
     // the heap's key charge into the shared MAX_RETAINED budget.
-    let key_retained: u64 = h.orig_key_bytes + h.len * h.k * 32
+    let key_retained: u64 = p.retained_base + h.orig_key_bytes + h.len * h.k * 32
     h.arena = std.bytes.Bytes.new()
     h.keys = []
     h.ords = []

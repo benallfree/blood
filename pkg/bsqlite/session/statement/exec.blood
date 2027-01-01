@@ -628,7 +628,12 @@ priv fn start_on_owner(mut s: Session, mut st: Statement, kind: ActiveKind, skip
             let out = Output { buf: std.bytes.Bytes.new(), destination: .Typed }
             errdefer { if s.reading.len() != 0 { s.reading.clear() } }
             stamp_sql_clock(mut s.pager)
-            let ran = try control(mut s, op.clone(), false, mut out)
+            let run: Control = op.clone()
+            if run is .VacuumInto(.Bound) {
+                let .Text(raw) = st.values[0] else { set_err_text(mut s.pager, "non-text filename"); fail Error.Sql { at: 0 } }
+                run = .VacuumInto(.File(std.text.from_utf8_slice(raw) ?? ""))
+            }
+            let ran = try control(mut s, move run, false, mut out)
             if st.plan.page_access { end_read_rules(mut s) }
             if ran is .Err(e) { fail e }
             if s.reading.len() != 0 {
