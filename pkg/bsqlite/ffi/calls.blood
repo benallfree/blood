@@ -109,7 +109,11 @@ priv fn run_child(mut c: AbiConnection, mut child: AbiPrepared, call: ChildCall)
 }
 
 priv fn record_child_err(mut c: AbiConnection, mut child: AbiPrepared, e: Error, was_failed: bool) -> i32 {
-    if !was_failed { word_failure(mut c.db.session, child.stmt.plan.source, e) }
+    // Reset and finalize of a failed statement report its failure again, in the same words.
+    if was_failed { set_err_text(mut c.db.session.pager, child.text.clone()) } else {
+        word_failure(mut c.db.session, child.stmt.plan.source, e)
+        child.text = c.db.session.pager.err_text.clone()
+    }
     let meta = if was_failed && c.db.session.pager.err_primary == 0 && c.db.session.pager.err_ext == 0 {
         child.meta
     } else {

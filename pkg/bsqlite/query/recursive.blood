@@ -1,0 +1,281 @@
+namespace bsqlite
+
+// A CTE whose own FROM names itself. The leading arms fill a queue; each row
+// taken from it goes to the result and is then the only row the recursive arms
+// see. ORDER BY makes the queue a priority queue, LIMIT ends the recursion.
+
+/// One recursive arm, parsed once and copied for every step.
+priv struct RecursiveArm { priv query: Query, priv unique: bool }
+
+/// The recursive arms of a CTE body, from the first one on.
+priv struct RecursivePlan { priv first: u64, priv arms: Vec<RecursiveArm> }
+
+priv fn may_name(sql: str, name: str) -> bool {
+    if name.len == 0 { return true }
+    let b = std.bytes.of_str(sql)
+    let n = std.bytes.of_str(name)
+    let i: u64 = 0
+    while i + n.len() <= b.len() {
+        let same = for k in 0..n.len() { if (b[i + k] | 0x20u8) != (n[k] | 0x20u8) { break false } } else { true }
+        if same { return true }
+        i += 1
+    }
+    false
+}
+
+priv fn reads_name(q: Query, name: str) -> u64 {
+    let n: u64 = 0
+    for src in q.sources {
+        if !src.in_main && src.sql.len == 0 && src.tvf_kind is .None && src.info is .None && name_eq(src.name, name) { n += 1 }
+    }
+    n
+}
+
+/// `.None` when no arm of `body` reads the CTE `name` in its own FROM.
+priv fn recursive_plan(mut env: Scope, body: Query, name: str) -> Option<RecursivePlan> fails { Error } {
+    if body.arms.len() == 0 { return .None }
+    let first = body.arms.len()
+    let arms: Vec<RecursiveArm> = []
+    for ai in 0..body.arms.len() {
+        let sql: str = body.arms[ai].sql
+        let base: Option<u64> = body.arms[ai].base
+        let found = false
+        if may_name(sql, name) {
+            let q = child_query(mut env, sql, base)?
+            let reads = if q.ctes.len() == 0 { reads_name(q, name) } else { 0u64 }
+            if reads > 1 { fail Error.Unsupported }
+            if reads == 1 {
+                if ai == 0 || q.agg_args.len() != 0 || q.group_by.len() != 0 || has_win_syntax(q) { fail Error.Unsupported }
+                if first == body.arms.len() { first = ai }
+                q.derived = true
+                arms.push(RecursiveArm { query: move q, unique: body.arms[ai].op is .Union })
+                found = true
+            }
+        }
+        if (found || first != body.arms.len()) && !(body.arms[ai].op is .Union | .UnionAll) { fail Error.Unsupported }
+        // The recursive arms come last.
+        if !found && first != body.arms.len() { fail Error.Unsupported }
+    }
+    if arms.len() == 0 { return .None }
+    .Some(RecursivePlan { first, arms })
+}
+
+/// The rows a query reads from its only source when it filters, sorts and groups nothing.
+priv fn plain_row_cap(q: Query) -> Option<u64> {
+    let .Some(n) = q.limit else { return .None }
+    if q.sources.len() != 1 || q.arms.len() != 0 || q.filter is .Some || q.group_by.len() != 0 || q.having is .Some ||
+        q.order.len() != 0 || q.distinct || q.agg_args.len() != 0 || has_win_syntax(q) || q.subqueries.len() != 0 { return .None }
+    if n > std.u64.MAX - q.offset { .None } else { .Some(n + q.offset) }
+}
+
+/// Two rows get the same key exactly when UNION treats them as equal.
+priv fn distinct_key(row: OutRow, set_coll: [Option<Collation>]) -> Vec<u8> {
+    let key: Vec<u8> = []
+    for k in 0..row.vals.len() {
+        match row.vals[k] {
+            .Null => key.push(0u8),
+            .Int(v) => distinct_number(mut key, v),
+            .Real(r) => {
+                let whole = r >= -9223372036854775808.0 && r < 9223372036854775808.0 && r.to_i64().to_f64() == r
+                if whole { distinct_number(mut key, r.to_i64()) } else {
+                    key.push(2u8)
+                    distinct_word(mut key, r.to_bits())
+                }
+            }
+            .Text(t) => {
+                let coll = if k < set_coll.len { set_coll[k] ?? .Binary } else { Collation.Binary }
+                let end = t.len()
+                if coll is .RTrim { while end > 0 && t[end - 1] == ' ' { end -= 1 } }
+                key.push(3u8)
+                distinct_word(mut key, end)
+                for i in 0..end {
+                    let c = t[i]
+                    key.push(if coll is .NoCase && c >= 'A' && c <= 'Z' { c + 32u8 } else { c })
+                }
+            }
+            .Blob(b) => {
+                key.push(4u8)
+                distinct_word(mut key, b.len())
+                for c in b { key.push(c) }
+            }
+        }
+    }
+    key
+}
+
+priv fn distinct_number(mut key: Vec<u8>, v: i64) {
+    key.push(1u8)
+    distinct_word(mut key, v.cast_unsigned())
+}
+
+priv fn distinct_word(mut key: Vec<u8>, w: u64) {
+    for i in 0..8u64 { key.push(((w >> (i * 8)) & 0xFF).to_u8()) }
+}
+
+priv struct QueueKey { priv col: u64, priv desc: bool, priv nulls: NullPlacement, priv coll: Collation }
+
+/// ORDER BY terms of a recursive body name a result column or its number.
+priv fn queue_keys(body: Query, rel: Relation) -> Vec<QueueKey> fails { Error } {
+    let keys: Vec<QueueKey> = []
+    for o in body.order {
+        let col: Option<u64> = if o.is_ord {
+            if o.ord < 1 || o.ord.to_u64() > rel.cols.len() { fail Error.Sql { at: o.ord_at.to_u64() } }
+            .Some(o.ord.to_u64() - 1)
+        } else if body.exprs[o.expr.raw].kind is .Name(span) {
+            let name = span_str(body.lits.view_of(), span)
+            for k in 0..rel.cols.len() { if name_eq(rel.cols[k].name, name) { break .Some(k) } } else { .None }
+        } else { .None }
+        let .Some(k) = col else { fail Error.Unsupported }
+        let own = if k < rel.set_coll.len() { rel.set_coll[k] ?? .Binary } else { Collation.Binary }
+        let coll = body.exprs[o.expr.raw].collate ?? own
+        keys.push(QueueKey { col: k, desc: o.desc, nulls: o.nulls, coll })
+    }
+    keys
+}
+
+priv fn queue_before(keys: [QueueKey], a: OutRow, b: OutRow) -> bool {
+    for k in keys {
+        match compare_owned_term(k.nulls, k.desc, k.coll, a.vals[k.col], b.vals[k.col]) {
+            .Less => return true,
+            .Greater => return false,
+            .Equal => (),
+        }
+    }
+    a.ord < b.ord
+}
+
+priv fn queue_push(keys: [QueueKey], mut heap: Vec<OutRow>, move row: OutRow) {
+    heap.push(move row)
+    let i = heap.len() - 1
+    while i > 0 {
+        let up = (i - 1) / 2
+        if !queue_before(keys, heap[i], heap[up]) { break }
+        heap.swap(i, up)
+        i = up
+    }
+}
+
+priv fn queue_pop(keys: [QueueKey], mut heap: Vec<OutRow>) -> Option<OutRow> {
+    if heap.len() == 0 { return .None }
+    heap.swap(0, heap.len() - 1)
+    let top = (try heap.pop()).ok()
+    let i: u64 = 0
+    loop {
+        let l = i * 2 + 1
+        if l >= heap.len() { break }
+        let least = if l + 1 < heap.len() && queue_before(keys, heap[l + 1], heap[l]) { l + 1 } else { l }
+        if !queue_before(keys, heap[least], heap[i]) { break }
+        heap.swap(i, least)
+        i = least
+    }
+    top
+}
+
+priv fn step_relation(seed: Relation, move rows: Vec<OutRow>) -> Relation {
+    let rel = relation()
+    rel.cols = seed.cols.clone()
+    rel.set_coll = seed.set_coll.clone()
+    rel.in_coll = seed.in_coll.clone()
+    rel.col_kind = seed.col_kind.clone()
+    rel.rows = move rows
+    rel
+}
+
+priv fn recursive_rows(mut p: Pager, s: Schema, mut env: Scope, id: CteId, names: [str], move body: Query, move plan: RecursivePlan, depth: u64, cap: Option<u64>, mut capped: bool) -> Relation needs { std.sys.Fs } fails { Error } {
+    let seed: Query = body.clone()
+    seed.order = []
+    seed.limit = .None
+    seed.offset = 0
+    seed.has_limit = false
+    seed.has_offset = false
+    seed.arms.truncate(plan.first)
+    if plan.first == 1 { seed = child_query(mut env, body.arms[0].sql, body.arms[0].base)? }
+    let result = eval_derived_with_outer(mut p, s, mut env, move seed, depth, .Absent)?
+    name_relation(mut result, names, env.hash_key)?
+    let table = env.bindings[id.raw].table
+    let unique = for a in plan.arms { if a.unique { break true } } else { false }
+    let keys = queue_keys(body, result)?
+    let set_coll = result.set_coll.clone()
+    let seeds = std.mem.replace(mut result.rows, [])
+    result.is_compound = true
+    let describe = env.describe_only || env.pass is .Describe
+    env.bindings[id.raw].state = .Ready
+    defer { env.tables[table] = relation() }
+    let statements = env.statements
+    if describe {
+        for ai in 0..plan.arms.len() {
+            env.tables[table] = step_relation(result, [])
+            let q = plan.arms[ai].query.clone()
+            let got = eval_derived_with_outer(mut p, s, mut env, move q, depth, .Absent)?
+            if got.cols.len() != result.cols.len() { fail Error.Unsupported }
+        }
+        result.retained = 0
+        return result
+    }
+    let seen: std.SecureMap<Vec<u8>, ()> = std.SecureMap.with_key<Vec<u8>, ()>(env.hash_key)
+    let most: Option<u64> = match body.limit {
+        .Some(n) => .Some(match cap { .Some(c) => if c < n { c } else { n }, .None => n }),
+        .None => cap,
+    }
+    let skip = body.offset
+    let ord: u64 = 0
+    // A single arm over the CTE alone keeps the queue's order for a whole batch.
+    let batches = keys.len() == 0 && plan.arms.len() == 1 && plan.arms[0].query.sources.len() == 1 &&
+        !plan.arms[0].query.distinct && plan.arms[0].query.order.len() == 0 && plan.arms[0].query.limit is .None
+    let fifo: Vec<OutRow> = []
+    let head: u64 = 0
+    let heap: Vec<OutRow> = []
+    let fresh = move seeds
+    loop {
+        for row in fresh {
+            if unique {
+                let key = distinct_key(row, set_coll.view_of())
+                if seen.contains(key) { continue }
+                charge(mut result.retained, key.len() + 48)?
+                seen.insert(move key, ())
+            }
+            let own = row.clone()
+            own.ord = ord
+            ord += 1
+            if keys.len() == 0 { fifo.push(move own) } else { queue_push(keys.view_of(), mut heap, move own) }
+        }
+        let step: Vec<OutRow> = []
+        loop {
+            let next: Option<OutRow> = if keys.len() == 0 {
+                if head < fifo.len() {
+                    let row = std.mem.replace(mut fifo[head], OutRow { vals: [], keys: [], ord: 0, bytes: 0 })
+                    head += 1
+                    .Some(move row)
+                } else { .None }
+            } else { queue_pop(keys.view_of(), mut heap) }
+            let .Some(row) = move next else { break }
+            if most is .Some(n) { if result.rows.len() >= n { break } }
+            if skip > 0 { skip -= 1 } else {
+                charge(mut result.retained, row.bytes)?
+                result.rows.push(row.clone())
+            }
+            step.push(move row)
+            if !batches { break }
+        }
+        if head == fifo.len() { fifo.clear(); head = 0 }
+        if step.len() == 0 { break }
+        if most is .Some(n) {
+            if result.rows.len() >= n {
+                if body.limit is .Some(own) { capped = n < own } else { capped = true }
+                break
+            }
+        }
+        fresh = []
+        for ai in 0..plan.arms.len() {
+            let last = ai + 1 == plan.arms.len()
+            env.tables[table] = step_relation(result, if last { std.mem.replace(mut step, []) } else { step.clone() })
+            let q = plan.arms[ai].query.clone()
+            let got = eval_derived_with_outer(mut p, s, mut env, move q, depth, .Absent)?
+            env.statements = statements
+            if got.cols.len() != result.cols.len() { fail Error.Unsupported }
+            fresh.append_move(move got.rows)
+        }
+    }
+    for i in 0..result.rows.len() { result.rows[i].ord = i }
+    result
+}

@@ -125,7 +125,7 @@ priv fn missing_table(x: Explain, sql: str) -> str {
             if bad.len() != 0 { return bad }
             continue
         }
-        if !(s.tvf_kind is .None) || s.info is .Some || s.name.len() == 0 { continue }
+        if !(s.tvf_kind is .None) || s.info is .Some || (s.name.len() == 0 && q.arms.len() != 0) { continue }
         if !s.in_main && find_cte(here, s.name) is .Some(i) {
             let own = here.ctes[i].sql.clone()
             // A recursive member names its own table.
@@ -301,7 +301,7 @@ priv fn unknown_word(sql: str) -> (str, i32) {
             let name = raw_text(sql, t)
             if name_eq(name, "raise") { return ("RAISE() may only be used within a trigger-program", 0i32) }
             if !from && !listed(PAREN_WORDS, name) && !listed(SQLITE_FUNCTIONS, name) &&
-                !tok_is(sql, prev, "WITH") && !tok_is(sql, prev, "INTO") {
+                !tok_is(sql, prev, "INTO") && !names_cte(sql, p) {
                 return ("no such function: $name", 0i32)
             }
         }
@@ -319,6 +319,77 @@ priv fn unknown_word(sql: str) -> (str, i32) {
     }
 }
 
+/// Whether the parenthesis at `open` lists the columns of a CTE: `name(a, b) AS (`.
+priv fn names_cte(sql: str, open: u64) -> bool {
+    let depth = 0i64
+    let p = open
+    loop {
+        let t = lex_at(sql, p)
+        if t.kind == TK_END || t.kind == TK_BAD { return false }
+        p = tok_after(t)
+        if tok_punct(sql, t, '(') { depth += 1 }
+        if tok_punct(sql, t, ')') { depth -= 1; if depth == 0 { break } }
+    }
+    let word = lex_at(sql, p)
+    let next = lex_at(sql, tok_after(word))
+    tok_is(sql, word, "AS") && (tok_punct(sql, next, '(') || tok_is(sql, next, "NOT") || tok_is(sql, next, "MATERIALIZED"))
+}
+
+/// A CTE that reads itself in a way SQLite doesn't run, and compounds whose sides differ in width.
+priv fn compound_fault(x: Explain, sql: str) -> str {
+    if x.depth > 24 { return "" }
+    let .Ok(q) = try parse_explained(sql, x.schema.hash_key) else { return "" }
+    let here = enter_query(x, q)
+    for c in q.ctes {
+        let bad = self_reading_fault(here, c)
+        if bad.len() != 0 { return bad }
+        let inner = compound_fault(nested_scope(here, here.ctes.len(), here.in_view), c.sql)
+        if inner.len() != 0 { return inner }
+        if c.columns.len() != 0 && read_names(here, c.sql) is .Some(names) {
+            if names.len() != c.columns.len() { return "table ${c.name} has ${names.len()} values for ${c.columns.len()} columns" }
+        }
+    }
+    let width: Option<u64> = .None
+    for a in q.arms {
+        let own: Option<u64> = match read_names(here, a.sql) { .Some(names) => .Some(names.len()), .None => .None }
+        if own is .Some(n) {
+            if width is .Some(w) {
+                if w != n {
+                    let op = match a.op { .UnionAll => "UNION ALL", .Intersect => "INTERSECT", .Except => "EXCEPT", _ => "UNION" }
+                    return "SELECTs to the left and right of $op do not have the same number of result columns"
+                }
+            }
+            width = own
+        }
+        let inner = compound_fault(nested_scope(here, here.ctes.len(), here.in_view), a.sql)
+        if inner.len() != 0 { return inner }
+    }
+    for s in q.sources { if s.sql.len() != 0 { let inner = compound_fault(nested_scope(here, here.ctes.len(), here.in_view), s.sql); if inner.len() != 0 { return inner } } }
+    for s in q.subqueries { let inner = compound_fault(nested_scope(here, here.ctes.len(), here.in_view), s.sql); if inner.len() != 0 { return inner } }
+    ""
+}
+
+priv fn self_reading_fault(x: Explain, c: CommonTable) -> str {
+    if !may_name(c.sql, c.name) { return "" }
+    let .Ok(q) = try parse_explained(c.sql, x.schema.hash_key) else { return "" }
+    if q.arms.len() == 0 { return if reads_name(q, c.name) != 0 { "circular reference: ${c.name}" } else { "" } }
+    let started = false
+    for i in 0..q.arms.len() {
+        let .Ok(arm) = try parse_explained(q.arms[i].sql, x.schema.hash_key) else { return "" }
+        let reads = reads_name(arm, c.name)
+        if reads == 0 {
+            if started { return "circular reference: ${c.name}" }
+            continue
+        }
+        started = true
+        if i == 0 || !(q.arms[i].op is .Union | .UnionAll) { return "circular reference: ${c.name}" }
+        if reads > 1 { return "multiple references to recursive table: ${c.name}" }
+        if has_win_syntax(arm) { return "cannot use window functions in recursive queries" }
+        if arm.agg_args.len() != 0 || arm.group_by.len() != 0 { return "recursive aggregate queries not supported" }
+    }
+    ""
+}
+
 priv fn explain_read(x: Explain, sql: str) -> (str, i32) {
     let bad = read_syntax_fault(sql, x.schema.hash_key, 0)
     if bad.len() != 0 { return (bad, 0i32) }
@@ -326,6 +397,8 @@ priv fn explain_read(x: Explain, sql: str) -> (str, i32) {
     if word.len() != 0 { return (word, code) }
     let table = missing_table(x, sql)
     if table.len() != 0 { return (table, 0i32) }
+    let shape = compound_fault(x, sql)
+    if shape.len() != 0 { return (shape, 0i32) }
     (missing_column(x, sql, []), 0i32)
 }
 

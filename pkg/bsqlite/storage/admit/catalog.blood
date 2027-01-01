@@ -240,7 +240,7 @@ priv fn catalog_append_table(
         prev_rowid = arow.rowid
     }
     let sql = stored.table.sql.clone()
-    if stored.table.name.len() == 0 || sql.len() == 0 ||
+    if sql.len() == 0 ||
         catalog_name_taken(cat.schema, stored.table.name) {
         fail Error.Corrupt
     }
@@ -336,7 +336,7 @@ priv fn catalog_append_index(
     let .Some(objects) = move held else { fail Error.Corrupt }
     catalog_charge_row(mut objects, row)?
     let sql = stored.sql.clone()
-    if stored.name.len() == 0 || sql.len() == 0 || catalog_name_taken(cat.schema, stored.name) {
+    if sql.len() == 0 || catalog_name_taken(cat.schema, stored.name) {
         fail Error.Corrupt
     }
     let .Some(owner_i) = cat.schema.table_index(stored.table) else { fail Error.Corrupt }

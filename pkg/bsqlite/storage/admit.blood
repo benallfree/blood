@@ -1200,7 +1200,7 @@ priv fn bind_catalog_with_key(
         if !name_eq(kind, "table") { fail Error.Unsupported }
         let name = text_field(row, 1)?
         let sql = text_field(row, 4)?
-        if name.len == 0 || !name_eq(name, text_field(row, 2)?) || sql.len == 0 { fail Error.Corrupt }
+        if !name_eq(name, text_field(row, 2)?) || sql.len == 0 { fail Error.Corrupt }
         let allow_internal = name_eq(name, "sqlite_sequence") || is_stat_table(name)
         if admit_prefix(name, "sqlite_") && !allow_internal { fail Error.Unsupported }
         if starts_create_virtual(sql) {
@@ -1241,7 +1241,7 @@ priv fn bind_catalog_with_key(
         let .Some(ti) = admit_lookup_owner(defs.view_of(), def_idx, use_idx, tbl) else { fail Error.Corrupt }
         if admit_prefix(tbl, "sqlite_") { fail Error.Unsupported }
         let root = int_field(row, 3)
-        if root < 2 || name.len == 0 || admit_lookup_owner(defs.view_of(), def_idx, use_idx, name) is .Some { fail Error.Corrupt }
+        if root < 2 || admit_lookup_owner(defs.view_of(), def_idx, use_idx, name) is .Some { fail Error.Corrupt }
         if admit_has_fts_name(fts.view_of(), fts_set, use_idx, name) { fail Error.Corrupt }
         if admit_has_index_name(indexes.view_of(), idx_set, use_idx, name) { fail Error.Corrupt }
         let ix = if row[4] is .Null {
