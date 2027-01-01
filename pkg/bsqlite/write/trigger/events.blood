@@ -490,7 +490,10 @@ priv fn drive_event(mut p: Pager, cat: Catalog, mut facts: Evidence, mut state: 
             if frame.event.verb == .Insert && plan is .Some(plan) {
                 let .Some(row) = frame.event.new else { fail Error.Corrupt }
                 let given: [OwnedVal] = if nested { frame.event.bindings.view_of() } else { bindings }
-                let choice = arbitrate_upsert(mut p, cat, table, plan, row, given, mut facts, mut tmp)?
+                let choice = if nested {
+                    let held = open_upsert_queries(mut p, cat, table, plan)?
+                    arbitrate_upsert(mut p, cat, table, plan, row, given, mut held, mut facts, mut tmp)?
+                } else { arbitrate_upsert(mut p, cat, table, plan, row, given, mut work.upserts, mut facts, mut tmp)? }
                 match move choice {
                     .Rejected(rej) => {
                         p.err_ext = rej

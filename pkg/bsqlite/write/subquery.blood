@@ -592,7 +592,16 @@ priv fn attach_deferred_flags(mut p: Pager, cat: Catalog, views: [ViewSource], m
                 prog.body = .Delete(move m)
             }
         }
-        .Select(_) | .Insert(_) => ()
+        .Insert(ins) => {
+            if ins.upsert is .Some(up) && ins.target is .Table(id) {
+                let checked = up.clone()
+                attach_upsert_flags(mut p, cat, id, mut checked)?
+                let next = ins.clone()
+                next.upsert = .Some(move checked)
+                prog.body = .Insert(move next)
+            }
+        }
+        .Select(_) => ()
     }
 }
 

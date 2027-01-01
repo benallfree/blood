@@ -604,7 +604,9 @@ priv fn trigger_fields(table: Table, fields: [str], verb: TriggerVerb, visible_c
 }
 
 priv fn compile_trigger_step(mut p: Pager, cat: Catalog, rule: TriggerRule, mut cache: TriggerCache,
-                        sql: str) -> TriggerStep needs { std.sys.Fs } fails { Error } {
+                        text: str) -> TriggerStep needs { std.sys.Fs } fails { Error } {
+    // UPDATE FROM and row-value SET are put in the form an UPDATE outside a trigger gets.
+    let sql = change_form(text, cache.hash_key)? ?? text
     if !hides_row_names(sql) {
         if raises_past_subquery(sql) {
             // This form answers only the subqueries of the CASE arm it takes.

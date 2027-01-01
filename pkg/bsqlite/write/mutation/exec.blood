@@ -156,7 +156,7 @@ priv fn mu_source(mut p: Pager, cat: Catalog, query: Query, arity: u64, input: D
     }
     let mode = Run { destination: .Typed, pull: true }
     let _ = run_query(mut p, mut q, cat.schema, mut env, mode, mut source, mut sink)?
-    if source.cols.len() != arity { fail Error.Usage }
+    if source.cols.len() != arity { fail Error.Sql { at: 0 } }
     let read = read_cursor(p, cat.schema, move q, move source)?
     if input is .Script { read.cursor.cap = MAX_RETAINED }
     let vals: Vec<OwnedVal> = []
@@ -303,6 +303,7 @@ priv fn mu_insert(mut p: Pager, cat: Catalog, plan: InsertProgram, sql: [u8], sr
         next = lex_at(input, tok_after(ss_source(input)))
     }
     if plan.input is .Select(q) { mu_source(mut p, cat, q, arity, src, mut e, mut work.targets)? }
+    if plan.upsert is .Some(up) { work.upserts = open_upsert_queries(mut p, cat, table, up)? }
     let primary = cat.trees[rules.primary.raw]
     let autoinc: bool = t.autoincrement is .Some(_)
     let events = statement_policy(plan.policy) || needs_events(cat, state, table)

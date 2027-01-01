@@ -11,6 +11,7 @@ priv struct UpsertArm {
     priv indexes: Vec<TreeId> = [],
     priv touches_pk: bool = false,
     priv fast_terms: bool = false,
+    priv queries: Option<UpsertQueries> = .None,
 }
 priv struct UpsertPlan { priv arms: Vec<UpsertArm>, priv order: Vec<TreeId>, priv reads_proposed_rowid: bool = false }
 priv struct UniqueHit { priv tree: TreeId, priv victim: SavedKey }
@@ -37,6 +38,10 @@ priv fn upsert_bytes(plan: UpsertPlan) -> u64 {
             n += terms.arena.operands.len() * 8 + terms.arena.args.len() * 4
             for src in terms.arena.sources { n += src.name.len }
         }
+        if arm.queries is .Some(held) {
+            n += ss_query_bytes(held.query) + held.reads.len() * 24
+            for sub in held.query.subqueries { n += 256 + sub.sql.len }
+        }
     }
     n
 }
@@ -46,7 +51,7 @@ priv fn tail_slots(src: Option<SlotSource>, stop: u64, ret: u64) -> SlotPlan {
     if src is .Some(s) {
         for site in s.uses {
             if site.at >= stop && site.at < ret {
-                plan.uses.push(SlotUse { at: site.at - stop, end: site.end - stop, slot: site.slot, kind: site.kind, coll: site.coll })
+                plan.uses.push(SlotUse { at: site.at - stop, end: site.end - stop, slot: site.slot, kind: site.kind, coll: site.coll, aff: site.aff })
                 if site.slot.raw >= plan.count { plan.count = site.slot.raw + 1 }
             }
         }
@@ -373,11 +378,11 @@ priv fn bind_upsert(move q: Query, t: Table, alias: str, targets: [Target]) -> B
 }
 
 priv fn plan_upsert(cat: Catalog, table: TableId, alias: str, tail: [u8], slots: SlotPlan) -> UpsertPlan fails { Error } {
-    let p = Parser {
-        b: tail, toks: tokenize(tail)?, params: [], pos: 0,
-        slots: .Some(SlotSource { uses: slots.uses.view_of(), base: .Some(0) }),
-    }
     let t = cat.schema.tables[table.raw]
+    let toks = tokenize(tail)?
+    let given = proposed_uses(t, alias, tail, toks.view_of(), slots)?
+    let uses: [SlotUse] = if given is .Some(g) { g.slots.uses.view_of() } else { slots.uses.view_of() }
+    let p = Parser { b: tail, toks: move toks, params: [], pos: 0, slots: .Some(SlotSource { uses, base: .Some(0) }) }
     let plan = UpsertPlan { arms: [], order: [] }
     let order = unique_order(cat, table)
     let bytes = 0u64
@@ -393,6 +398,7 @@ priv fn plan_upsert(cat: Catalog, table: TableId, alias: str, tail: [u8], slots:
         let indexes: Vec<TreeId> = []
         let touches_pk = false
         let fast_terms = false
+        let queries: Option<UpsertQueries> = .None
         let effect: UpsertEffect = if p.consume("NOTHING") { .Nothing } else {
             p.expect("UPDATE")?
             let q = empty_query()
@@ -401,13 +407,19 @@ priv fn plan_upsert(cat: Catalog, table: TableId, alias: str, tail: [u8], slots:
             q.projected = q.exprs.len()
             if p.consume("WHERE") { q.filter = .Some(parse_expr(mut p, mut q, 0)?) }
             let filter = q.filter
+            if given is .Some(g) {
+                charge(mut bytes, ss_query_bytes(q) + alias.len)?
+                queries = .Some(UpsertQueries { query: q.clone(), alias: alias.clone(), reads: g.reads.clone(), base: g.base })
+                q = without_queries(q)
+            }
             charge(mut bytes, ss_query_bytes(q) + alias.len)?
             let terms = bind_upsert(move q, t, alias, targets.view_of())?
             indexes = dependent_indexes(cat, table.raw.to_u64(), targets.view_of())?
             charge(mut bytes, indexes.len() * 4)?
             touches_pk = targets_touch_pk(t, cat.trees[cat.tables[table.raw].primary.raw], targets.view_of())
-            fast_terms = fast_terms_ok(t, terms, filter)
-            for read in terms.reads {
+            fast_terms = queries is .None && fast_terms_ok(t, terms, filter)
+            let reads: [RegisterRead] = if queries is .Some(held) { held.reads.view_of() } else { terms.reads.view_of() }
+            for read in reads {
                 if read.side is .Proposed && (read.target is .Rowid ||
                     (t.rowid_alias is .Some(ci) && read.target == .Column(ColumnId { raw: ci }))) {
                     plan.reads_proposed_rowid = true
@@ -415,7 +427,7 @@ priv fn plan_upsert(cat: Catalog, table: TableId, alias: str, tail: [u8], slots:
             }
             .Assign(move targets, move terms, filter)
         }
-        plan.arms.push(UpsertArm { unique, effect, mentioned, indexes, touches_pk, fast_terms })
+        plan.arms.push(UpsertArm { unique, effect, mentioned, indexes, touches_pk, fast_terms, queries })
         if unique is .None || p.peek().kind == TK_END { break }
     }
     end_statement(p)?

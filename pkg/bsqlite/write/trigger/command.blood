@@ -19,7 +19,7 @@ priv struct RowWords {
 
 /// The parts of a command that come before its rows and expressions.
 priv struct CommandHead {
-    priv verb: TriggerVerb, priv table: str = "", priv fields: Vec<str> = [], priv mode: Option<ConflictPolicy> = .None,
+    priv verb: TriggerVerb, priv table: str = "", priv alias: str = "", priv fields: Vec<str> = [], priv mode: Option<ConflictPolicy> = .None,
     /// Where the rows of an INSERT start and end, and where its ON CONFLICT clauses end.
     priv source: u64 = 0, priv stop: u64 = 0, priv end: u64 = 0,
 }
@@ -46,6 +46,7 @@ priv fn trigger_word(mut p: Parser, mut q: Query, t: Token) -> Option<ExprId> fa
     while base + p.peek().off < site.end { p.pos += 1 }
     let id = push_node(mut q, .Extension(q.operands.len().to_u32()))
     if site.kind == .RowId { q.exprs[id.raw].affinity = .Integer }
+    if site.aff != .None { q.exprs[id.raw].affinity = site.aff }
     q.exprs[id.raw].register_coll = site.coll
     q.operands.push(Operand { node: id, slot: site.slot })
     .Some(id)
@@ -123,7 +124,7 @@ priv fn raise_site(sql: str, toks: [Token], at: u64) -> Option<RaiseSite> {
 }
 
 /// Reads a command up to its rows or expressions. Trigger commands have a narrower grammar than
-/// ordinary statements: no schema name before the table, no alias, DEFAULT VALUES or RETURNING.
+/// ordinary statements: no schema name before the table, no DEFAULT VALUES or RETURNING.
 priv fn command_head(sql: str) -> CommandHead fails { Error } {
     let p = Parser { b: sql, toks: trigger_tokens(sql)?, params: [], pos: 0, syntax: .StoredRead,
         slots: .Some(SlotSource { uses: [], base: .None }) }
@@ -135,12 +136,15 @@ priv fn command_head(sql: str) -> CommandHead fails { Error } {
     if verb == .Insert { p.expect("INTO")? }
     let table = p.ident()?
     if p.punct('.') { fail Error.Sql { at: p.peek().off } }
-    if verb != .Insert { return CommandHead { verb, table, mode, source: p.peek().off, stop: sql.len, end: sql.len } }
+    let alias = if p.consume("AS") { p.ident()? } else { table.clone() }
+    // An alias of new or old would hide the changed row.
+    if is_row_name(alias) && alias != table { fail Error.Unsupported }
+    if verb != .Insert { return CommandHead { verb, table, alias, mode, source: p.peek().off, stop: sql.len, end: sql.len } }
     let fields: Vec<str> = if p.punct('(') { ident_list(mut p)? } else { [] }
     let source = p.peek().off
     if !is_read(sql, p.peek()) { fail Error.Sql { at: source } }
     let tail = insert_tail(sql_extent(sql, 0)?, 0)
-    CommandHead { verb, table, fields, mode, source, stop: tail.values_end, end: tail.returning }
+    CommandHead { verb, table, alias, fields, mode, source, stop: tail.values_end, end: tail.returning }
 }
 
 /// Checks a command's syntax when its trigger is created or read from a file. Names are
@@ -200,7 +204,7 @@ priv fn hides_row_names(sql: str) -> bool {
     let first = lex_at(sql, 0)
     if is_read(sql, first) { return source_named_row(sql, 0) }
     let .Ok(head) = (try command_head(sql)) else { return false }
-    if head.verb != .Insert && is_row_name(head.table) { return true }
+    if head.verb != .Insert && (is_row_name(head.table) || is_row_name(head.alias)) { return true }
     if head.verb == .Insert { return source_named_row(sql[head.source..head.stop].clone(), 0) }
     for i in 0..toks.len() {
         if tok_punct(sql, toks[i], '(') && i + 1 < toks.len() && is_read(sql, toks[i + 1]) {

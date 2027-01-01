@@ -128,9 +128,12 @@ priv struct Session {
 priv enum BeginMode { Deferred, Immediate, Exclusive }
 /// Where VACUUM INTO writes: the file name itself, or the parameter that holds it.
 priv enum VacuumTarget { File(str), Bound }
+/// Parsed `REINDEX` operand; only an unqualified `Named` target consults
+/// collation names before table and index names.
+priv enum ReindexTarget { All, Named(str), Qualified(str) }
 priv enum Control {
     Begin(BeginMode), Commit, Rollback, Save(str), Release(str), RollbackTo(str),
-    Pragma(PragmaOp), Schema(str), Vacuum, VacuumInto(VacuumTarget), Reindex(Option<str>),
+    Pragma(PragmaOp), Schema(str), Vacuum, VacuumInto(VacuumTarget), Reindex(ReindexTarget),
 }
 @derive(Copy, Eq)
 priv enum SearchProof { Primary, Complete(TreeId), Bounded(TreeId, u64) }
@@ -141,6 +144,8 @@ priv struct StatementWork {
     priv nested_total: u64 = 0, priv last_rowid: i64 = 0, priv has_insert: bool = false,
     priv record_last: bool = true,
     priv fts: FtsPending = FtsPending {},
+    /// Results of the subqueries in each DO UPDATE clause.
+    priv upserts: Vec<Vec<SubCacheEntry>> = [],
 }
 @derive(Copy, Eq)
 priv enum Decision { Apply, Skip }
@@ -197,6 +202,7 @@ priv fn reset_work_to(mut w: Workspace, mut work: StatementWork, floor: u64) {
     work.changes.heads.clear()
     work.changes.position = 0
     work.conflicts.clear()
+    work.upserts.clear()
     work.affected = 0
     work.view_rows = 0
     work.nested_total = 0
@@ -599,7 +605,7 @@ priv fn compile_change(sql: [u8], cat: Catalog, update: bool, slots: Option<Slot
     let name: str = main_name(mut p)?
     let dest = resolve_target(cat, name)?
     if dest is .Virtual(vid) && update { fts_require_updatable(cat, vid)? }
-    let alias: Option<str> = if update && p.consume("AS") {
+    let alias: Option<str> = if p.consume("AS") {
         let tok: Token = p.peek()
         if ddl_word_in(p.b, tok, DDL_NAME_WORDS) { fail Error.Sql { at: tok.off } }
         .Some(p.ident()?)
@@ -613,6 +619,7 @@ priv fn compile_change(sql: [u8], cat: Catalog, update: bool, slots: Option<Slot
     }
     q.projected = q.exprs.len()
     if p.consume("WHERE") { q.filter = .Some(parse_expr(mut p, mut q, 0)?) }
+    if dest is .Virtual(vid) { fts_mark_matches(mut q, cat.schema.fts[fts_slot(cat, vid)?]) }
     let deferred: bool = q.subqueries.len() != 0
     // Keep distinctly aliased view UPDATEs at `is_main_table: false` until
     // materialized-view WHERE resolution and pre-binding operand folding land.
@@ -721,6 +728,16 @@ priv fn ss_insert_key(b: [u8]) -> Option<std.bytes.Bytes> {
     .Some(key)
 }
 
+/// Whether the SQL has `word` as a name.
+priv fn has_word(b: [u8], word: str) -> bool {
+    let t = lex_at(b, 0)
+    while t.kind != TK_END {
+        if tok_is(b, t, word) { return true }
+        t = lex_at(b, tok_after(t))
+    }
+    false
+}
+
 priv fn compile_insert(b: [u8], cat: Catalog, scanned: Option<InsertTail>, slots: Option<SlotSource>, views: [ViewSource]) -> Program fails { Error } {
     let source = ss_source(b)
     let split = if scanned is .Some(at) { at } else {
@@ -777,28 +794,23 @@ priv fn compile_insert(b: [u8], cat: Catalog, scanned: Option<InsertTail>, slots
             fail Error.Sql { at: next.off }
         }
         .Defaults
-    } else if is_values && split.has_compound {
-        fail Error.Sql { at: tok_after(source) }
-    } else if is_values && !split.has_subquery {
+    } else if is_values && !split.has_subquery && !split.has_compound {
         if slots is .Some(src) {
             tuples = plan_values(b[0..stop], tok_after(source), targets.len(), src.uses, true)?
         }
         .Values
     } else {
         let select = b[source.off..stop]
-        if upsert is .Some && ambiguous_join(select) { fail Error.Sql { at: stop } }
+        if upsert is .Some && !is_values && ambiguous_join(select) { fail Error.Sql { at: stop } }
         let q = parse_read(select, [], slot_source(slots, source.off))?
-        if is_values && q.cols.len() != targets.len() {
+        // A compound's width is checked when it runs, against every arm.
+        if is_values && !split.has_compound && q.cols.len() != targets.len() {
             fail Error.Sql { at: tok_after(source) }
         }
-        // Non-compound multi-row subquery VALUES (including source-local WITH ... VALUES)
-        // would spool upfront via mu_source, diverging from SQLite's per-row evaluation.
-        if q.arms.len() == 0 && q.value_rows.len() > 1 && (is_values || q.subqueries.len() > 0) {
-            fail Error.Unsupported
-        }
-        // Source-less reads still evaluate nested subqueries eagerly; fail closed
-        // on short-circuiting VALUES branches until lazy deferral lands upstream.
-        if q.arms.len() == 0 && q.value_rows.len() > 0 && has_lazy_subquery(q) {
+        // Every row is evaluated before the first is written, and SQLite may write each row as it
+        // goes. That shows only in last_insert_rowid() and in what OR FAIL keeps.
+        if q.value_rows.len() > 1 && (is_values || q.subqueries.len() > 0) &&
+            (policy == .Some(.Fail) || has_word(select, "last_insert_rowid")) {
             fail Error.Unsupported
         }
         .Select(move q)
