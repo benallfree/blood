@@ -35,14 +35,14 @@ SQL. Each one builds on the one above it, and its diff shows only that step.
 | Change | What it does | Diff |
 |---|---|---|
 | File embedding | `@embed` puts a file or a folder in the program at compile time, optionally compressed. [`std.embed.Mount`](std/embed_fs.blood) shows those files to code that reads through `std.sys.Fs`. | [diff](https://github.com/bloodhq/plasma/compare/c28f09053cb2fdabfd3bd6ee6aa8222ad3614309...diff/embed) |
-| Interpreter loops | Gives each case of a large interpreter loop its own jump to the next opcode. On an Apple M1 Max with Blood 0.0.25, six QuickJS benchmarks took 24% fewer CPU cycles. | [diff](https://github.com/bloodhq/plasma/compare/c28f09053cb2fdabfd3bd6ee6aa8222ad3614309...diff/dispatch) |
-| Targets and nRF52 | Each build target supplies its own CPU, operating system, code generator and linker settings, and a [package can describe a Cortex-M4 chip or a board](docs/microcontrollers.md). Builds firmware for seven Nordic nRF52 chips. It has run on a RAK4631 (nRF52840). | [diff](https://github.com/bloodhq/plasma/compare/c28f09053cb2fdabfd3bd6ee6aa8222ad3614309...diff/targets) |
+| Interpreter loops | Gives each case of a large interpreter loop its own jump to the next opcode. On an Apple M1 Max with Blood 0.0.25, six QuickJS benchmarks took 24% fewer CPU cycles. | [diff](https://github.com/bloodhq/plasma/compare/diff/embed...diff/dispatch) |
+| Targets and nRF52 | Each build target supplies its own CPU, operating system, code generator and linker settings, and a [package can describe a Cortex-M4 chip or a board](docs/microcontrollers.md). Builds firmware for seven Nordic nRF52 chips. It has run on a RAK4631 (nRF52840). | [diff](https://github.com/bloodhq/plasma/compare/diff/dispatch...diff/targets) |
 
 ### Plasma's own command and releases
 
 | Change | What it does | Diff |
 |---|---|---|
-| Name, installers and release build | Names the command `plasma`, gives it its own version, cache and toolchain folder, and builds and installs its releases. | [diff](https://github.com/bloodhq/plasma/compare/c28f09053cb2fdabfd3bd6ee6aa8222ad3614309...diff/plasma) |
+| Name, installers and release build | Names the command `plasma`, gives it its own version, cache and toolchain folder, and builds and installs its releases. | [diff](https://github.com/bloodhq/plasma/compare/diff/targets...diff/plasma) |
 
 ## Install
 

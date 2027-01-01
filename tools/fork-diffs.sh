@@ -37,9 +37,9 @@ bsqlite-fts5        bsqlite-writes
 bsqlite-limits      bsqlite-fts5
 bsqlite-crash-check bsqlite-limits
 embed               release
-dispatch            release
-targets             release
-plasma              release
+dispatch            embed
+targets             dispatch
+plasma              targets
 '
 
 die() { printf 'fork-diffs: %s\n' "$*" >&2; exit 2; }
