@@ -211,6 +211,8 @@ priv enum CoreFn {
     Zeroblob, Likely, Unlikely, Likelihood, Printf, Concat, ConcatWs, Glob, Like,
     Unicode, Random, RandomBlob, SqliteVersion, Soundex, Changes, TotalChanges,
     LastInsertRowid, FtsMatch, FtsCheck, Bm25, FtsBm25,
+    /// RAISE(...) in a trigger; its argument is the number of the RAISE in its command.
+    Raise,
 }
 
 @derive(Copy, Eq, Show)
@@ -1089,6 +1091,7 @@ priv fn core_arity(f: CoreFn, n: u64) -> bool {
         .FtsCheck => n == 3,
         .Bm25 => true,
         .FtsBm25 => n >= 1,
+        .Raise => n == 1,
     }
 }
 

@@ -46,7 +46,7 @@ priv fn tail_slots(src: Option<SlotSource>, stop: u64, ret: u64) -> SlotPlan {
     if src is .Some(s) {
         for site in s.uses {
             if site.at >= stop && site.at < ret {
-                plan.uses.push(SlotUse { at: site.at - stop, end: site.end - stop, slot: site.slot })
+                plan.uses.push(SlotUse { at: site.at - stop, end: site.end - stop, slot: site.slot, kind: site.kind, coll: site.coll })
                 if site.slot.raw >= plan.count { plan.count = site.slot.raw + 1 }
             }
         }

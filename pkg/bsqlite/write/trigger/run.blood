@@ -12,6 +12,7 @@ priv struct TriggerCursor {
     priv retained: u64,
     priv sql: SqlState,
     priv resolved: Option<Box<Query>> = .None,
+    priv change: Option<RunningChange> = .None,
 }
 
 /// Releases post-bind `q.subqueries` and `q.sources` buffers and returns a retained byte
@@ -106,7 +107,7 @@ priv fn trigger_single_values_kind(step: TriggerStep) -> u8 {
             .Name | .Star | .Agg | .Col | .Rowid | .SetTest | .CmpCol => return 0,
             .Call(c) => match c.func {
                 .Core(f) => match f {
-                    .Random | .RandomBlob => return 0,
+                    .Random | .RandomBlob | .Raise => return 0,
                     _ => (),
                 },
                 _ => (),
@@ -154,7 +155,7 @@ priv fn try_direct_trigger_insert(mut p: Pager, cat: Catalog, owner: Table, even
     // DEFAULT expansion or conflict-victim DELETE; DDL accepts only ON CONFLICT
     // ABORT), no generated columns (no post-rowid frame growth), and no triggers on
     // target (INSERT never collects FK cascade actions).
-    if effective_mode == .Some(.Replace) { return .None }
+    if effective_mode == .Some(.Replace) || step.upsert is .Some { return .None }
     let kind = trigger_single_values_kind(step)
     if kind == 0 { return .None }
     if stack_bytes > MAX_RETAINED { return .None }
@@ -429,9 +430,12 @@ priv fn open_command(mut p: Pager, cat: Catalog, cache: TriggerCache, owner: Tab
     let e = exec_scratch()
     e.hash_key = cache.hash_key
     let rows = spool_new()
-    if step.verb == .Insert || step.verb == .Select {
+    let change: Option<RunningChange> = .None
+    if step.change is .Some(m) {
+        change = .Some(open_change(mut p, cat, cache, m, values, mut facts, mut tmp, mut e, mut rows)?)
+    } else if step.verb == .Insert || step.verb == .Select {
         let input = DmlInput.Prepared(values, step.fragments.view_of())
-        if step.arena.subqueries.len() != 0 {
+        if step.scoped && step.arena.subqueries.len() != 0 {
             let q = step.arena.clone()
             if q.bounds.len() > 0 {
                 apply_limit_plan(mut q, q.bounds[0], values, live_sql(p))?
@@ -469,8 +473,9 @@ priv fn open_command(mut p: Pager, cat: Catalog, cache: TriggerCache, owner: Tab
         } else {
             specialize_write(mut q, dest_t, values)?
         }
+        let none: Option<RunningChange> = .None
         match dest {
-            .View(id) => view_targets(mut p, cat, view_source(cache.views.view_of(), id)?, q, mut rows, cache.hash_key)?,
+            .View(id) => view_targets(mut p, cat, view_source(cache.views.view_of(), id)?, q, mut none, mut rows, cache.hash_key)?,
             .Virtual(id) => virtual_targets(mut p, cat, id, q, mut rows)?,
             .Table(ti) => {
                 let w = statement_work()
@@ -481,7 +486,7 @@ priv fn open_command(mut p: Pager, cat: Catalog, cache: TriggerCache, owner: Tab
     }
     let retained = spool_retained(rows)
     charge(mut budget.bytes, retained)?
-    TriggerCursor { rows, floor, retained, sql: live_sql(p) }
+    TriggerCursor { rows, floor, retained, sql: live_sql(p), change }
 }
 
 priv fn table_has_expr_default(t: Table, rules: Rules) -> bool {
@@ -579,7 +584,13 @@ priv fn command_row(mut p: Pager, cat: Catalog, cache: TriggerCache, owner: Tabl
             } else {
                 (RowidMode.Table, live_sql(p))
             }
-            let next = if step.arena.subqueries.len() != 0 {
+            let held = std.mem.replace(mut cursor.change, .None)
+            let next = if move held is .Some(run) {
+                let q = change_terms(mut p, cat, t, mut run, old, cache.hash_key)?
+                cursor.change = .Some(move run)
+                assign_terms(t, q, step.targets.view_of(), old, true, rowid_mode, mut e.result,
+                    sql)?
+            } else if step.arena.subqueries.len() != 0 {
                 if cursor.resolved is .None {
                     let q = step.arena.clone()
                     resolve_operands(mut q, values)?
@@ -683,9 +694,21 @@ priv fn run_triggers(mut p: Pager, cat: Catalog, state: RuleState, mut facts: Ev
                 let active = for other in stack.active { if other == rule.line { break true } } else { false }
                 if active { continue }
             }
-            if stack.budget.frames > 1000 { fail Error.Sql { at: 0 } }
+            if stack.budget.frames > 1000 { fail_too_deep(mut p)? }
             let unit = trigger_unit(state.cache, rule.line)?
             if unit.condition is .Some(guard) && !trigger_guard(mut p, cat, state.cache.hash_key, guard, owner, frame.event, live_sql(p))? { continue }
+            if unit.when is .Some(when) {
+                let values = trigger_values(owner, frame.event, when.reads.view_of())?
+                match (try step_rows(mut p, cat, when.arena, values.view_of(), when.fragments.view_of(), state.cache.hash_key)) {
+                    .Ok(rows) => if rows.len() == 0 { continue },
+                    .Err(e) => {
+                        let .Some(number) = raised(e) else { fail e }
+                        let action = raise_effect(mut p, cat, owner, frame.event, when, number, state.cache.hash_key)?
+                        announce_raise(mut p, action)
+                        return .Raise(move action)
+                    }
+                }
+            }
             frame.trigger_outer_sql = .Some(live_sql(p))
             stack.active.push(rule.line)
             stack.command_rows.push(0)
@@ -720,10 +743,7 @@ priv fn run_triggers(mut p: Pager, cat: Catalog, state: RuleState, mut facts: Ev
         if step.verb == .Raise {
             let result = trigger_raise(mut p, cat, owner, frame.event, step, values.view_of(), state.cache.hash_key)?
             if result is .Raise(action) {
-                if !(action is .Ignore) {
-                    p.err_ext = EXT_CONSTRAINT_TRIGGER
-                    if action is .Abort(text) | .Fail(text) | .Rollback(text) { set_err_text(mut p, text.clone()) }
-                }
+                announce_raise(mut p, action)
                 leave_trigger(mut p, mut stack, mut frame)?
                 return .Raise(move action)
             }
@@ -733,13 +753,34 @@ priv fn run_triggers(mut p: Pager, cat: Catalog, state: RuleState, mut facts: Ev
         }
         let current = move frame.cursor
         frame.cursor = .None
-        let cursor = match move current {
-            .Some(existing) => move existing,
-            .None => open_command(mut p, cat, state.cache, owner, frame.event, step, values.view_of(), mut facts, mut tmp, mut stack.budget)?,
+        let floor = p.work.spool_top
+        let held = 0u64
+        let next = try {
+            let cursor = match move current {
+                .Some(existing) => { floor = existing.floor; held = existing.retained; move existing }
+                .None => open_command(mut p, cat, state.cache, owner, frame.event, step, values.view_of(), mut facts, mut tmp, mut stack.budget)?,
+            }
+            held = cursor.retained
+            let row = command_row(mut p, cat, state.cache, owner, frame.event, step,
+                values.view_of(), id, mut cursor, mut stack.budget)?
+            (move cursor, move row)
         }
-        let child = command_row(mut p, cat, state.cache, owner, frame.event, step,
-            values.view_of(), id, mut cursor, mut stack.budget)?
+        if next is .Err(e) {
+            let .Some(number) = raised(e) else { fail e }
+            let action = raise_effect(mut p, cat, owner, frame.event, step, number, state.cache.hash_key)?
+            announce_raise(mut p, action)
+            rewind_spool(mut p.work, floor)
+            stack.budget.bytes -= held
+            leave_trigger(mut p, mut stack, mut frame)?
+            return .Raise(move action)
+        }
+        let .Ok(opened) = move next else { fail Error.Corrupt }
+        let (cursor, child) = move opened
         if child is .Some(event) {
+            if step.upsert is .Some {
+                event.upsert = .Some((id, frame.command))
+                event.bindings = trigger_values(owner, frame.event, step.reads.view_of())?
+            }
             frame.cursor = .Some(move cursor)
             let policy = if step.target is .Some(.Virtual) {
                 step.mode

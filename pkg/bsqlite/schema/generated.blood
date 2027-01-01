@@ -46,7 +46,7 @@ priv fn schema_text_arg_ok(q: Query, arg: ExprId, timestring: bool) -> bool {
 priv fn schema_call_allowed(q: Query, c: Call) -> bool {
     match c.func {
         .Core(f) => match f {
-            .Random | .RandomBlob | .SqliteVersion | .Changes | .TotalChanges | .LastInsertRowid | .FtsMatch | .FtsCheck | .Bm25 | .FtsBm25 => false,
+            .Random | .RandomBlob | .SqliteVersion | .Changes | .TotalChanges | .LastInsertRowid | .FtsMatch | .FtsCheck | .Bm25 | .FtsBm25 | .Raise => false,
             _ => true,
         },
         .Date(f) => {

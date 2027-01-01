@@ -1,0 +1,355 @@
+/// Finds the tables and columns that a stored trigger names, so ALTER TABLE can rewrite them.
+///
+/// Each expression of a command is copied into a read over the command's tables and bound
+/// there. The copies remember where they came from, so a name's place in the read gives its
+/// place in the trigger.
+namespace bsqlite
+
+priv struct CopiedText { priv text: str = "", priv parts: Vec<(u64, u64, u64)> = [] }
+
+fn CopiedText.add(mut c: CopiedText, words: str) { c.text.push(words) }
+
+fn CopiedText.slice(mut c: CopiedText, sql: str, from: u64, to: u64) {
+    if to <= from { return }
+    c.parts.push((c.text.len(), from, to - from))
+    c.text.push(sql[from..to])
+}
+
+/// Copies an expression. A RAISE becomes its message, and `excluded.x` a constant when
+/// `upsert` is set; its column is looked up on its own.
+fn CopiedText.expression(mut c: CopiedText, sql: str, from: u64, to: u64, upsert: bool) {
+    let done = from
+    let at = from
+    loop {
+        let t = lex_at(sql, at)
+        if t.kind == TK_END || t.kind == TK_BAD || t.off >= to { break }
+        at = tok_after(t)
+        if t.kind == TK_IDENT && tok_is(sql, t, "RAISE") && tok_punct(sql, lex_at(sql, at), '(') {
+            let close = find_close_paren(sql, lex_at(sql, at).off)
+            if close >= to { continue }
+            let comma = lex_at(sql, tok_after(lex_at(sql, tok_after(lex_at(sql, at)))))
+            c.slice(sql, done, t.off)
+            c.add("(")
+            if tok_punct(sql, comma, ',') { c.expression(sql, tok_after(comma), close, upsert) } else { c.add("NULL") }
+            c.add(")")
+            done = close + 1
+            at = done
+        } else if upsert && is_ident_token(t) && name_eq(span_text(sql, t), "excluded") && tok_punct(sql, lex_at(sql, at), '.') {
+            c.slice(sql, done, t.off)
+            c.add("NULL")
+            done = tok_after(lex_at(sql, tok_after(lex_at(sql, at))))
+            at = done
+        }
+    }
+    c.slice(sql, done, to)
+}
+
+fn CopiedText.origin(c: CopiedText, off: u64) -> Option<u64> {
+    for part in c.parts {
+        if off >= part.0 && off < part.0 + part.2 { return .Some(part.1 + off - part.0) }
+    }
+    .None
+}
+
+/// The trigger being read: its text, its table, and the names found so far.
+priv struct TriggerNames {
+    priv sql: str, priv verb: RowVerb, priv owner: Table, priv hash_key: std.crypto.SipKey,
+    priv refs: Vec<BoundUse> = [],
+}
+
+priv fn add_column_use(schema: Schema, table: Option<u64>, sql: str, t: Token, mut refs: Vec<BoundUse>) fails { Error } {
+    let .Some(ti) = table else { return }
+    let .Some(ci) = schema.tables[ti].col_index(span_text(sql, t)) else { return }
+    refs.push(BoundUse { table: TableId { raw: ti.to_u32() }, part: .Column(ColumnId { raw: ci.to_u32() }), span: token_span(t, 0)? })
+}
+
+priv fn trigger_uses(mut p: Pager, cat: Catalog, rule: TriggerRule, hash_key: std.crypto.SipKey) -> Vec<BoundUse> needs { std.sys.Fs } fails { Error } {
+    let cache = trigger_cache_with_key(hash_key)
+    ensure_view(mut p, cat, rule.owner, mut cache)?
+    let owner = target_meta(cat, cache.views.view_of(), event_target(cat, rule.target)?)?
+    let sql = rule.definition.clone()
+    let table = cat.schema.table_index(rule.owner)
+    let names = TriggerNames { sql: sql.clone(), verb: rule.verb, owner: owner.to_owned(), hash_key }
+    let d = Ddl { b: sql, at: 0 }
+    d.expect("CREATE")?
+    d.expect("TRIGGER")?
+    ddl_if_clause(mut d, true)?
+    let _ = object_name(mut d)?
+    while !d.is_word("ON") {
+        let of = d.is_word("OF")
+        let _ = d.take()
+        if !of || d.is_word("INSERT") || d.is_word("UPDATE") || d.is_word("DELETE") { continue }
+        loop {
+            add_column_use(cat.schema, table, sql, d.take_name()?, mut names.refs)?
+            if !d.punct(',') { break }
+            let _ = d.take()
+        }
+    }
+    d.expect("ON")?
+    let on = object_name(mut d)?
+    if table is .Some(ti) { names.refs.push(BoundUse { table: TableId { raw: ti.to_u32() }, part: .Object, span: token_span(on, 0)? }) }
+    let body = d.at
+    if d.accept("FOR") { d.expect("EACH")?; d.expect("ROW")? }
+    if d.accept("WHEN") {
+        let start = d.peek().off
+        let end = trigger_when_end(sql, start)?
+        let read = CopiedText {}
+        read.add("SELECT 1 WHERE (")
+        read.expression(sql, start, end, false)
+        read.add("\n)")
+        names.bind(mut p, cat, read)?
+        d.at = end
+    }
+    d.expect("BEGIN")?
+    loop {
+        let start = d.peek().off
+        let end = sql_extent(sql, start)?.end
+        if end >= sql.len() { fail Error.Corrupt }
+        names.command(mut p, cat, start, end)?
+        d.at = end + 1
+        if d.accept("END") { break }
+    }
+    let toks = trigger_tokens(sql)?
+    for i in 0..toks.len() {
+        if toks[i].off < body || i + 2 >= toks.len() || !is_ident_token(toks[i]) { continue }
+        if !tok_punct(sql, toks[i + 1], '.') || tok_punct(sql, toks[i - 1], '.') { continue }
+        if is_row_name(span_text(sql, toks[i])) { add_column_use(cat.schema, table, sql, toks[i + 2], mut names.refs)? }
+    }
+    move names.refs
+}
+
+/// Binds a read and keeps the names that were copied into it.
+fn TriggerNames.bind(mut n: TriggerNames, mut p: Pager, cat: Catalog, read: CopiedText) needs { std.sys.Fs } fails { Error } {
+    let words = row_words(read.text, n.owner, n.verb)?
+    let found = try {
+        if words.missing.len() != 0 { fail Error.NotFound }
+        let slots = SlotSource { uses: words.uses.view_of(), base: .Some(0) }
+        let q = read_syntax(read.text, [], .Some(slots), .Track)?
+        let env = Scope { tables: [], retained: 0, statements: 0, params: [], pass: .Describe(words.uses.view_of()), tracking: true, trust_check: .Inspect, hash_key: n.hash_key }
+        let rel = relation()
+        let out = Output.memory()
+        let _ = run_query(mut p, mut q, cat.schema, mut env, Run { destination: .Typed }, mut rel, mut out)?
+        take_resolved(mut env)
+    }
+    match move found {
+        .Ok(refs) => for item in refs {
+            if item.span.len == 0 { n.refs.push(item); continue }
+            let .Some(off) = read.origin(item.span.off.to_u64()) else { continue }
+            n.refs.push(BoundUse { table: item.table, part: item.part, span: StrSpan { off: off.to_u32(), len: item.span.len } })
+        },
+        .Err(e) => {
+            set_err_text(mut p, command_fault(cat.schema, read.text, words, e))
+            fail e
+        }
+    }
+}
+
+fn TriggerNames.command(mut n: TriggerNames, mut p: Pager, cat: Catalog, start: u64, end: u64) needs { std.sys.Fs } fails { Error } {
+    let sql = n.sql.clone()
+    let text = sql[start..end].clone()
+    if hides_row_names(text) { fail Error.Unsupported }
+    let head = command_head(text)?
+    if head.verb == .Select {
+        let read = CopiedText {}
+        read.expression(sql, start, end, false)
+        n.bind(mut p, cat, read)?
+        return
+    }
+    let at = tok_after(lex_at(sql, start))
+    if tok_is(sql, lex_at(sql, at), "OR") { at = tok_after(lex_at(sql, tok_after(lex_at(sql, at)))) }
+    if head.verb != .Update { at = tok_after(lex_at(sql, at)) }
+    let name = lex_at(sql, at)
+    at = tok_after(name)
+    let table = cat.schema.table_index(head.table)
+    if table is .None && cat.schema.view_index(head.table) is .None && cat.schema.fts_index(head.table) is .None {
+        set_err_text(mut p, "no such table: main.${head.table}")
+        fail Error.NotFound
+    }
+    if table is .Some(ti) { n.refs.push(BoundUse { table: TableId { raw: ti.to_u32() }, part: .Object, span: token_span(name, 0)? }) }
+    if head.verb == .Insert {
+        if head.fields.len() != 0 { let _ = n.columns(cat.schema, table, lex_at(sql, at).off)? }
+        let read = CopiedText {}
+        read.expression(sql, start + head.source, start + head.stop, false)
+        n.bind(mut p, cat, read)?
+        if head.stop < head.end { n.conflicts(mut p, cat, table, head.table, start + head.stop, start + head.end)? }
+        return
+    }
+    n.change(mut p, cat, table, head.table, at, end, false)?
+}
+
+/// Names in parentheses, as in the column list of an INSERT. Gives the place after them.
+fn TriggerNames.columns(mut n: TriggerNames, schema: Schema, table: Option<u64>, open: u64) -> u64 fails { Error } {
+    let close = find_close_paren(n.sql, open)
+    let at = open + 1
+    while at < close {
+        let t = lex_at(n.sql, at)
+        if t.off >= close || t.kind == TK_END { break }
+        if is_ident_token(t) { add_column_use(schema, table, n.sql, t, mut n.refs)? }
+        at = tok_after(t)
+    }
+    close + 1
+}
+
+/// The SET list, FROM and WHERE of an UPDATE, or the WHERE of a DELETE.
+fn TriggerNames.change(mut n: TriggerNames, mut p: Pager, cat: Catalog, table: Option<u64>, name: str, from: u64, end: u64, upsert: bool) needs { std.sys.Fs } fails { Error } {
+    let sql = n.sql.clone()
+    let read = CopiedText {}
+    read.add("SELECT ")
+    let at = from
+    if tok_is(sql, lex_at(sql, at), "SET") {
+        at = tok_after(lex_at(sql, at))
+        let first = true
+        loop {
+            let target = lex_at(sql, at)
+            let several = tok_punct(sql, target, '(')
+            if several { at = n.columns(cat.schema, table, target.off)? }
+            else { add_column_use(cat.schema, table, sql, target, mut n.refs)?; at = tok_after(target) }
+            at = tok_after(lex_at(sql, at))
+            let stop = expression_end(sql, at, end)
+            if !first { read.add(", ") }
+            first = false
+            let open = lex_at(sql, at)
+            if several && tok_punct(sql, open, '(') {
+                if is_read(sql, lex_at(sql, tok_after(open))) { read.add("EXISTS "); read.expression(sql, at, stop, upsert) }
+                else { read.expression(sql, tok_after(open), find_close_paren(sql, open.off), upsert) }
+            } else { read.expression(sql, at, stop, upsert) }
+            at = stop
+            if !tok_punct(sql, lex_at(sql, at), ',') { break }
+            at = tok_after(lex_at(sql, at))
+        }
+    } else { read.add("1") }
+    read.add(" FROM ${quoted_name(name)}")
+    let next = lex_at(sql, at)
+    if next.off < end && tok_is(sql, next, "FROM") {
+        at = tok_after(next)
+        let stop = clause_end(sql, at, end)
+        read.add(", ")
+        read.expression(sql, at, stop, upsert)
+        at = stop
+        next = lex_at(sql, at)
+    }
+    if next.off < end && tok_is(sql, next, "WHERE") {
+        read.add(" WHERE ")
+        read.expression(sql, tok_after(next), end, upsert)
+    }
+    n.bind(mut p, cat, read)?
+}
+
+/// The ON CONFLICT clauses of an INSERT.
+fn TriggerNames.conflicts(mut n: TriggerNames, mut p: Pager, cat: Catalog, table: Option<u64>, name: str, from: u64, end: u64) needs { std.sys.Fs } fails { Error } {
+    let sql = n.sql.clone()
+    let at = from
+    while lex_at(sql, at).off < end && tok_is(sql, lex_at(sql, at), "ON") {
+        at = tok_after(lex_at(sql, tok_after(lex_at(sql, at))))
+        let open = lex_at(sql, at)
+        if tok_punct(sql, open, '(') {
+            let read = CopiedText {}
+            read.add("SELECT ")
+            let close = find_close_paren(sql, open.off)
+            read.expression(sql, open.off + 1, close, false)
+            read.add(" FROM ${quoted_name(name)}")
+            at = close + 1
+            if tok_is(sql, lex_at(sql, at), "WHERE") {
+                let stop = word_at_depth(sql, at, end, "DO")
+                read.add(" ")
+                read.expression(sql, at, stop, false)
+                at = stop
+            }
+            n.bind(mut p, cat, read)?
+        }
+        // DO NOTHING, or DO UPDATE SET.
+        let what = lex_at(sql, tok_after(lex_at(sql, at)))
+        at = tok_after(what)
+        if !tok_is(sql, what, "UPDATE") { continue }
+        let stop = next_conflict(sql, at, end)
+        n.change(mut p, cat, table, name, at, stop, true)?
+        let i = at
+        while i < stop {
+            let t = lex_at(sql, i)
+            if t.kind == TK_END || t.off >= stop { break }
+            i = tok_after(t)
+            if is_ident_token(t) && name_eq(span_text(sql, t), "excluded") && tok_punct(sql, lex_at(sql, i), '.') {
+                let column = lex_at(sql, tok_after(lex_at(sql, i)))
+                add_column_use(cat.schema, table, sql, column, mut n.refs)?
+                i = tok_after(column)
+            }
+        }
+        at = stop
+    }
+}
+
+/// Where `word` stands outside parentheses, or `end`.
+priv fn word_at_depth(sql: str, from: u64, end: u64, word: str) -> u64 {
+    let depth = 0u64
+    let at = from
+    loop {
+        let t = lex_at(sql, at)
+        if t.kind == TK_END || t.kind == TK_BAD || t.off >= end { return end }
+        if tok_punct(sql, t, '(') { depth += 1 }
+        if tok_punct(sql, t, ')') && depth != 0 { depth -= 1 }
+        if depth == 0 && tok_is(sql, t, word) { return t.off }
+        at = tok_after(t)
+    }
+}
+
+priv fn clause_end(sql: str, from: u64, end: u64) -> u64 { word_at_depth(sql, from, end, "WHERE") }
+
+/// Where the next ON CONFLICT starts, or `end`.
+priv fn next_conflict(sql: str, from: u64, end: u64) -> u64 {
+    let at = from
+    loop {
+        at = word_at_depth(sql, at, end, "ON")
+        if at >= end || tok_is(sql, lex_at(sql, at + 2), "CONFLICT") { return at }
+        at += 2
+    }
+}
+
+/// Where an assigned expression ends: at a comma, a FROM or a WHERE outside parentheses.
+priv fn expression_end(sql: str, from: u64, end: u64) -> u64 {
+    let depth = 0u64
+    let at = from
+    let distinct = false
+    loop {
+        let t = lex_at(sql, at)
+        if t.kind == TK_END || t.kind == TK_BAD || t.off >= end { return end }
+        if tok_punct(sql, t, '(') { depth += 1 }
+        if tok_punct(sql, t, ')') && depth != 0 { depth -= 1 }
+        if depth == 0 && (tok_punct(sql, t, ',') || tok_is(sql, t, "WHERE") || (tok_is(sql, t, "FROM") && !distinct)) { return t.off }
+        distinct = tok_is(sql, t, "DISTINCT")
+        at = tok_after(t)
+    }
+}
+
+/// Binds every view and trigger in the order of the schema table. The first that doesn't
+/// bind puts SQLite's words for it on the pager. `when` is empty, " after rename" or " after drop column".
+priv fn stored_uses(mut p: Pager, cat: Catalog, when: str, hash_key: std.crypto.SipKey) -> Vec<(ObjectRef, Vec<BoundUse>)> needs { std.sys.Fs } fails { Error } {
+    let .Some(objects) = cat.objects else { fail Error.Corrupt }
+    let found: Vec<(ObjectRef, Vec<BoundUse>)> = []
+    for entry in objects.order {
+        let (kind, name) = match entry.slot {
+            .View(i) => ("view", cat.schema.views[i.to_u64()].name.clone()),
+            .Trigger(i) => ("trigger", objects.triggers[i.to_u64()].name.clone()),
+            _ => continue,
+        }
+        p.err_text = ""
+        let uses = try {
+            match entry.slot {
+                // Names found for the catalog are kept, so they can't depend on trusted_schema.
+                .View(i) => view_uses(mut p, cat.schema, i.to_u64(), if when.len == 0 { .Inspect } else { .InspectDirectView })?,
+                .Trigger(i) => trigger_uses(mut p, cat, objects.triggers[i.to_u64()], hash_key)?,
+                _ => [],
+            }
+        }
+        if uses is .Err(e) {
+            if !(e is .Sql | .Unsupported | .NotFound | .Ambiguous) { fail e }
+            let why = move p.err_text
+            p.err_text = ""
+            if entry.slot is .View(i) { why = command_fault(cat.schema, cat.schema.views[i.to_u64()].sql, RowWords {}, e) }
+            if why.len() != 0 { set_err_text(mut p, "error in $kind $name$when: $why") }
+            fail e
+        }
+        let .Ok(refs) = move uses else { fail Error.Corrupt }
+        found.push((entry.id, move refs))
+    }
+    found
+}

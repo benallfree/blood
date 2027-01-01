@@ -85,11 +85,11 @@ priv fn bound_site_use(q: Query, schema: Schema, t: TableRef, src: u32, column: 
     .Some(BoundUse { table: TableId { raw: ti.to_u32() }, part, span })
 }
 
-priv fn view_uses(mut p: Pager, schema: Schema, i: u64) -> Vec<BoundUse> needs { std.sys.Fs } fails { Error } {
+priv fn view_uses(mut p: Pager, schema: Schema, i: u64, trust: TrustCheck) -> Vec<BoundUse> needs { std.sys.Fs } fails { Error } {
     let view = schema.views[i]
     let slots = SlotSource { uses: [], base: .Some(view.body_at.to_u64()) }
     let q = read_syntax(view.sql, [], .Some(slots), .Track)?
-    let env = Scope { tables: [], retained: 0, statements: 0, params: [], pass: .Describe([]), view_stack: [i], tracking: true, trust_check: .Inspect, hash_key: schema.hash_key }
+    let env = Scope { tables: [], retained: 0, statements: 0, params: [], pass: .Describe([]), view_stack: [i], tracking: true, trust_check: trust, hash_key: schema.hash_key }
     let rel = relation()
     let out = Output.memory()
     let _ = run_query(mut p, mut q, schema, mut env, Run { destination: .Typed }, mut rel, mut out)?
@@ -131,22 +131,19 @@ priv fn prepare_names(mut s: Session, sql: str) needs { std.sys.Fs } fails { Err
     if !d.accept("ALTER") { return }
     d.expect("TABLE")?
     let _ = object_name(mut d)?
-    if !d.is_word("RENAME") { return }
+    if !d.is_word("RENAME") && !d.is_word("DROP") { return }
     let .Some(cat) = s.catalog else { fail Error.Corrupt }
     let .Some(old) = cat.objects else { fail Error.Corrupt }
     if !(old.state is .Deferred) { return }
     let ids = table_ids(old)?
     let resolved = SqlObjects { order: old.order.clone(), state: .Resolved, bytes: old.bytes }
-    for entry in old.order {
-        if entry.slot is .View(i) {
-            let uses = try { view_uses(mut s.pager, cat.schema, i.to_u64())? } catch {
-                e => {
-                    if !(e is .Sql || e is .Unsupported || e is .NotFound || e is .Ambiguous) { fail e }
-                    resolved.state = .InvalidView
-                    break
-                }
-            }
-            bind_uses(mut resolved, ids.view_of(), entry.id, uses.view_of())?
+    match (try stored_uses(mut s.pager, cat, "", s.hash_key)) {
+        .Ok(found) => for item in found { bind_uses(mut resolved, ids.view_of(), item.0, item.1.view_of())? },
+        .Err(e) => {
+            if !(e is .Sql | .Unsupported | .NotFound | .Ambiguous) { fail e }
+            resolved.state = .InvalidView
+            resolved.fault = move s.pager.err_text
+            s.pager.err_text = ""
         }
     }
     let held = move s.catalog

@@ -204,6 +204,7 @@ priv fn catalog_charge_row(mut objects: SqlObjects, row: SchemaRowPos) fails { E
 priv fn catalog_reset_bindings(mut objects: SqlObjects) {
     objects.names.clear()
     objects.state = .Deferred
+    objects.fault = ""
 }
 
 priv fn catalog_reresolve_parent(cat: Catalog, mut objects: SqlObjects, parent: str) {

@@ -113,7 +113,7 @@ priv fn trigger_header(sql: str, id: ObjectRef, target: ObjectRef) -> TriggerRul
         let p = Parser { b: tail, toks: trigger_tokens(tail)?, params: [], pos: 0,
             syntax: .StoredRead, slots: .Some(SlotSource { uses: [], base: .None }) }
         let q = empty_query()
-        let _ = parse_expr(mut p, mut q, 0)?
+        if (try parse_expr(mut p, mut q, 0)) is .Err(e) { fail moved_fault(e, start) }
         if q.subqueries.len() != 0 { trigger_check_subqueries(q.subqueries.view_of(), 0)? }
         d.at = start + p.peek().off
         guard = ddl_slice(sql, start, d.at)?
@@ -127,7 +127,7 @@ priv fn trigger_header(sql: str, id: ObjectRef, target: ObjectRef) -> TriggerRul
         let extent = sql_extent(sql, start)?
         if extent.end == sql.len || extent.returning is .Some { fail Error.Sql { at: extent.end } }
         let command = ddl_slice(sql, start, extent.end)?
-        check_trigger_command(command)?
+        if (try check_trigger_command(command)) is .Err(e) { fail moved_fault(e, start) }
         body.push(move command)
         d.at = extent.end + 1
         if d.accept("END") { break }
@@ -154,12 +154,18 @@ priv fn plan_trigger(cat: Catalog, sql: str) -> SchemaDelta fails { Error } {
     }
     if create {
         let placeholder = ObjectRef { rowid: 0 }
-        let rule = trigger_header(sql, placeholder, placeholder)?
-        check_trigger_target(cat.schema, rule.owner, rule.timing)?
-        if exists {
-            if optional { return delta }
-            fail Error.Sql { at: token.off }
+        let parsed = try {
+            let head = trigger_header(sql, placeholder, placeholder)?
+            check_trigger_target(cat.schema, head.owner, head.timing)?
+            head
         }
+        // A taken name is reported before anything wrong with the target or the body.
+        if exists {
+            if parsed is .Err(e) && !(e is .Sql) { fail e }
+            if optional && !(parsed is .Err) { return delta }
+            if !optional { fail Error.Constraint }
+        }
+        let rule = match move parsed { .Ok(r) => move r, .Err(e) => fail e }
         if cat.objects is .None { fail Error.Transaction }
         let rows = catalog_lines(cat)?
         let id = new_object(rows.view_of())?
@@ -329,8 +335,4 @@ priv fn trigger_syntax(sql: str, syntax: SyntaxUse) -> TriggerSyntax fails { Err
         trigger_check_subqueries(q.subqueries.view_of(), 0)?
     }
     TriggerSyntax { verb, table, fields, mode, arena: move q }
-}
-
-priv fn check_trigger_command(sql: str) fails { Error } {
-    let _ = trigger_syntax(sql, .StoredRead)?
 }

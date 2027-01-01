@@ -270,14 +270,14 @@ priv fn split_update(text: str, toks: [Token]) -> Option<str> fails { Error } {
     let sources: Option<str> = .None
     let filter: Option<str> = .None
     if stop < toks.len && tok_is(b, toks[stop], "FROM") {
-        let end = clause_end(b, toks, stop + 1)
+        let end = set_clause_end(b, toks, stop + 1)
         if end == stop + 1 { return .None }
         sources = .Some(text_of(b, toks, stop + 1, end))
         stop = end
     }
     if !rows && sources is .None { return .None }
     if sources is .Some && stop < toks.len && tok_is(b, toks[stop], "WHERE") {
-        let end = clause_end(b, toks, stop + 1)
+        let end = set_clause_end(b, toks, stop + 1)
         if end == stop + 1 { return .None }
         filter = .Some(text_of(b, toks, stop + 1, end))
         stop = end
@@ -310,7 +310,7 @@ priv fn ends_set(b: [u8], toks: [Token], i: u64) -> bool {
     tok_is(b, toks[i], "WHERE") || tok_is(b, toks[i], "RETURNING") || tok_is(b, toks[i], "ORDER") || tok_is(b, toks[i], "LIMIT")
 }
 
-priv fn clause_end(b: [u8], toks: [Token], from: u64) -> u64 {
+priv fn set_clause_end(b: [u8], toks: [Token], from: u64) -> u64 {
     let depth: u64 = 0
     for i in from..toks.len {
         if tok_punct(b, toks[i], '(') { depth += 1 }

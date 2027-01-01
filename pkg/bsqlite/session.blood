@@ -613,7 +613,7 @@ priv fn compile_change(sql: [u8], cat: Catalog, update: bool, slots: Option<Slot
     }
     q.projected = q.exprs.len()
     if p.consume("WHERE") { q.filter = .Some(parse_expr(mut p, mut q, 0)?) }
-    let deferred: bool = q.subqueries.len() != 0 && (dest is .Table(_) || dest is .Virtual(_))
+    let deferred: bool = q.subqueries.len() != 0
     // Keep distinctly aliased view UPDATEs at `is_main_table: false` until
     // materialized-view WHERE resolution and pre-binding operand folding land.
     let scope: WriteScope = if dest is .View(_) && alias is .Some(a) && !name_eq(a, table.name) {

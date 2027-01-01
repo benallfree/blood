@@ -5,32 +5,10 @@ priv fn quoted_name(name: str) -> str {
     "\"$escaped\""
 }
 
-/// Deferred views and triggers can be created before their sources, but
-/// not carried through DROP COLUMN or RENAME with invalid dependencies.
-/// Describe and trigger binding have no executor side effects.
-priv fn check_dependents(mut p: Pager, cat: Catalog, hash_key: std.crypto.SipKey) needs { std.sys.Fs } fails { Error } {
-    for v in cat.schema.views {
-        let q = parse_select("SELECT * FROM ${quoted_name(v.name)}")?
-        let env = Scope { tables: [], retained: 0, statements: 0, params: [], pass: .Describe([]), trust_check: .InspectDirectView, hash_key: cat.schema.hash_key }
-        let rel = relation()
-        let sink = Output.memory()
-        let _ = run_query(mut p, mut q, cat.schema, mut env, Run { destination: .Typed }, mut rel, mut sink)?
-    }
-    let .Some(objects) = cat.objects else { fail Error.Corrupt }
-    if objects.triggers.len() != 0 {
-        let cache = trigger_cache_with_key(hash_key)
-        for rule in objects.triggers {
-            ensure_view(mut p, cat, rule.owner, mut cache)?
-            bind_trigger(mut p, cat, rule, mut cache)?
-        }
-    }
-}
-
 /// Rebind *before* editing the first cell. The input catalog and its roots
 /// were admitted; a syntax/binding error in the hypothetical definitions
 /// rejects the request, it does not diagnose a damaged on-disk schema.
 priv fn project_alter(mut p: Pager, before: Catalog, edits: [LineEdit], rule: AlterRule, hash_key: std.crypto.SipKey) -> Catalog needs { std.sys.Fs } fails { Error } {
-    if rule.dependencies { check_dependents(mut p, before, hash_key)? }
     let lines = catalog_lines(before)?
     let rows: Vec<Vec<OwnedVal>> = []
     let ids: Vec<i64> = []
@@ -51,7 +29,9 @@ priv fn project_alter(mut p: Pager, before: Catalog, edits: [LineEdit], rule: Al
             fail e
         }
     }
-    if rule.dependencies { check_dependents(mut p, after, hash_key)? }
+    if rule.dependencies {
+        let _ = stored_uses(mut p, after, if rule.drop_column { " after drop column" } else { " after rename" }, hash_key)?
+    }
     if rule.renamed {
         let mapping: Vec<ColumnId> = []
         for i in 0..before.schema.tables[rule.table.raw].cols.len() { mapping.push(ColumnId { raw: i.to_u32() }) }
