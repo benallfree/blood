@@ -14,6 +14,10 @@ pub const INVALID_SLOT_NAME_REASON: str = "must be 1-64 ASCII characters matchin
 /// store directories remain group- and world-readable when the caller's umask allows it.
 pub const STORE_DIR_MODE: u32 = 0o755
 
+/// Folder name of the per-user cache. Plasma keeps its own: a store is keyed by checkout path and
+/// store format, which Blood shares, so in one folder the two compilers would reuse each other's results.
+pub const CACHE_DIR_NAME: str = "plasma"
+
 /// Access level requested when checking whether a cache directory is usable.
 @derive(Copy, Eq)
 pub enum CacheAccess {
@@ -137,14 +141,14 @@ priv fn select_home_root(flavor: std.path.PathFlavor, variable: str, raw: str) -
     }
     .Selected {
         variable: variable.clone(),
-        path: std.path.join_in(flavor, std.path.join_in(flavor, base, ".cache"), "blood"),
+        path: std.path.join_in(flavor, std.path.join_in(flavor, base, ".cache"), CACHE_DIR_NAME),
     }
 }
 
 /// Selects the highest-precedence per-user cache root without touching the filesystem or returning
 /// a relative path. `BLOOD_CACHE_DIR` takes highest precedence. On Windows,
-/// `LOCALAPPDATA\blood\cache` precedes `USERPROFILE\.cache\blood` and `HOME\.cache\blood`. On
-/// POSIX, an absolute `XDG_CACHE_HOME` yields `<dir>/blood` and otherwise `HOME/.cache/blood` is
+/// `LOCALAPPDATA\plasma\cache` precedes `USERPROFILE\.cache\plasma` and `HOME\.cache\plasma`. On
+/// POSIX, an absolute `XDG_CACHE_HOME` yields `<dir>/plasma` and otherwise `HOME/.cache/plasma` is
 /// used; non-absolute `XDG_CACHE_HOME` values are ignored per XDG. Any other invalid non-empty
 /// variable returns `.Invalid { variable }` without falling through to a lower-precedence variable.
 pub fn CacheEnv.select(env: CacheEnv) -> CacheEnv.Selection {
@@ -161,7 +165,7 @@ pub fn CacheEnv.select(env: CacheEnv) -> CacheEnv.Selection {
             }
             return .Selected {
                 variable: "LOCALAPPDATA",
-                path: std.path.join_in(.Windows, std.path.join_in(.Windows, base, "blood"), "cache"),
+                path: std.path.join_in(.Windows, std.path.join_in(.Windows, base, CACHE_DIR_NAME), "cache"),
             }
         }
         if env.user_profile != "" { return select_home_root(.Windows, "USERPROFILE", env.user_profile) }
@@ -174,7 +178,7 @@ pub fn CacheEnv.select(env: CacheEnv) -> CacheEnv.Selection {
         }
         return .Selected {
             variable: "XDG_CACHE_HOME",
-            path: std.path.join_in(.Posix, base, "blood"),
+            path: std.path.join_in(.Posix, base, CACHE_DIR_NAME),
         }
     }
     if env.home != "" { return select_home_root(.Posix, "HOME", env.home) }

@@ -167,14 +167,14 @@ priv fn lookup_migration_hint(table: MigrationHintTable, missed: str) -> Option<
     }
 }
 
-/// Whether formatted rename hints append `(run \`blood rewrite --to <ver>\`)`.
+/// Whether formatted rename hints append `(run \`plasma rewrite --to <ver>\`)`.
 @derive(Copy, Eq)
 priv enum RewriteHintCmd {
     Suggest
     Omit
 }
 
-/// Only suggest `blood rewrite --to` when `cmd` is `.Suggest`, `run_rewrite_with` accepts this
+/// Only suggest `plasma rewrite --to` when `cmd` is `.Suggest`, `run_rewrite_with` accepts this
 /// host/disk (`.DirFd`, i.e. Linux/macOS live filesystem), and `ver` is a release toolchain version
 /// `<= cur_sv`.
 priv fn can_suggest_rewrite_to(
@@ -184,7 +184,7 @@ priv fn can_suggest_rewrite_to(
     cmd: RewriteHintCmd = .Suggest,
 ) -> bool {
     if cmd is .Omit || !(io_mode is .DirFd) { return false }
-    if !blood.drive_core.pkg_toolchain_version_ok(ver) { return false }
+    if !blood.drive_core.pkg_release_version_ok(ver) { return false }
     let .Some(cur) = cur_sv else { return false }
     let .Ok(target) = (try blood.drive_core.lock_semver(ver)) else { return false }
     !blood.drive_core.lock_later(target, cur)
@@ -205,7 +205,7 @@ priv fn format_migration_hint(
     match found.to {
         .Some((to, ver)) => {
             let to_spell = blood.print.escape_path(to)
-            let cmd = if can_suggest_rewrite_to(ver, cur_sv, io_mode, hint_cmd) { " (run `blood rewrite --to $ver`)" } else { "" }
+            let cmd = if can_suggest_rewrite_to(ver, cur_sv, io_mode, hint_cmd) { " (run `plasma rewrite --to $ver`)" } else { "" }
             let verb = match matched.prefix {
                 .Some(p) => "$p was renamed to"
                 .None => "renamed to"
@@ -303,5 +303,5 @@ priv fn enrich_migration_hints(
     disk: blood.drive_core.Disk,
     move fault: ImportFault,
 ) -> ImportFault needs { std.os.Libc, std.sys.Fs } {
-    enrich_migration_hints_with(disk, move fault, .None, blood.BLOOD_VERSION)
+    enrich_migration_hints_with(disk, move fault, .None, blood.BLOOD_RELEASE)
 }

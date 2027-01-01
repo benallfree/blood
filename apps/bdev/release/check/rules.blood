@@ -178,6 +178,26 @@ pub fn name_from_stem(stem: str) -> str {
     }
 }
 
+/// Whether `name` is a compiler archive: Blood's, or this fork's, which ships `plasma` and `plasma-dev`.
+pub fn is_compiler_name(name: str) -> bool { name == "blood" || name == "plasma" }
+
+/// Whether `pre` is this fork's own number for a Blood release: `plasma.N`, counted from 1.
+priv fn release_plasma_build_valid(pre: str) -> bool {
+    if !pre.starts_with("plasma.") { return false }
+    let raw: [u8] = pre
+    if raw.len < 8u64 || raw[7u64] < '1' || raw[7u64] > '9' { return false }
+    let i: u64 = 8u64
+    while i < raw.len {
+        if !is_digit(raw[i]) { return false }
+        i += 1u64
+    }
+    true
+}
+
+priv fn release_suffix_valid(name: str, pre: str) -> bool {
+    if name == "plasma" { release_plasma_build_valid(pre) } else { release_dev_prerelease_valid(pre) }
+}
+
 /// Whether `pre` is a canonical compiler dev-channel prerelease identifier (`dev.YYYYMMDD.N`,
 /// with an 8-digit non-zero-led date and a positive decimal build number without leading zeros).
 priv fn release_dev_prerelease_valid(pre: str) -> bool {
@@ -236,7 +256,7 @@ priv fn parse_release_stem(stem: str, name: str) -> ParsedStem {
     }
     let core: str = rest[0u64..dash].clone()
     let after: str = rest[dash + 1u64..rest.len].clone()
-    let core_plain: str = if name != "blood" && core.len > 1u64 && core.byte(0u64) == 'v' {
+    let core_plain: str = if !is_compiler_name(name) && core.len > 1u64 && core.byte(0u64) == 'v' {
         core[1u64..core.len].clone()
     } else {
         core.clone()
@@ -246,14 +266,14 @@ priv fn parse_release_stem(stem: str, name: str) -> ParsedStem {
         if core_ok {
             return ParsedStem { version: .Valid(core_plain), target: .Some(t) }
         }
-        let keep_target: Option<ReleaseTarget> = if name != "blood" { .Some(t) } else { .None }
+        let keep_target: Option<ReleaseTarget> = if !is_compiler_name(name) { .Some(t) } else { .None }
         return ParsedStem { version: .Invalid, target: keep_target }
     }
     match find_from(after, "-", 0u64) {
         .Some(pre_end) => {
             let pre: str = after[0u64..pre_end].clone()
             let tail: str = after[pre_end + 1u64..after.len].clone()
-            if core_ok && release_dev_prerelease_valid(pre) {
+            if core_ok && release_suffix_valid(name, pre) {
                 if release_target_of(tail) is .Some(t) {
                     return ParsedStem { version: .Valid("${core_plain}-${pre}"), target: .Some(t) }
                 }
@@ -261,7 +281,7 @@ priv fn parse_release_stem(stem: str, name: str) -> ParsedStem {
             ParsedStem { version: .Invalid, target: .None }
         },
         .None => {
-            if core_ok && release_dev_prerelease_valid(after) {
+            if core_ok && release_suffix_valid(name, after) {
                 return ParsedStem { version: .Valid("${core_plain}-${after}"), target: .None }
             }
             ParsedStem { version: .Invalid, target: .None }
@@ -271,18 +291,19 @@ priv fn parse_release_stem(stem: str, name: str) -> ParsedStem {
 
 /// The executables a release archive must carry, as paths from its root. The compiler ships two:
 /// `blood` and `blood-dev` at a POSIX archive's root, `bin/blood.exe` and `bin/bdev.exe` in its
-/// Windows zip, where the installer expects them. Every other tool ships one `<name>` or
+/// Windows zip, where the installer expects them. This fork's archive has `plasma` in place of
+/// `blood` and `plasma-dev.exe` in place of `bdev.exe`. Every other tool ships one `<name>` or
 /// `<name>.exe` at the root.
 pub fn release_members(name: str, container: ContainerKind) -> Vec<str> {
     let zip: bool = container is ContainerKind.Zip
     let out: Vec<str> = []
-    if name == "blood" {
+    if is_compiler_name(name) {
         if zip {
-            out.push("bin/blood.exe")
-            out.push("bin/bdev.exe")
+            out.push("bin/${name}.exe")
+            out.push(if name == "blood" { "bin/bdev.exe" } else { "bin/${name}-dev.exe" })
         } else {
-            out.push("blood")
-            out.push("blood-dev")
+            out.push(name.clone())
+            out.push("${name}-dev")
         }
     } else if zip {
         out.push("${name}.exe")

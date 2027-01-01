@@ -78,9 +78,9 @@ pub fn dev_resolve_layer1_x64(
 /// also keeps builds with no `host_cache` (such as `blood test --frozen`) inside `objs_dir` so
 /// they cannot write into an external `BLOOD_DEV_PROVISION` directory. Otherwise prefers explicit
 /// `BLOOD_DEV_PROVISION`, then a dedicated subdirectory of `host_cache` (`BLOOD_OBJ_CACHE`
-/// or default `~/.cache/blood/objs`), falling back to the build's own `objs_dir`.
-pub fn dev_provider_cache_dir(x64: bool, objs_dir: str, host_cache: Option<str>, access: HostCacheAccess) -> str needs { std.os.Libc } {
-    let sub = if x64 { "$DEV_X64_LEAF/$DEV_X64_PROVIDER_LEAF" } else { DEV_PROVIDER_LEAF }
+/// or default `~/.cache/plasma/objs`), falling back to the build's own `objs_dir`.
+pub fn dev_provider_cache_dir(images: DevImages, objs_dir: str, host_cache: Option<str>, access: HostCacheAccess) -> str needs { std.os.Libc } {
+    let sub = images.runtime_folder
     let fallback = if objs_dir == "/" { "/$sub" } else { "$objs_dir/$sub" }
     if access is .ReadOnly || verify_knob_on() || blood.drive_core.env_is_one("BLOOD_QUERY_V2_COLD") { return fallback }
     let base: str = if host_cache is .Some(hc) { hc.trim() } else { "" }

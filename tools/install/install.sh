@@ -1,11 +1,14 @@
 #!/bin/sh
-# POSIX installer for Blood compiler toolchains.
+# POSIX installer for Plasma, Ben Allfree's fork of the Blood compiler.
 #
-# Layout under $HOME/.blood (or --root DIR):
+# Layout under $HOME/.plasma (or --root DIR):
 #   default -> toolchains/v<ver>
-#   bin/blood -> ../default/blood
-#   bin/blood-dev -> ../default/blood-dev   (when present in the archive)
-#   toolchains/v<ver>/{blood, blood-dev, std-store/, ...}
+#   bin/plasma -> ../default/plasma
+#   bin/plasma-dev -> ../default/plasma-dev   (when present in the archive)
+#   toolchains/v<ver>/{plasma, plasma-dev, std-store/, ...}
+#
+# Blood installs itself in $HOME/.blood, which this script doesn't touch. A plain Blood version
+# (X.Y.Z, with --repo anomalyco/blood) keeps its own program names, blood and blood-dev.
 #
 # Features:
 #   - Verifies SHA-256 against SHA256SUMS.txt fail-closed before extracting any bytes.
@@ -15,10 +18,10 @@
 #     (symlinks, hard links, fifos, devices).
 #   - Uses HTTPS-only curl with timeouts first, falling back to `gh release download`.
 #   - Extracts into a same-volume staging directory (preserving pax nanosecond mtimes
-#     under std-store/), smoke-runs staged `blood --version`, and publishes atomically under
+#     under std-store/), smoke-runs staged `plasma --version`, and publishes atomically under
 #     a per-version lock directory.
 #   - Guard-safe: refuses to overwrite any non-symlink file or real directory at shim
-#     paths (including $HOME/.local/bin/blood).
+#     paths (including $HOME/.local/bin/plasma).
 # TMPDIR must enforce owner permissions and, with its ancestors, prevent other
 # users from redirecting the path or renaming/removing our directory (including
 # through ACLs). A private temp or a correctly configured sticky temp suffices.
@@ -27,15 +30,15 @@
 set -eu
 
 say() { printf '%s\n' "$*"; }
-err() { printf 'blood-install: %s\n' "$*" >&2; }
+err() { printf 'plasma-install: %s\n' "$*" >&2; }
 die() { err "$*"; exit 1; }
 
 usage() {
   cat <<'EOF'
 usage: install.sh [options]
-  --version VER      Install exact X.Y.Z version (or "latest"; default: BLOOD_VERSION or latest)
-  --repo OWNER/REPO  GitHub release repository (default: BLOOD_TOOLCHAIN_REPO, BLOOD_RELEASE_REPO, or anomalyco/blood)
-  --root DIR         Toolchain root directory (default: BLOOD_HOME or $HOME/.blood; note: `blood` auto-dispatch reads $HOME/.blood)
+  --version VER      Install exact X.Y.Z-plasma.N version (or "latest"; default: BLOOD_VERSION or latest)
+  --repo OWNER/REPO  GitHub release repository (default: BLOOD_TOOLCHAIN_REPO, BLOOD_RELEASE_REPO, or bloodhq/plasma)
+  --root DIR         Toolchain root directory (default: BLOOD_HOME or $HOME/.plasma; note: `plasma` auto-dispatch reads $HOME/.plasma)
   --archive FILE     Install from a local .tar.gz archive instead of downloading (max 512 MiB)
   --checksums FILE   Local SHA256SUMS.txt to verify --archive against (max 1 MiB)
   --no-default       Install into toolchains/v<ver> without updating default/bin symlinks
@@ -43,7 +46,16 @@ usage: install.sh [options]
 EOF
 }
 
+# X.Y.Z (a Blood release) or X.Y.Z-plasma.N (this fork's build of one).
 is_semver() {
+  case "$1" in
+    *-plasma.*)
+      case "${1#*-plasma.}" in
+        ""|0*|*[!0-9]*) return 1 ;;
+      esac
+      set -- "${1%%-plasma.*}"
+      ;;
+  esac
   case "$1" in
     *[!0-9.]*|""|.*|*.|*..*) return 1 ;;
   esac
@@ -79,14 +91,14 @@ detect_host() {
     "Darwin arm64") printf '%s\n' "macos-arm64" ;;
     "Linux x86_64") printf '%s\n' "linux-x86_64" ;;
     "Linux aarch64") printf '%s\n' "linux-arm64" ;;
-    *) die "no prebuilt Blood toolchain for $platform (supported: macOS arm64, Linux x86_64, Linux arm64)" ;;
+    *) die "no prebuilt Plasma toolchain for $platform (supported: macOS arm64, Linux x86_64, Linux arm64)" ;;
   esac
 }
 
 is_install_complete() {
   dir=$1
   [ -d "$dir" ] && [ ! -L "$dir" ] &&
-    [ -f "$dir/blood" ] && [ ! -L "$dir/blood" ] && [ -x "$dir/blood" ] &&
+    [ -f "$dir/$program" ] && [ ! -L "$dir/$program" ] && [ -x "$dir/$program" ] &&
     [ -d "$dir/std-store" ] && [ ! -L "$dir/std-store" ] &&
     [ -f "$dir/std-store/sysroot.k2" ] && [ ! -L "$dir/std-store/sysroot.k2" ] && [ -s "$dir/std-store/sysroot.k2" ]
 }
@@ -388,7 +400,7 @@ normalize_root_tail() {
 
 main() {
   ver="${BLOOD_VERSION:-latest}"
-  repo="${BLOOD_TOOLCHAIN_REPO:-${BLOOD_RELEASE_REPO:-anomalyco/blood}}"
+  repo="${BLOOD_TOOLCHAIN_REPO:-${BLOOD_RELEASE_REPO:-bloodhq/plasma}}"
   root="${BLOOD_HOME:-}"
   local_archive=""
   local_sums=""
@@ -414,7 +426,7 @@ main() {
 
   if [ -z "$root" ]; then
     [ -n "${HOME:-}" ] || die "HOME is unset; pass --root DIR"
-    root="$HOME/.blood"
+    root="$HOME/.plasma"
   fi
   case "$root" in
     *'
@@ -487,11 +499,16 @@ main() {
     ver=$(resolve_latest_version "$repo")
   fi
   ver=${ver#v}
-  is_semver "$ver" || die "invalid version '$ver': expected X.Y.Z (e.g. 0.1.0)"
+  is_semver "$ver" || die "invalid version '$ver': expected X.Y.Z-plasma.N (e.g. 0.0.30-plasma.1)"
+
+  case "$ver" in
+    *-plasma.*) program=plasma ;;
+    *) program=blood ;;
+  esac
 
   host=$(detect_host)
   system_os=$(run_system_cmd uname -s) || die "failed to detect host operating system"
-  archive_name="blood-$ver-$host.tar.gz"
+  archive_name="$program-$ver-$host.tar.gz"
   target_dir="$root/toolchains/v$ver"
 
   work_tmp=""
@@ -548,7 +565,7 @@ main() {
   trap 'exit 143' TERM
 
   if is_install_complete "$target_dir" && is_provenance_match "$target_dir" "$repo"; then
-    say "blood $ver is already installed at $target_dir"
+    say "$program $ver is already installed at $target_dir"
   else
     if [ -n "$local_archive" ]; then
       [ -f "$local_archive" ] || die "archive not found: $local_archive"
@@ -564,7 +581,7 @@ main() {
     if [ -n "$local_archive" ]; then
       copy_local_input checksums "$local_sums" "$sums_path" 1048576
     else
-      say "Downloading blood $ver ($host) from $repo..."
+      say "Downloading $program $ver ($host) from $repo..."
       download_asset "$repo" "v$ver" "SHA256SUMS.txt" "$work_tmp"
       download_asset "$repo" "v$ver" "$archive_name" "$work_tmp"
     fi
@@ -609,12 +626,12 @@ main() {
       tar_tmp=""
     fi
 
-    [ -f "$stage_payload/blood" ] && [ ! -L "$stage_payload/blood" ] || die "$archive_name did not unpack a regular blood executable"
-    chmod +x "$stage_payload/blood"
-    if [ -f "$stage_payload/blood-dev" ] && [ ! -L "$stage_payload/blood-dev" ]; then
-      chmod +x "$stage_payload/blood-dev"
+    [ -f "$stage_payload/$program" ] && [ ! -L "$stage_payload/$program" ] || die "$archive_name did not unpack a regular $program executable"
+    chmod +x "$stage_payload/$program"
+    if [ -f "$stage_payload/$program-dev" ] && [ ! -L "$stage_payload/$program-dev" ]; then
+      chmod +x "$stage_payload/$program-dev"
     fi
-    is_install_complete "$stage_payload" || die "$archive_name did not unpack a complete toolchain (blood + std-store/sysroot.k2)"
+    is_install_complete "$stage_payload" || die "$archive_name did not unpack a complete toolchain ($program + std-store/sysroot.k2)"
     stage_abs=$(CDPATH='' cd -P -- "$stage_payload" && pwd -P) || die "cannot resolve staging directory: $stage_payload"
     smoke_cwd=$(CDPATH='' cd -P -- "$work_tmp" && pwd -P) || die "cannot resolve temporary directory: $work_tmp"
     smoke_err="$smoke_cwd/.smoke.err"
@@ -628,7 +645,7 @@ main() {
     # shellcheck disable=SC2016  # Expand the positional arguments in the clean shell.
     smoke_out=$(run_system_cmd env -i PATH=/usr/bin:/bin HOME="$smoke_cwd" TMPDIR="$smoke_cwd" \
       BLOOD_TOOLCHAIN=local BLOOD_TOOLCHAIN_AUTO=0 BLOOD_CALLS=off \
-      /bin/sh -c 'cd -- "$1" && : > "$3" && exec "$2" --version' sh "$smoke_cwd" "$stage_abs/blood" "$smoke_mark" 2>"$smoke_err") || smoke_rc=$?
+      /bin/sh -c 'cd -- "$1" && : > "$3" && exec "$2" --version' sh "$smoke_cwd" "$stage_abs/$program" "$smoke_mark" 2>"$smoke_err") || smoke_rc=$?
     smoke_stderr=""
     if [ -f "$smoke_err" ] && [ ! -L "$smoke_err" ]; then
       smoke_stderr=$(cat -- "$smoke_err" 2>/dev/null || true)
@@ -652,18 +669,18 @@ main() {
         smoke_detail="<empty>"
       fi
       if [ "$smoke_attempted" -eq 0 ]; then
-        die "failed to launch smoke check for staged blood binary (exit $smoke_rc; env or sh exited before running blood): $smoke_detail"
+        die "failed to launch smoke check for staged $program binary (exit $smoke_rc; env or sh exited before running $program): $smoke_detail"
       fi
-      die "staged blood binary failed to run --version (exit $smoke_rc; incompatible CPU/libc or corrupt archive): $smoke_detail"
+      die "staged $program binary failed to run --version (exit $smoke_rc; incompatible CPU/libc or corrupt archive): $smoke_detail"
     fi
     smoke_first=$(printf '%s\n' "$smoke_out" | head -n 1)
     case "$smoke_first" in
-      "blood $ver" | "blood $ver "*) ;;
+      "$program $ver" | "$program $ver "*) ;;
       *)
         if [ -n "$smoke_stderr" ]; then
-          die "staged blood --version produced unexpected output: ${smoke_first:-<empty>} (stderr: $smoke_stderr)"
+          die "staged $program --version produced unexpected output: ${smoke_first:-<empty>} (stderr: $smoke_stderr)"
         fi
-        die "staged blood --version produced unexpected output: ${smoke_first:-<empty>}"
+        die "staged $program --version produced unexpected output: ${smoke_first:-<empty>}"
         ;;
     esac
     rm -f "$stage_payload/.source-repo"
@@ -676,7 +693,7 @@ main() {
     # Uses a distinct .lock.d directory so it does not collide with manage.blood's
     # persistent flock file at .install-<ver>.lock; this serializes install.sh
     # instances only (not manage.blood), so the nested-mv recovery below cleans up
-    # any concurrent publish race with `blood update` / `blood toolchain install`.
+    # any concurrent publish race with `plasma update` / `plasma toolchain install`.
     want_lock="$root/toolchains/.install-$ver.lock.d"
     tries=0
     while ! mkdir -- "$want_lock" 2>/dev/null; do
@@ -694,7 +711,7 @@ main() {
     published_concurrent=0
     if [ -e "$target_dir" ] || [ -L "$target_dir" ]; then
       if is_install_complete "$target_dir" && is_provenance_match "$target_dir" "$repo"; then
-        say "blood $ver was installed concurrently at $target_dir"
+        say "$program $ver was installed concurrently at $target_dir"
         published_concurrent=1
       else
         if [ ! -L "$target_dir" ] && [ -d "$target_dir" ]; then
@@ -719,34 +736,39 @@ main() {
         fi
         nested_tmp=""
         if is_install_complete "$target_dir" && is_provenance_match "$target_dir" "$repo"; then
-          say "blood $ver was installed concurrently at $target_dir"
+          say "$program $ver was installed concurrently at $target_dir"
         else
           die "concurrent installation raced while publishing $target_dir; please retry"
         fi
       else
         nested_tmp=""
-        say "Installed blood $ver to $target_dir"
+        say "Installed $program $ver to $target_dir"
       fi
     fi
     release_lock
   fi
 
+  if [ "$set_default" -eq 1 ] && [ "$program" = blood ] && [ -L "$root/bin/plasma" ]; then
+    say "Kept the default toolchain: $ver is a Blood release, and $root/bin/plasma runs Plasma."
+    set_default=0
+  fi
+
   if [ "$set_default" -eq 1 ]; then
     mkdir -p "$root/bin"
     has_dev=0
-    if [ -f "$target_dir/blood-dev" ] && [ ! -L "$target_dir/blood-dev" ] && [ -x "$target_dir/blood-dev" ]; then
+    if [ -f "$target_dir/$program-dev" ] && [ ! -L "$target_dir/$program-dev" ] && [ -x "$target_dir/$program-dev" ]; then
       has_dev=1
     fi
     # Prepare shims before atomically committing the default symlink.
-    swap_symlink "../default/blood" "$root/bin/blood"
+    swap_symlink "../default/$program" "$root/bin/$program"
     if [ "$has_dev" -eq 1 ]; then
-      swap_symlink "../default/blood-dev" "$root/bin/blood-dev"
+      swap_symlink "../default/$program-dev" "$root/bin/$program-dev"
     fi
     swap_symlink "toolchains/v$ver" "$root/default"
-    if [ "$has_dev" -eq 0 ] && [ -L "$root/bin/blood-dev" ]; then
-      rm -f "$root/bin/blood-dev"
+    if [ "$has_dev" -eq 0 ] && [ -L "$root/bin/$program-dev" ]; then
+      rm -f "$root/bin/$program-dev"
     fi
-    say "Set default toolchain to $ver ($root/bin/blood)"
+    say "Set default toolchain to $ver ($root/bin/$program)"
   fi
 
   if [ ! -L "$target_dir" ] && [ -d "$target_dir/share" ] && [ ! -L "$target_dir/share" ]; then
@@ -760,7 +782,7 @@ main() {
       if [ "$set_default" -eq 1 ]; then
         for mig in "$target_dir/share/migrations"/to-*.blood; do
           if [ -f "$mig" ] && [ ! -L "$mig" ]; then
-            say "Upgrading a project? Run 'BLOOD_TOOLCHAIN=local blood rewrite --to $ver' (see 'BLOOD_TOOLCHAIN=local blood guide upgrading')."
+            say "Upgrading a project? Run 'BLOOD_TOOLCHAIN=local plasma rewrite --to ${ver%-plasma.*}' (see 'BLOOD_TOOLCHAIN=local plasma guide upgrading')."
             break
           fi
         done
@@ -774,17 +796,17 @@ main() {
   fi
 
   if [ "$set_default" -eq 1 ]; then
-    if [ -n "${HOME:-}" ] && [ -f "$HOME/.local/bin/blood" ] &&
-      [ ! -L "$HOME/.local/bin/blood" ]; then
-      printf 'Note: %s already exists and may shadow this install; ' "$HOME/.local/bin/blood"
+    if [ -n "${HOME:-}" ] && [ -f "$HOME/.local/bin/$program" ] &&
+      [ ! -L "$HOME/.local/bin/$program" ]; then
+      printf 'Note: %s already exists and may shadow this install; ' "$HOME/.local/bin/$program"
       say "remove it or put $root/bin first in PATH."
     fi
     case ":${PATH:-}:" in
       *":$root/bin:"*) ;;
-      *) printf '\nAdd Blood to your PATH:\n  export PATH="%s:%s"\n' "$root/bin" "\$PATH" ;;
+      *) printf '\nAdd Plasma to your PATH:\n  export PATH="%s:%s"\n' "$root/bin" "\$PATH" ;;
     esac
   else
-    _q_rest="$target_dir/blood"; _q_out=""; _sq="'"
+    _q_rest="$target_dir/$program"; _q_out=""; _sq="'"
     while :; do
       case "$_q_rest" in
         *"$_sq"*) _q_out=$_q_out${_q_rest%%"$_sq"*}$_sq\\$_sq$_sq; _q_rest=${_q_rest#*"$_sq"} ;;

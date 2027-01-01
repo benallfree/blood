@@ -1,7 +1,7 @@
 /// Soft-cap pruning and `blood cache prune` for the shared host cache roots under
-/// `blood.host.CacheEnv` (`BLOOD_CACHE_DIR`, then absolute `XDG_CACHE_HOME/blood` or
-/// `HOME/.cache/blood` on POSIX; `%LOCALAPPDATA%\blood\cache`, `%USERPROFILE%\.cache\blood`,
-/// or `%HOME%\.cache\blood` on Windows):
+/// `blood.host.CacheEnv` (`BLOOD_CACHE_DIR`, then absolute `XDG_CACHE_HOME/plasma` or
+/// `HOME/.cache/plasma` on POSIX; `%LOCALAPPDATA%\plasma\cache`, `%USERPROFILE%\.cache\plasma`,
+/// or `%HOME%\.cache\plasma` on Windows):
 /// - `objs`: `blood.emit.emit_host_obj_cache_dir()` (`<cache-root>/objs`, honoring
 ///   `BLOOD_OBJ_CACHE` and `"0"`/`"off"`/`"none"`). Manages `o<64hex>.o`,
 ///   `c<64hex>.{o,d,o.d,o.rcpt}`, and per-object PGO staleness notes `o<64hex>.pgo`, plus derived

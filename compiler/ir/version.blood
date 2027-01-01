@@ -1,15 +1,18 @@
 /// Single source of truth for the Blood compiler release version across CLI (`blood --version`)
 /// and Windows PE `VS_VERSION_INFO` resources (`win_res.blood`).
+///
+/// This is a fork of Blood. `MAJOR.MINOR.PATCH` is the Blood release it contains, and `BUILD` is the
+/// fork's own number for that release: it starts at 1 and goes up by 1 with each fork release.
 namespace blood;
 
 pub const BLOOD_VERSION_MAJOR: u16 = 0u16
 pub const BLOOD_VERSION_MINOR: u16 = 0u16
 pub const BLOOD_VERSION_PATCH: u16 = 30u16
-pub const BLOOD_VERSION_BUILD: u16 = 0u16
-/// Optional SemVer 2.0 prerelease suffix stamped during dev-channel cuts (e.g. `"-dev.20261227.1"`).
-/// Empty on checked-in branches and stable releases; omitted from numeric `BLOOD_VERSION_QUAD`.
-/// When non-empty, `MAJOR.MINOR.PATCH` must be strictly greater than `OLDEST_CHECKOUT_PIN`.
-priv const BLOOD_VERSION_PRERELEASE: str = ""
+pub const BLOOD_VERSION_BUILD: u16 = 1u16
+/// The Blood release this compiler contains. Bundled migrations are named after it.
+pub const BLOOD_RELEASE: str = "$BLOOD_VERSION_MAJOR.$BLOOD_VERSION_MINOR.$BLOOD_VERSION_PATCH"
+/// This fork's SemVer suffix. `BLOOD_VERSION_QUAD` leaves it out, because it is numeric.
+priv const BLOOD_VERSION_PRERELEASE: str = "-plasma.$BLOOD_VERSION_BUILD"
 
 /// Formats the display version (with optional prerelease suffix) and the strictly numeric
 /// four-part Windows PE version quad (`MAJOR.MINOR.PATCH.BUILD`).

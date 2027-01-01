@@ -1466,7 +1466,7 @@ priv fn check_pe(mut report: AssetReport, target: ReleaseTarget, name: str, memb
             }
         },
     }
-    let want_isa: bool = pe_hdr_ok && (target is ReleaseTarget.WindowsX86_64) && name == "blood"
+    let want_isa: bool = pe_hdr_ok && (target is ReleaseTarget.WindowsX86_64) && is_compiler_name(name)
     let Option.Some(file) = binfmt.parse_pe(bytes) else {
         if want_isa {
             record(mut report, CheckTag.Isa, CheckState.Fail, "PE header could not be parsed for baseline ISA scan; fail closed")
@@ -1544,11 +1544,12 @@ priv const RELEASE_DIAG_MAX_BYTES: u64 = 120u64
 
 /// Compiler archives (`blood-X.Y.Z-...` or `blood-X.Y.Z-dev.YYYYMMDD.N-...`) must pin the same
 /// version in every `ver=<version>` line of README.md/SKILL.md and in the shipped `.version`
-/// files; archives with no pins emit nothing.
+/// files; archives with no pins emit nothing. `plasma-X.Y.Z-plasma.N-...` is held to `X.Y.Z`.
 priv fn check_version_stamp(mut report: AssetReport, name: str, stem: str, entries: [ArchiveEntry]) {
-    if name != "blood" { return }
+    if !is_compiler_name(name) { return }
     let expected: str = match parse_release_stem(stem, name).version {
-        .Valid(v) => v,
+        // The docs in this fork's archive pin the Blood release it contains.
+        .Valid(v) => if name == "plasma" { std.text.split(v, "-")[0].clone() } else { v },
         .Invalid => {
             let shown_stem: str = bdev_escape_path(clip_utf8_line(stem, RELEASE_DIAG_MAX_BYTES))
             record(mut report, CheckTag.Manifest, CheckState.Fail, "invalid version in archive name '${shown_stem}'")
@@ -1702,7 +1703,7 @@ pub fn check_release_asset(path: str, bytes: [u8], want_name: Option<str>, want_
             .Ok(entries) => {
                 record(mut report, CheckTag.Container, CheckState.Pass, "${entries.len()} entr(y/ies) in a ${container_label(container)} archive")
                 check_owner(mut report, entries.view_of(), container)
-                if name == "blood" && !(container is ContainerKind.Zip) {
+                if is_compiler_name(name) && !(container is ContainerKind.Zip) {
                     check_store(mut report, entries.view_of())
                 }
                 let picked: Vec<u64> = check_manifest(mut report, entries.view_of(), name, container)
@@ -1738,7 +1739,7 @@ pub fn check_release_asset(path: str, bytes: [u8], want_name: Option<str>, want_
                         },
                     }
                 }
-                if name == "blood" && !(container is ContainerKind.Zip) && container_ok && picked.len() > 0u64 {
+                if is_compiler_name(name) && !(container is ContainerKind.Zip) && container_ok && picked.len() > 0u64 {
                     if pinned is TargetPick.Known(target) {
                         check_store_shared_libs(mut report, entries.view_of(), target, ceiling)
                     }

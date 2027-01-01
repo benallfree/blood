@@ -3,7 +3,7 @@
 /// argv into a `CliInvocation` whose `Command` carries only the operands valid for its verb.
 namespace blood.drive;
 
-pub const DRIVE_CLI_NAME: str = "blood"
+pub const DRIVE_CLI_NAME: str = "plasma"
 
 pub const DRIVE_DEFAULT_DB: str = ".blood/store-main"
 
@@ -564,7 +564,7 @@ priv fn parse_verb_operands(kind: CommandVerb, verb: str, split: SplitFlags) -> 
         CommandVerb.Toolchain => Command.Toolchain { args: split.positionals.clone() }
         CommandVerb.Update => {
             if split.positionals.len() > 0u64 {
-                fail CliError.BadOperand { verb: verb.clone(), arg: split.positionals[0].clone(), want: "no positional arguments (use 'blood toolchain install <ver>' for a specific version)" }
+                fail CliError.BadOperand { verb: verb.clone(), arg: split.positionals[0].clone(), want: "no positional arguments (use 'plasma toolchain install <ver>' for a specific version)" }
             }
             Command.Update { check: split.switches.contains("--check"), offline: split.switches.contains("--offline") }
         }
@@ -1246,7 +1246,7 @@ priv fn parse_verb_operands(kind: CommandVerb, verb: str, split: SplitFlags) -> 
                 }
                 (.Some(version), .None) => {
                     expect_done(mut pos, verb)?
-                    if !blood.drive_core.pkg_toolchain_version_ok(version)
+                    if !blood.drive_core.pkg_release_version_ok(version)
                         || (try blood.drive_core.lock_semver(version)) is .Err
                     {
                         fail .BadOperand {
@@ -1406,7 +1406,7 @@ priv fn help_column(s: str, width: u64) -> str {
     out
 }
 
-pub const HELP_USAGE: str = "usage: blood [options] <verb> [args]\n"
+pub const HELP_USAGE: str = "usage: plasma [options] <verb> [args]\n"
 
 /// The power verbs `--help` points at without printing a line each; `--help-all` has every
 /// synopsis. Every word must be a real verb (`verb_spec`), so the footer never advertises a
@@ -1419,24 +1419,24 @@ pub fn cli_usage() -> str {
     for ev in EVERYDAY_VERBS { out.push("  ${help_column(ev.verb, 11)}${ev.blurb}\n") }
     out.push("\n")
     out.push("flags: --db DIR · --store-branch NAME · --json · --color WHEN · --no-color · --frozen · --self-profile · -V\n")
-    out.push("more:  blood <verb> -h · blood --help-all ($HELP_MORE_VERBS)\n")
-    out.push("New to Blood? Run `blood guide` (language/CLI), `blood guide std` (stdlib cheat sheet), or `blood guide list` (all topics).\n")
-    out.push("Upgrading? Run `blood rewrite --to VERSION` (Linux/macOS) or `blood guide upgrading`.\n")
+    out.push("more:  plasma <verb> -h · plasma --help-all ($HELP_MORE_VERBS)\n")
+    out.push("New to Blood? Run `plasma guide` (language/CLI), `plasma guide std` (stdlib cheat sheet), or `plasma guide list` (all topics).\n")
+    out.push("Upgrading? Run `plasma rewrite --to VERSION` (Linux/macOS) or `plasma guide upgrading`.\n")
     out
 }
 
-/// `blood --help-all`: every verb, grouped by task, one synopsis line each.
+/// `plasma --help-all`: every verb, grouped by task, one synopsis line each.
 pub fn cli_help_all() -> str {
     let out = HELP_USAGE
     for g in HELP_GROUPS {
         out.push("\n${g.title}\n")
         for sp in help_group_verbs(g) {
-            if sp.args_help == "" { out.push("  blood ${sp.verb}\n") } else { out.push("  blood ${help_column(sp.verb, 16)}${sp.args_help}\n") }
+            if sp.args_help == "" { out.push("  $DRIVE_CLI_NAME ${sp.verb}\n") } else { out.push("  $DRIVE_CLI_NAME ${help_column(sp.verb, 16)}${sp.args_help}\n") }
         }
     }
     let globals = std.text.join(global_flag_helps(GlobalFlagScope {}), ", ")
     out.push("\nGlobal flags: $globals\n")
-    out.push("Run 'blood --help' for the everyday verbs.\n")
+    out.push("Run 'plasma --help' for the everyday verbs.\n")
     out
 }
 
@@ -1548,7 +1548,7 @@ priv fn verb_help_notes(word: str) -> Vec<str> {
             "Set BLOOD_OFFLINE=1 (or pass --offline to add, remove, update, lock, or fetch) to disable network access.",
         ]
         "update" => [
-            "Checks https://anoma.ly/release/blood/cli/stable.json on demand only (no background checks), sending only User-Agent and If-None-Match. Downloads from GitHub Releases and requires both SHA-256 digests to match.",
+            "Checks https://raw.githubusercontent.com/bloodhq/plasma/main/releases/channel/plasma/cli/stable.json on demand only (no background checks), sending only User-Agent and If-None-Match. Downloads from GitHub Releases and requires both SHA-256 digests to match.",
             "With --check, exits 0 if current, 1 if an update is available, or 2 on error. Set BLOOD_OFFLINE=1 to disable network access or BLOOD_RELEASE_URL to override the release endpoint.",
         ]
         "rewrite" => [
@@ -1571,7 +1571,7 @@ priv fn verb_help_notes(word: str) -> Vec<str> {
                 let env = "env: BLOOD_JOBS=N (parallel workers; "
                 env.push("default uses RAM/cgroup memory limit), ")
                 env.push("BLOOD_CPU=native|generic|none|CPU (target CPU override; ")
-                env.push("generic/none omits the CPU flag; see 'blood guide perf')")
+                env.push("generic/none omits the CPU flag; see 'plasma guide perf')")
                 env
             },
         ]
@@ -1585,7 +1585,7 @@ pub fn verb_help(word: str) -> str {
         Option.Some(s) => s
         Option.None => return cli_usage()
     }
-    let out = "usage: blood ${sp.verb}"
+    let out = "usage: $DRIVE_CLI_NAME ${sp.verb}"
     if sp.args_help != "" { out.push(" ${sp.args_help}") }
     out.push("\n")
     if word != "test" && sp.flags != "" {
@@ -1628,7 +1628,7 @@ priv fn unknown_verb_hint(word: str) -> Option<str> {
         "fmt" => Option<str>.Some("formatting is not implemented yet")
         "publish" => Option<str>.Some("Blood has no central registry; push a Git repo and tag it (e.g. git tag v0.1.0 && git push --tags)")
         "migrate" => .Some("did you mean 'blood rewrite (--to VERSION | --pass NAME | RULES.blood)'?")
-        "upgrade" => .Some("did you mean 'blood update' (update the compiler) or 'blood rewrite --to VERSION' (migrate a workspace)?")
+        "upgrade" => .Some("did you mean 'plasma update' (update the compiler) or 'plasma rewrite --to VERSION' (migrate a workspace)?")
         "fix" => .Some("did you mean 'blood lint --fix' (or 'blood rewrite' for migrations)?")
         _ => Option<str>.None
     }

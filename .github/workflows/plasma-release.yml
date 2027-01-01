@@ -1,0 +1,347 @@
+name: Release Plasma
+
+# Builds the archives of Plasma, this fork of Blood, for macOS, Linux and Windows on GitHub's
+# standard runners. Blood's own release workflow (compiler-release.yml) uses paid runners and
+# publishes to Blood's release service.
+#
+# With `publish` on, it also tags the commit v<BLOOD_VERSION> and creates the GitHub release. It
+# refuses to publish from any branch except main, or over an existing tag. Afterwards, commit the
+# release's stable.json to releases/channel/plasma/cli/ on main, plasma.rb to
+# bloodhq/homebrew-tap and plasma.json to bloodhq/scoop-bucket.
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Tag main and publish the release (default: only build and check the archives)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: plasma-release
+  cancel-in-progress: false
+
+env:
+  UPSTREAM: anomalyco/blood
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      prev_tag: ${{ steps.version.outputs.prev_tag }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          set -euo pipefail
+          . .github/release/lib.sh
+          release=$(compiler_version .)
+          build=$(sed -n 's/^pub const BLOOD_VERSION_BUILD: u16 = \([1-9][0-9]*\)u16$/\1/p' compiler/ir/version.blood)
+          [ -n "$build" ] || die "BLOOD_VERSION_BUILD must be 1 or more."
+          version="$release-plasma.$build"
+          if [ "$PUBLISH" = true ]; then
+            [ "$GITHUB_REF" = refs/heads/main ] || die "Publish from main, not $GITHUB_REF."
+            check_tag_and_release_absent "$GITHUB_REPOSITORY" "v$version"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "prev_tag=$(jq -er .tag .github/release/seed.json)" >> "$GITHUB_OUTPUT"
+          echo "Plasma $version" >> "$GITHUB_STEP_SUMMARY"
+
+  macos:
+    needs: plan
+    runs-on: macos-15
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Fetch the seed compiler and the previous signatures
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          BLOOD_RELEASE_REPO="$UPSTREAM" .github/release/seed.sh macos-arm64
+          sh tools/stage-compiler-share.sh --fetch-prev --tag "${{ needs.plan.outputs.prev_tag }}" \
+            --repo "$GITHUB_WORKSPACE" --gh-repo "$UPSTREAM" --out "$RUNNER_TEMP/prev-sigs" --allow-missing
+      - name: Build, sign, package and check
+        env:
+          BLOOD_PREV_SIGS_DIR: ${{ runner.temp }}/prev-sigs
+        run: sh tools/build-macos-compiler-release.sh "$RUNNER_TEMP/seed/blood" "$RUNNER_TEMP/work" "$RUNNER_TEMP/dist"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: archive-macos
+          path: ${{ runner.temp }}/dist/plasma-*.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+
+  # The build script calls its arm64 archive a cross build, because Blood makes it on x86-64. It works the same on
+  # an arm64 runner, where qemu-user runs its checks. Training for PGO isn't supported there, as in Blood's archive.
+  linux:
+    name: linux (${{ matrix.target }})
+    needs: plan
+    strategy:
+      matrix:
+        include:
+          - { target: linux-x86_64, arch: x86_64, runner: ubuntu-24.04, packages: "" }
+          - { target: linux-arm64, arch: aarch64, runner: ubuntu-24.04-arm, packages: libc6-dev qemu-user libc6-arm64-cross }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 300
+    env:
+      TARGET: ${{ matrix.target }}
+      BUILDER_IMAGE: ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+      OLDEST_IMAGE: almalinux:8@sha256:768bedc30fe0a536adb0a65d2eddb7caad364e514fbddd0ae9e026975f590342
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Fetch the seed compiler, the previous signatures and the glibc 2.28 sysroot
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          scratch="$RUNNER_TEMP/scratch"
+          mkdir -p "$scratch/tmp"
+          RUNNER_TEMP="$scratch" BLOOD_RELEASE_REPO="$UPSTREAM" .github/release/seed.sh "$TARGET"
+          sh tools/stage-compiler-share.sh --fetch-prev --tag "${{ needs.plan.outputs.prev_tag }}" \
+            --repo "$GITHUB_WORKSPACE" --gh-repo "$UPSTREAM" --out "$scratch/prev-sigs" --allow-missing
+          tools/prepare-almalinux8-sysroot.sh --arch "${{ matrix.arch }}" "$scratch/sysroot-al8"
+      - name: Build, package and check
+        run: |
+          set -euo pipefail
+          docker run --rm -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -e TARGET -e PACKAGES="${{ matrix.packages }}" \
+            -v "$GITHUB_WORKSPACE:/workspace:ro" -v "$RUNNER_TEMP/scratch:/scratch" \
+            "$BUILDER_IMAGE" sh -eu -c '
+              trap "chown -R $HOST_UID:$HOST_GID /scratch" EXIT
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update -qq
+              apt-get install -yqq --no-install-recommends clang lld llvm libclang-rt-dev binutils file gzip tar coreutils ca-certificates $PACKAGES
+              export TMPDIR=/scratch/tmp BLOOD_JOBS=2 BLOOD_RELEASE_LTO=thin BLOOD_RELEASE_PGO=1 BLOOD_PREV_SIGS_DIR=/scratch/prev-sigs
+              compiler=/scratch/seed/blood
+              if [ "$TARGET" = linux-arm64 ]; then
+                # The script wants a compiler of this version that runs here.
+                export BLOOD_RELEASE_PGO=0 BLOOD_HOST_BLOOD=/scratch/host/blood
+                mkdir /scratch/host
+                sh /workspace/tools/stage-bootstrap-ws.sh /scratch/host/ws /workspace
+                (cd /scratch/host/ws && BLOOD_STD_STORE=0 BLOOD_OBJ_CACHE=0 BLOOD_CC=clang "$compiler" --db /scratch/host/db build blood.drive.main -o "$BLOOD_HOST_BLOOD")
+                compiler=$BLOOD_HOST_BLOOD
+              fi
+              sh /workspace/tools/build-linux-compiler-release.sh --target "$TARGET" "$compiler" /scratch/sysroot-al8 /scratch/dist
+            '
+      - name: Run the archive on the oldest supported glibc
+        run: |
+          set -euo pipefail
+          archive=$(basename "$RUNNER_TEMP"/scratch/dist/plasma-*-"$TARGET".tar.gz)
+          docker run --rm --network none -v "$RUNNER_TEMP/scratch/dist:/dist:ro" -v "$GITHUB_WORKSPACE:/workspace:ro" \
+            "$OLDEST_IMAGE" sh /workspace/tools/smoke-linux-compiler-release.sh "/dist/$archive" "${{ needs.plan.outputs.version }}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: archive-${{ matrix.target }}
+          path: ${{ runner.temp }}/scratch/dist/plasma-*.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+
+  windows:
+    needs: plan
+    runs-on: windows-2025
+    timeout-minutes: 300
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      BLOOD_CPU: x86-64
+      BLOOD_JOBS: 2
+      BLOOD_TOOLCHAIN: local
+      BLOOD_WIN_DIRECT_LLD: "1"
+      LLVM_VERSION: "21.1.8"
+      LLVM_WIN64_SHA256: "749d22f565fcd5718dbed06512572d0e5353b502c03fe1f7f17ee8b8aca21a47"
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out with LF line endings
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+          git config --global core.symlinks false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Put the MSVC tools and LLVM on PATH
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = "C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vsPath) { throw "No Visual Studio with the x64 C++ tools." }
+          $before = @($env:PATH -split ';')
+          Import-Module (Join-Path $vsPath "Common7\Tools\Microsoft.VisualStudio.DevShell.dll")
+          Enter-VsDevShell -VsInstallPath $vsPath -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
+          foreach ($p in ($env:PATH -split ';')) {
+            if ($p -and $before -notcontains $p) { $p | Out-File $env:GITHUB_PATH -Encoding utf8 -Append }
+          }
+          foreach ($v in "INCLUDE", "LIB", "LIBPATH", "WindowsSdkDir", "WindowsSDKVersion", "VCToolsInstallDir") {
+            $val = [Environment]::GetEnvironmentVariable($v)
+            if ($val) { "$v=$val" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append }
+          }
+          $name = "clang+llvm-$($env:LLVM_VERSION)-x86_64-pc-windows-msvc.tar.xz"
+          $archive = Join-Path $env:RUNNER_TEMP $name
+          curl.exe -fsSL --retry 3 -o $archive "https://github.com/llvm/llvm-project/releases/download/llvmorg-$($env:LLVM_VERSION)/$name"
+          if ($LASTEXITCODE -ne 0) { throw "LLVM download failed" }
+          $sha = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($sha -ne $env:LLVM_WIN64_SHA256) { throw "LLVM checksum mismatch: $sha" }
+          $llvm = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "llvm")
+          tar.exe -xf $archive --strip-components=1 -C $llvm
+          if ($LASTEXITCODE -ne 0) { throw "LLVM extraction failed" }
+          Join-Path $llvm "bin" | Out-File $env:GITHUB_PATH -Encoding utf8 -Append
+          "BLOOD_LLVM_DLL=$(Join-Path $llvm 'bin\LLVM-C.dll')" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+          "BLOOD_LIBLLVM=$(Join-Path $llvm 'bin\LLVM-C.dll')" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Install the seed compiler
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SEED_TAG: ${{ needs.plan.outputs.prev_tag }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $seedVersion = $env:SEED_TAG.TrimStart('v')
+          $zip = "blood-$seedVersion-windows-x86_64.zip"
+          $dir = Join-Path $env:RUNNER_TEMP "seed-download"
+          gh release download $env:SEED_TAG --repo $env:UPSTREAM --pattern $zip --pattern SHA256SUMS.txt --dir $dir
+          if ($LASTEXITCODE -ne 0) { throw "seed download failed" }
+          # The seed is a Blood release, so Blood's own installer unpacks it.
+          $installer = Join-Path $dir "install.ps1"
+          curl.exe -fsSL --retry 3 -o $installer "https://raw.githubusercontent.com/$($env:UPSTREAM)/$($env:SEED_TAG)/tools/install/install.ps1"
+          if ($LASTEXITCODE -ne 0) { throw "seed installer download failed" }
+          pwsh -NoProfile -File $installer -ArchivePath (Join-Path $dir $zip) -ChecksumsPath (Join-Path $dir "SHA256SUMS.txt") `
+            -InstallRoot (Join-Path $env:RUNNER_TEMP "seed") -NoPathUpdate -SkipDoctor
+          if ($LASTEXITCODE -ne 0) { throw "seed install failed" }
+      - name: Stage the sources and the previous signatures
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          temp=$(cygpath -u "$RUNNER_TEMP")
+          sh tools/stage-bootstrap-ws.sh "$temp/ws"
+          mkdir -p "$temp/bdev/pkg" "$temp/bdev/apps"
+          cp -R std "$temp/bdev/std"
+          cp -R pkg/binfmt pkg/tar "$temp/bdev/pkg/"
+          cp -R apps/bdev "$temp/bdev/apps/bdev"
+          printf 'Workspace { members: ["std", "pkg/binfmt", "pkg/tar", "apps/bdev"] }\n' > "$temp/bdev/workspace.blood"
+          sh tools/stage-compiler-share.sh --fetch-prev --tag "${{ needs.plan.outputs.prev_tag }}" \
+            --repo "$GITHUB_WORKSPACE" --gh-repo "$UPSTREAM" --out "$temp/prev-sigs" --allow-missing
+      # The seed builds the compiler, that compiler builds itself, and the second one ships.
+      - name: Build the compiler, its standard library and plasma-dev
+        env:
+          BLOOD_STD_STORE: "0"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $t = $env:RUNNER_TEMP
+          function Build([string]$Label, [string]$Dir, [string]$Store, [string]$Compiler, [string[]]$BuildArgs) {
+            Write-Host "== $(Get-Date -Format HH:mm:ss) $Label"
+            $env:BLOOD_CACHE_DIR = Join-Path $t $Store
+            Push-Location (Join-Path $t $Dir)
+            try { & $Compiler build @BuildArgs } finally { Pop-Location }
+            if ($LASTEXITCODE -ne 0) { throw "$Label failed ($LASTEXITCODE)" }
+          }
+          Build "stage 1" "ws" "db1" (Join-Path $t "seed\bin\blood.exe") @("blood.drive.main", "-o", (Join-Path $t "blood1.exe"))
+          Build "stage 2" "ws" "db2" (Join-Path $t "blood1.exe") @("blood.drive.main", "-o", (Join-Path $t "plasma.exe"))
+          Build "standard library" "ws" "db2" (Join-Path $t "plasma.exe") @("--std-store", (Join-Path $t "std-store"))
+          Build "plasma-dev" "bdev" "db3" (Join-Path $t "plasma.exe") @("bdev.main", "-o", (Join-Path $t "plasma-dev.exe"))
+      - name: Stage the shipped docs
+        shell: bash
+        run: |
+          set -euo pipefail
+          temp=$(cygpath -u "$RUNNER_TEMP")
+          sh tools/stage-compiler-share.sh --stage --root "$GITHUB_WORKSPACE" --version "${VERSION%%-*}" --bdev "$temp/plasma-dev.exe" \
+            --share-out "$temp/share" --readme-out "$temp/README.md" --prev-dir "$temp/prev-sigs"
+      - name: Package, install and run
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $t = $env:RUNNER_TEMP
+          $dist = Join-Path $t "dist"
+          pwsh -NoProfile -File tools/install/package-windows.ps1 -Version $env:VERSION -BloodExe (Join-Path $t "plasma.exe") `
+            -BdevExe (Join-Path $t "plasma-dev.exe") -StdStoreDir (Join-Path $t "std-store") -ReadmePath (Join-Path $t "README.md") `
+            -ShareDir (Join-Path $t "share") -OutDir $dist
+          if ($LASTEXITCODE -ne 0) { throw "packaging failed" }
+          $root = Join-Path $t "installed"
+          pwsh -NoProfile -File tools/install/install.ps1 -ArchivePath (Join-Path $dist "plasma-$($env:VERSION)-windows-x86_64.zip") `
+            -ChecksumsPath (Join-Path $dist "SHA256SUMS.txt") -InstallRoot $root -NoPathUpdate -SkipDoctor
+          if ($LASTEXITCODE -ne 0) { throw "install.ps1 failed" }
+          Remove-Item Env:BLOOD_CPU
+          $plasma = Join-Path $root "bin\plasma.exe"
+          $banner = (& $plasma --version | Out-String).Trim()
+          if (-not $banner.StartsWith("plasma $($env:VERSION) ")) { throw "installed compiler reports '$banner'" }
+          Set-Location (New-Item -ItemType Directory -Path (Join-Path $t "smoke"))
+          & $plasma new hello
+          if ($LASTEXITCODE -ne 0) { throw "plasma new failed" }
+          Set-Location hello
+          & $plasma test
+          if ($LASTEXITCODE -ne 0) { throw "plasma test failed" }
+          & $plasma build hello.main -o hello.exe
+          if ($LASTEXITCODE -ne 0) { throw "plasma build failed" }
+          if ((& .\hello.exe | Out-String).Trim() -ne "hello from hello") { throw "the hello program printed something else" }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: archive-windows
+          path: ${{ runner.temp }}/dist/plasma-*.zip
+          compression-level: 0
+          if-no-files-found: error
+
+  files:
+    name: Checksums, formula, Scoop manifest and update file
+    needs: [plan, macos, linux, windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: archive-*
+          path: dist
+          merge-multiple: true
+      - run: |
+          set -euo pipefail
+          (cd dist && sha256sum plasma-* > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          sh tools/fork-release-files.sh dist/SHA256SUMS.txt dist
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release
+          path: dist
+          compression-level: 0
+
+  publish:
+    needs: [plan, files]
+    if: inputs.publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release
+          path: dist
+      - name: Create the tag and the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          . .github/release/lib.sh
+          check_tag_and_release_absent "$GITHUB_REPOSITORY" "v$VERSION"
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+          notes="releases/plasma/v$VERSION.md"
+          [ -s "$notes" ] || die "Write $notes first."
+          gh release create "v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Plasma $VERSION" --notes-file "$notes"

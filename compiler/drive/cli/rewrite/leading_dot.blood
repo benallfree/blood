@@ -737,7 +737,10 @@ priv fn apply_leading_dot_plan(
             if reconcile_rewrite_digests(stage_prog, prepare_observed_digests(cap), .Verify, fmt, mut rp) is .Err(err) {
                 return .Err(err)
             }
-            prepare_apply_overrides(mut cap, base_overrides.view_of())
+            if prepare_apply_overrides(mut disk, root, stage_prog, mut cap, base_overrides.view_of()) is Option.Some(fault) {
+                let msg = qv2_import_text(.Rejected([fault]), cap.delta, .Compact).trim()
+                return .Err(rewrite_error("resolve_failed", msg, fmt, 1, [], .Multi))
+            }
             let staged = {
                 let sp_full = blood.drive_core.start_span(mut prof, .FallbackFullStage)
                 defer { let _ = blood.drive_core.finish_span(mut prof, sp_full) }
